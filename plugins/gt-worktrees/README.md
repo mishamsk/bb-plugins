@@ -16,9 +16,9 @@ bb thread spawn --project <project-id> --environment-provider gt-worktree \
 An empty branch gets a unique BB-generated name. An empty starting revision
 prefers origin's default, then local main/master, then HEAD. Existing local
 branches are reused; a branch that exists only on a remote is fetched and
-checked out by gt (the starting revision is then ignored). Existing worktrees
-are attached without rerunning gt hooks. A worktree already attached to BB must
-be reused by environment ID.
+checked out by gt (the starting revision is then ignored). Selecting a branch
+with an existing worktree attaches it without rerunning gt hooks. If BB already
+has an environment for that path in the project, the thread joins it.
 
 To check out an existing branch, such as someone else's PR for review, without
 risking a new branch from a typo, tick **Must already exist** in the options or
@@ -100,16 +100,17 @@ out again with gt, from the remote if only the remote still has it, attaches a
 kept worktree, and clears the environment's pending items. It fails with a
 message when the branch is gone everywhere.
 
-BB's setup/teardown scripts and .worktreeinclude copies are skipped; use gt's
-post_create hook for setup. gt reports hook failures as warnings. Merging
-remains an explicit operation through gt or Git.
+Use gt's `post_create` hook for setup. gt reports hook failures as warnings.
+Merging remains an explicit operation through gt or Git.
 
-Requires BB 0.45+, SDK 0.6.15 and [gt](https://github.com/melonamin/gt) on the selected Linux/macOS machine.
-The provider reads gt's worktree_dir to reserve the destination before creation,
-then verifies the result against Git's worktree list. This follows gt 0.6.1's
-path convention (branch slashes become dashes). Config changes during creation
-are detected before mutation. Shared absolute worktree directories must have
-unique branch folder names across repositories.
+Requires BB 0.51+, SDK 0.6.216 and [gt](https://github.com/melonamin/gt) on the selected Linux/macOS machine.
+The provider resolves the branch and starting revision before it invokes gt.
+gt names the directory from the final branch and its `worktree_dir` setting.
+BB reserves the destination up front for branches named in the request. For a
+generated branch or restore, the provider checks the destination during
+provisioning. It verifies the result against Git's worktree list. The path
+follows gt 0.6.1's convention (branch slashes become dashes). Shared absolute
+worktree directories must have unique branch folder names across repositories.
 
 If the host daemon cannot find gt:
 
@@ -117,12 +118,4 @@ If the host daemon cannot find gt:
 bb plugin config gt-worktrees set executable /absolute/path/to/gt
 ```
 
-Development:
-
-```sh
-npm install --include=dev
-npm run typecheck
-npm test
-bb plugin build
-bb plugin install .
-```
+The [repo Justfile](../../Justfile) provides development and release recipes.

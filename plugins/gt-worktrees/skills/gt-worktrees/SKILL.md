@@ -15,8 +15,9 @@ bb thread spawn --project <id> --environment-provider gt-worktree --prompt "..."
 Optional `--environment-inputs '{"branch":"feature-name","baseBranch":"main"}'`.
 Blank branch uses a BB-generated name. Blank starting revision uses origin's
 remote default branch, then local main/master, then HEAD. Existing local branches
-are reused; a branch only on a remote is fetched and checked out by gt (the
-starting revision is ignored); a branch already in a worktree attaches that checkout.
+are reused. gt fetches and checks out branches found only on a remote and
+ignores the starting revision in that case. A branch with an existing worktree
+attaches that checkout or joins the BB environment already using it.
 
 To check out an existing branch (for example to review someone's PR) and never
 create one, add `"requireExisting":true`:
@@ -24,7 +25,8 @@ create one, add `"requireExisting":true`:
 Creation then fails, creating nothing, unless the branch exists locally or on a
 remote. Use it whenever the user names a branch they expect to exist.
 
-The provider runs `gt <branch> <base-commit> -x true` (or `gt <branch> -x true`
+The provider resolves the final branch and base before running
+`gt <branch> <base-commit> -x true` (or `gt <branch> -x true`
 for an existing local or remote branch) on the selected machine, from the
 repository's main checkout. gt reads its normal configuration, including
 worktree_dir, shell and post_create. Actual paths are confirmed via

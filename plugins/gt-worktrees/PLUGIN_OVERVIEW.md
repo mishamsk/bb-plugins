@@ -10,4 +10,4 @@ After a worktree's last thread is archived or deleted, BB removes clean worktree
 
 ## Requirements
 
-Use BB 0.45 or later and install [gt](https://github.com/melonamin/gt) on each Linux or macOS machine where you want to create worktrees. The plugin uses GitHub CLI for GitHub pull request details and keeps branches when their pull request state is unknown.
+Use BB 0.51 or later and install [gt](https://github.com/melonamin/gt) on each Linux or macOS machine where you want to create worktrees. The plugin uses GitHub CLI for GitHub pull request details and keeps branches when their pull request state is unknown.

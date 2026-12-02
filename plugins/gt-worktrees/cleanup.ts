@@ -12,7 +12,7 @@ export const resourceSchema = z.object({
   path: z.string().min(1),
   repoPath: z.string().min(1),
   hostId: z.string().min(1),
-  threadId: z.string().min(1),
+  threadId: z.string(),
 }).strict();
 export type Resource = z.infer<typeof resourceSchema>;
 

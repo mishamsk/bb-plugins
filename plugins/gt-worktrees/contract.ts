@@ -22,8 +22,10 @@ export type RemoteState = z.infer<typeof remoteStateSchema>;
 export const pullRequestStateSchema = z.enum(["none", "open", "merged", "closed", "unknown"]);
 export type PullRequestState = z.infer<typeof pullRequestStateSchema>;
 
-export const planInput = z.object({
+const locationInput = z.object({
   sourcePath: z.string().min(1), branch: z.string().min(1),
+}).strict();
+export const planInput = locationInput.extend({
   baseBranch: z.string(), executable: z.string().min(1),
   requireExisting: z.boolean().default(false),
 }).strict();
@@ -58,6 +60,10 @@ export const hostContract = defineRpcContract({
   probe: {
     input: z.object({ executable: z.string().min(1) }).strict(),
     output: z.object({ available: z.boolean(), message: z.string() }).strict(),
+  },
+  locate: {
+    input: locationInput,
+    output: z.object({ cwd: z.string(), path: z.string(), existing: z.boolean() }).strict(),
   },
   plan: { input: planInput, output: planSchema },
   create: {
@@ -96,6 +102,7 @@ export const pendingKindSchema = z.enum([
 export const pendingActionSchema = z.enum(["keep", "delete", "force-delete", "dismiss"]);
 export const pendingItemSchema = z.object({
   id: z.string(), kind: pendingKindSchema,
+  // An environment created or deleted without a thread can have an empty thread ID.
   threadId: z.string(), threadTitle: z.string().nullable(), projectId: z.string().nullable(), environmentId: z.string(),
   hostId: z.string(), repoPath: z.string(), branch: z.string(), worktreePath: z.string(),
   /** Local branch tip when the item was recorded; delete actions require it unchanged. */

@@ -75,9 +75,8 @@ async function canonicalPath(path: string): Promise<string> {
   }
 }
 
-export async function planWorktree(input: { sourcePath: string; branch: string; baseBranch: string; executable: string; requireExisting?: boolean }, signal?: AbortSignal): Promise<Plan> {
-  const requireExisting = input.requireExisting ?? false;
-  if (input.branch.startsWith("-") || input.baseBranch.startsWith("-")) throw new Error("Branch names and starting revisions cannot begin with '-'.");
+async function worktreeForBranch(input: { sourcePath: string; branch: string }, signal?: AbortSignal) {
+  if (input.branch.startsWith("-")) throw new Error("Branch names cannot begin with '-'.");
   await run("git", ["check-ref-format", "--branch", input.branch], input.sourcePath, signal);
   const worktrees = parseWorktrees(await run("git", ["worktree", "list", "--porcelain", "-z"], input.sourcePath, signal));
   const main = worktrees[0];
@@ -87,8 +86,23 @@ export async function planWorktree(input: { sourcePath: string; branch: string; 
   if (existing) {
     if (existing === main) throw new Error("The requested branch is in the main checkout; select Project checkout to use it.");
     if (existing.prunable || existing.locked) throw new Error("The requested worktree is locked or prunable; repair it before attaching.");
-    return { ...input, requireExisting, cwd, path: await realpath(existing.path), existing: true, reuseBranch: true, remoteBranch: null };
+    return { cwd, existingPath: await realpath(existing.path) };
   }
+  return { cwd, existingPath: null };
+}
+
+/** Find the worktree or gt's destination without contacting any remotes. */
+export async function locateWorktree(input: { sourcePath: string; branch: string }, signal?: AbortSignal) {
+  const { cwd, existingPath } = await worktreeForBranch(input, signal);
+  const path = existingPath ?? await canonicalPath(gtPath(cwd, input.branch, await config()));
+  return { cwd, path, existing: existingPath !== null };
+}
+
+export async function planWorktree(input: { sourcePath: string; branch: string; baseBranch: string; executable: string; requireExisting?: boolean }, signal?: AbortSignal): Promise<Plan> {
+  const requireExisting = input.requireExisting ?? false;
+  if (input.baseBranch.startsWith("-")) throw new Error("Starting revisions cannot begin with '-'.");
+  const { cwd, existingPath } = await worktreeForBranch(input, signal);
+  if (existingPath !== null) return { ...input, requireExisting, cwd, path: existingPath, existing: true, reuseBranch: true, remoteBranch: null };
   const refs = (await run("git", ["for-each-ref", "--format=%(refname)", "refs/heads"], cwd, signal)).split("\n");
   const reuseBranch = refs.includes(`refs/heads/${input.branch}`);
   // gt checks out a same-named remote branch instead of creating one, so it is not a new branch.

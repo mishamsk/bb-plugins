@@ -4,6 +4,7 @@
 
 Author: @mishamsk
 
+- Use BB's v2 environment provider API. Resolve the final branch and starting revision before running gt, and reuse a project's existing BB environment when selecting its branch.
 - Report ready worktree inputs on mount so a new thread can submit without editing the options.
 - Handle fresh provider creation when no previous environment is available.
 - Build auto branch slugs from the request fallback when the generated title is an instruction to create a title.
