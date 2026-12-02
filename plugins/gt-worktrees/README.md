@@ -1,0 +1,128 @@
+# gt Worktrees for BB
+
+Author: [mishamsk](https://github.com/mishamsk)
+
+Select **gt Worktree** when creating a BB thread. This provider invokes your gt
+CLI, so its normal configuration controls worktree placement, shell and
+post-create setup. Optional controls let you choose a branch and starting revision.
+The built-in Worktree provider remains separate.
+
+```sh
+bb thread spawn --project <project-id> --environment-provider gt-worktree \
+  --environment-inputs '{"branch":"feature-name","baseBranch":"main"}' \
+  --prompt "Work on the feature"
+```
+
+An empty branch gets a unique BB-generated name. An empty starting revision
+prefers origin's default, then local main/master, then HEAD. Existing local
+branches are reused; a branch that exists only on a remote is fetched and
+checked out by gt (the starting revision is then ignored). Existing worktrees
+are attached without rerunning gt hooks. A worktree already attached to BB must
+be reused by environment ID.
+
+To check out an existing branch, such as someone else's PR for review, without
+risking a new branch from a typo, tick **Must already exist** in the options or
+pass `requireExisting`. Creation then fails with a message, creating nothing,
+unless the branch exists locally or on a remote:
+
+```sh
+bb thread spawn --project <project-id> --environment-provider gt-worktree \
+  --environment-inputs '{"branch":"their-feature","requireExisting":true}' \
+  --prompt "Review this PR"
+```
+
+## Cleanup after archive
+
+Each environment records what its creation actually made: whether it made the
+worktree, and where the local branch came from: **created** (it existed neither
+locally nor on any remote), **fetched** (gt made the local branch from a remote
+branch), or **existing** (it was already local, or a remote could not be reached).
+Existing branches are never touched; created and fetched ones follow the table. Five minutes after an
+environment's last live thread is archived or deleted, bb retires it;
+unarchiving within that window cancels it. Remotes are never changed: nothing
+is pushed and no remote branch is deleted.
+
+| Situation | Worktree | Local branch |
+| --- | --- | --- |
+| Attached an existing worktree, or created before provenance was recorded | kept | kept |
+| Created the worktree, it has modified or untracked files | kept, listed as pending | kept |
+| Created the worktree, it is clean (ignored files don't count) | removed with `git worktree remove` | see below |
+| Branch existed locally before bb | — | never touched |
+| PR state or remote unknown, or branch checked out elsewhere | — | kept |
+| Open PR by your configured GitHub login, by an unknown author, or with no login configured | — | kept |
+| Open PR by someone else, remote branch not found | — | kept |
+| On a remote with the same tip (`git ls-remote`), including someone else's open PR | — | deleted |
+| On a remote with a different tip | — | kept, pending: keep / force delete |
+| PR merged or closed, remote branch gone, tip is the PR head | — | deleted |
+| PR merged or closed, remote branch gone, tip differs from the PR head | — | kept, pending: keep / force delete |
+| No PR, on no remote (created) or remote copy gone (fetched) | — | kept, pending: keep / delete |
+
+PR state comes from bb's GitHub pull request plugin, read before the worktree
+is removed; the PR head commit, author (and the fallback state) come from the
+machine's `gh`. Environments created before branch origins were recorded treat
+their branch as created only if they recorded it as created.
+
+By default, branches with open PRs are kept. Set your GitHub login to let the
+plugin distinguish your PRs from reviews of someone else's work.
+
+```sh
+bb plugin config gt-worktrees set githubLogin YOUR_GITHUB_LOGIN
+```
+
+### Pending items
+
+Kept items wait in the plugin's own list, persisted across reloads, until
+resolved. An item left for seven days expires, which keeps everything. Other
+plugins read and resolve the list through RPC:
+
+```ts
+bb.sdk.plugins.callRpc({ pluginId: "gt-worktrees", method: "pendingItems", input: null, outputSchema });
+bb.sdk.plugins.callRpc({ pluginId: "gt-worktrees", method: "resolvePendingItem",
+  input: { id, action: "keep" | "delete" | "force-delete" | "dismiss" }, outputSchema });
+```
+
+`pendingContract` and `pendingItemSchema` in [contract.ts](contract.ts) define
+the shapes; `bb plugin rpc inspect gt-worktrees` prints them. Each item lists
+the actions it accepts. Every change publishes a realtime `plugin-signal` on
+channel `pending-items`.
+
+- `keep` and `dismiss` leave everything and drop the item.
+- `delete` on an unpublished branch deletes it if its tip is unchanged, it is
+  checked out nowhere and it is still on no remote.
+- `force-delete` on a branch that differs from its remote or PR deletes the
+  local branch if its tip is unchanged and it is checked out nowhere.
+- `delete` on a kept worktree removes it only if it is now clean;
+  `force-delete` discards its changes. The branch is then settled by the table
+  above, which may add a follow-up item.
+
+Restoring a thread's environment (unarchive, then restore) checks its branch
+out again with gt, from the remote if only the remote still has it, attaches a
+kept worktree, and clears the environment's pending items. It fails with a
+message when the branch is gone everywhere.
+
+BB's setup/teardown scripts and .worktreeinclude copies are skipped; use gt's
+post_create hook for setup. gt reports hook failures as warnings. Merging
+remains an explicit operation through gt or Git.
+
+Requires BB 0.45+, SDK 0.6.15 and [gt](https://github.com/melonamin/gt) on the selected Linux/macOS machine.
+The provider reads gt's worktree_dir to reserve the destination before creation,
+then verifies the result against Git's worktree list. This follows gt 0.6.1's
+path convention (branch slashes become dashes). Config changes during creation
+are detected before mutation. Shared absolute worktree directories must have
+unique branch folder names across repositories.
+
+If the host daemon cannot find gt:
+
+```sh
+bb plugin config gt-worktrees set executable /absolute/path/to/gt
+```
+
+Development:
+
+```sh
+npm install --include=dev
+npm run typecheck
+npm test
+bb plugin build
+bb plugin install .
+```

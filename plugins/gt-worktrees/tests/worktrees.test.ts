@@ -1,0 +1,544 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createFakePluginHost, experimental_scanPublicSdkOnly } from "@get-bb/plugin-sdk/testing";
+import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
+import hostEntry from "../host.ts";
+import plugin from "../server.ts";
+import { run, gtPath, parseWorktrees, remoteBranchState, summarizePullRequests } from "../worktrees.ts";
+import { decideWorktree, decideBranch, branchOrigin, pullRequestStateFromStatus, type Resource } from "../cleanup.ts";
+import type { BranchOrigin, BranchState, PendingItem, PullRequest, WorktreeState } from "../contract.ts";
+
+async function repository() {
+  const root = await mkdtemp(join(tmpdir(), "bb-gt-test-"));
+  await run("git", ["init", "-b", "main", root]);
+  await run("git", ["-c", "user.name=BB Plugin Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial"], root);
+  return root;
+}
+
+test("gt path conventions handle sibling, absolute and slash names", () => {
+  assert.equal(gtPath("/repo", "feature/a", {}), "/repo/.worktrees/feature-a");
+  assert.equal(gtPath("/repo", "feature/a", { worktree_dir: "../gt-worktrees" }), "/gt-worktrees/feature-a");
+  assert.equal(gtPath("/repo", "feature/a", { worktree_dir: "/worktrees" }), "/worktrees/feature-a");
+  assert.deepEqual(parseWorktrees("worktree /repo with spaces\0HEAD abc\0branch refs/heads/main\0\0worktree /repo/.worktrees/topic\0HEAD abc\0branch refs/heads/topic\0locked reason\0\0").map(e => [e.path, e.branch, e.locked]), [["/repo with spaces", "main", false], ["/repo/.worktrees/topic", "topic", true]]);
+});
+
+test("real gt creation, restore/retry and local branch reuse", async () => {
+  const root = await repository();
+  const harness = experimental_createHostEntryHarness(hostEntry);
+  const input = { sourcePath: root, executable: "gt", branch: "test/topic", baseBranch: "main" };
+  try {
+    const probe = await harness.experimental_call("probe", { executable: "gt" });
+    assert.equal(probe.available, true, probe.message);
+    const plan = await harness.experimental_call("plan", input);
+    assert.equal(plan.existing, false);
+    const created = await harness.experimental_call("create", { plan, operationId: "test-create" });
+    assert.equal(created.path, plan.path);
+    assert.equal((await run("git", ["branch", "--show-current"], created.path)).trim(), "test/topic");
+    assert.equal((await run("git", ["branch", "--show-current"], root)).trim(), "main");
+    // The retry skips gt completely, including post_create; even an unavailable executable works.
+    const retry = await harness.experimental_call("create", { plan: { ...plan, executable: "/missing/gt" }, operationId: "test-retry" });
+    assert.equal(retry.path, created.path);
+    await run("git", ["worktree", "remove", created.path], root);
+    const restorePlan = await harness.experimental_call("plan", input);
+    assert.equal(restorePlan.reuseBranch, true);
+    assert.equal((await harness.experimental_call("create", { plan: restorePlan, operationId: "test-restore" })).path, created.path);
+    await run("git", ["worktree", "remove", created.path], root);
+  } finally { await harness.experimental_dispose(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("invalid names, existing directories, path changes, missing gt and cancellation", async () => {
+  const root = await repository();
+  const harness = experimental_createHostEntryHarness(hostEntry);
+  const input = { sourcePath: root, executable: "gt", branch: "test/conflict", baseBranch: "main" };
+  try {
+    await assert.rejects(harness.experimental_call("plan", { ...input, branch: "-bad" }), /cannot begin/);
+    await assert.rejects(harness.experimental_call("plan", { ...input, baseBranch: "-bad" }), /cannot begin/);
+    await assert.rejects(harness.experimental_call("plan", { ...input, branch: "main" }), /main checkout/);
+    await assert.rejects(harness.experimental_call("plan", { ...input, baseBranch: "no-such-ref" }), /exited/);
+    const plan = await harness.experimental_call("plan", input);
+    await mkdir(plan.path, { recursive: true });
+    await writeFile(join(plan.path, "keep"), "preserve me");
+    await assert.rejects(harness.experimental_call("create", { plan, operationId: "conflict" }), /Destination already exists/);
+    await rm(plan.path, { recursive: true });
+    await assert.rejects(harness.experimental_call("create", { plan: { ...plan, path: `${plan.path}-changed` }, operationId: "path-change" }), /destination changed/);
+    const probe = await harness.experimental_call("probe", { executable: "/missing/gt" });
+    assert.equal(probe.available, false);
+    const controller = new AbortController();
+    const pending = run("sh", ["-c", "sleep 30"], root, controller.signal);
+    setTimeout(() => controller.abort(new Error("test cancellation")), 30);
+    await assert.rejects(pending, /test cancellation/);
+  } finally { await harness.experimental_dispose(); await rm(root, { recursive: true, force: true }); }
+});
+
+const git = (cwd: string, ...args: string[]) => run("git", ["-c", "user.name=BB Plugin Test", "-c", "user.email=test@example.invalid", ...args], cwd);
+
+/** A repository with a bare origin, plus a second clone that can publish branches the repository never fetched. */
+async function repositoryWithOrigin() {
+  const root = await mkdtemp(join(tmpdir(), "bb-gt-remote-test-"));
+  const origin = join(root, "origin.git"), repo = join(root, "repo"), other = join(root, "other");
+  await run("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  await run("git", ["init", "-q", "-b", "main", repo]);
+  await git(repo, "commit", "-q", "--allow-empty", "-m", "initial");
+  await git(repo, "remote", "add", "origin", origin);
+  await git(repo, "push", "-q", "origin", "main");
+  await run("git", ["clone", "-q", origin, other]);
+  return { root, origin, repo, other };
+}
+
+test("branch provenance: new, local, remote-only, unreachable remote and attached worktrees", async () => {
+  const { root, repo, other } = await repositoryWithOrigin();
+  const harness = experimental_createHostEntryHarness(hostEntry);
+  const make = async (branch: string, baseBranch = "") => {
+    const plan = await harness.experimental_call("plan", { sourcePath: repo, executable: "gt", branch, baseBranch });
+    return { plan, created: await harness.experimental_call("create", { plan, operationId: branch }) };
+  };
+  try {
+    const fresh = await make("bb/fresh");
+    assert.equal(fresh.plan.remoteBranch, "absent");
+    assert.deepEqual([fresh.created.createdWorktree, fresh.created.branchOrigin], [true, "created"]);
+    assert.equal(fresh.created.repoPath, fresh.plan.cwd);
+
+    await git(repo, "branch", "local-topic");
+    const local = await make("local-topic");
+    assert.equal(local.plan.remoteBranch, null);
+    assert.deepEqual([local.created.createdWorktree, local.created.branchOrigin], [true, "existing"]);
+
+    // Published by another clone and never fetched here: gt fetches it and checks it out instead of branching.
+    await git(other, "checkout", "-q", "-b", "remote-only");
+    await git(other, "commit", "-q", "--allow-empty", "-m", "remote work");
+    await git(other, "push", "-q", "origin", "remote-only");
+    const remoteTip = (await git(other, "rev-parse", "HEAD")).trim();
+    const remote = await make("remote-only", "main");
+    assert.equal(remote.plan.remoteBranch, "present");
+    assert.deepEqual([remote.created.createdWorktree, remote.created.branchOrigin], [true, "fetched"]);
+    assert.equal((await git(remote.created.path, "rev-parse", "HEAD")).trim(), remoteTip);
+    assert.equal((await git(remote.created.path, "rev-parse", "--abbrev-ref", "@{upstream}")).trim(), "origin/remote-only");
+
+    // "Must already exist" accepts local and remote branches and refuses before anything is created.
+    const required = (branch: string) => harness.experimental_call("plan", { sourcePath: repo, executable: "gt", branch, baseBranch: "", requireExisting: true });
+    assert.equal((await required("local-topic")).existing, true);
+    assert.equal((await required("bb/fresh")).existing, true);
+    await git(other, "push", "-q", "origin", "main:review-me");
+    const review = await required("review-me");
+    assert.deepEqual([review.remoteBranch, review.requireExisting], ["present", true]);
+    await assert.rejects(required("bb/typo"), /bb\/typo does not exist locally or on any remote; nothing was created/);
+    // The recheck right before gt runs enforces it too.
+    await git(other, "push", "-q", "origin", "--delete", "review-me");
+    await git(repo, "fetch", "-q", "--prune", "origin");
+    await assert.rejects(harness.experimental_call("create", { plan: review, operationId: "review" }), /does not exist locally or on any remote/);
+    assert.equal((await git(repo, "branch", "--list", "review-me")).trim(), "");
+
+    const attached = await make("bb/fresh");
+    assert.equal(attached.plan.existing, true);
+    assert.deepEqual([attached.created.createdWorktree, attached.created.branchOrigin], [false, "existing"]);
+
+    // A remote that cannot be asked never counts as proof that the branch is new.
+    await git(repo, "remote", "add", "broken", join(root, "missing.git"));
+    assert.equal(await remoteBranchState(repo, "bb/offline"), "unknown");
+    const offline = await make("bb/offline", "main");
+    assert.equal(offline.plan.remoteBranch, "unknown");
+    await assert.rejects(harness.experimental_call("plan", { sourcePath: repo, executable: "gt", branch: "bb/offline-2", baseBranch: "", requireExisting: true }), /a remote could not be checked/);
+    assert.deepEqual([offline.created.createdWorktree, offline.created.branchOrigin], [true, "existing"]);
+  } finally { await harness.experimental_dispose(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("worktree removal keeps uncommitted work unless forced and branch deletion rechecks its guards", async () => {
+  const { root, repo, other } = await repositoryWithOrigin();
+  const harness = experimental_createHostEntryHarness(hostEntry);
+  try {
+    const plan = await harness.experimental_call("plan", { sourcePath: repo, executable: "gt", branch: "bb/work", baseBranch: "main" });
+    const { path } = await harness.experimental_call("create", { plan, operationId: "work" });
+    const target = { repoPath: plan.cwd, path };
+    await writeFile(join(path, ".gitignore"), "build/\n");
+    await git(path, "add", ".gitignore");
+    await git(path, "commit", "-q", "-m", "ignore build output");
+    await writeFile(join(path, "notes.txt"), "unsaved");
+    const dirty = await harness.experimental_call("inspectWorktree", target);
+    assert.deepEqual([dirty.registered, dirty.isMain, dirty.dirtyCount, dirty.dirty], [true, false, 1, ["notes.txt"]]);
+    assert.deepEqual(await harness.experimental_call("removeWorktree", { ...target, force: false }), { removed: false, message: `${path} has uncommitted changes.` });
+    await mkdir(join(path, "build"));
+    await writeFile(join(path, "build", "artifact"), "ignored output goes with the worktree");
+    await assert.rejects(harness.experimental_call("removeWorktree", { repoPath: plan.cwd, path: plan.cwd, force: true }), /main checkout/);
+    assert.match((await harness.experimental_call("removeWorktree", { ...target, force: true })).message, /discarding 1 uncommitted file/);
+    assert.deepEqual(await harness.experimental_call("removeWorktree", { ...target, force: false }), { removed: true, message: "Worktree already removed." });
+
+    const branch = { repoPath: plan.cwd, branch: "bb/work" };
+    const state = await harness.experimental_call("branchState", branch);
+    assert.deepEqual([state.local, state.checkedOut, state.remote, state.remoteOids], [true, false, "absent", []]);
+    const oid = state.oid!;
+    assert.match((await harness.experimental_call("deleteBranch", { ...branch, oid: "0".repeat(40), remote: "any" })).message, /tip changed/);
+    // Published with a different tip: neither "absent" nor "matches" deletes, and the remote is never touched.
+    await git(other, "push", "-q", "origin", "main:bb/work");
+    const published = await harness.experimental_call("branchState", branch);
+    assert.deepEqual([published.remote, published.remoteOids.length, published.remoteOids.includes(oid)], ["present", 1, false]);
+    assert.match((await harness.experimental_call("deleteBranch", { ...branch, oid, remote: "absent" })).message, /now exists on a remote/);
+    assert.match((await harness.experimental_call("deleteBranch", { ...branch, oid, remote: "matches" })).message, /no remote has its tip/);
+    // The same tip on the remote makes the local branch recoverable.
+    await git(plan.cwd, "push", "-q", "--force", "origin", `bb/work:bb/work`);
+    assert.equal((await harness.experimental_call("deleteBranch", { ...branch, oid, remote: "matches" })).deleted, true);
+    assert.equal((await harness.experimental_call("branchState", branch)).local, false);
+    assert.equal((await git(other, "ls-remote", "origin", "refs/heads/bb/work")).split("\t")[0], oid);
+
+    // Force delete still refuses a branch checked out in another worktree.
+    const busyPlan = await harness.experimental_call("plan", { sourcePath: repo, executable: "gt", branch: "bb/busy", baseBranch: "main" });
+    await harness.experimental_call("create", { plan: busyPlan, operationId: "busy" });
+    const busy = await harness.experimental_call("branchState", { repoPath: plan.cwd, branch: "bb/busy" });
+    assert.match((await harness.experimental_call("deleteBranch", { repoPath: plan.cwd, branch: "bb/busy", oid: busy.oid!, remote: "any" })).message, /checked out/);
+  } finally { await harness.experimental_dispose(); await rm(root, { recursive: true, force: true }); }
+});
+
+const resource: Resource = { version: 1, createdWorktree: true, createdBranch: true, branch: "bb/topic",
+  path: "/repo/.worktrees/bb-topic", repoPath: "/repo", hostId: "host-test", threadId: "thr_test" };
+const tip = "a".repeat(40), prHead = "b".repeat(40), remoteTip = "c".repeat(40);
+const cleanWorktree: WorktreeState = { registered: true, exists: true, isMain: false, dirtyCount: 0, dirty: [] };
+const goneRemote: BranchState = { local: true, oid: tip, checkedOut: false, remote: "absent", remoteOids: [] };
+const pr = (state: PullRequest["state"], headOid: string | null = null, author: string | null = null): PullRequest =>
+  ({ state, headOid, number: state === "none" || state === "unknown" ? null : 7, url: null, author });
+
+test("remove decision table", () => {
+  assert.equal(decideWorktree(null, cleanWorktree).action, "keep");
+  assert.equal(decideWorktree({ ...resource, createdWorktree: false }, cleanWorktree).action, "keep");
+  assert.equal(decideWorktree(resource, cleanWorktree).action, "remove");
+  assert.equal(decideWorktree(resource, { ...cleanWorktree, exists: false }).action, "remove");
+  assert.equal(decideWorktree(resource, { ...cleanWorktree, registered: false, exists: false }).action, "gone");
+  assert.equal(decideWorktree(resource, { ...cleanWorktree, registered: false }).action, "keep");
+  assert.equal(decideWorktree(resource, { ...cleanWorktree, isMain: true }).action, "keep");
+  const dirty = decideWorktree(resource, { ...cleanWorktree, dirtyCount: 22, dirty: ["a.rs", "b.rs"] });
+  assert.equal(dirty.action, "pending");
+  assert.match(dirty.action === "pending" ? dirty.reason : "", /uncommitted changes \(a\.rs, b\.rs, and 20 more\)/);
+
+  const sameTip: Partial<BranchState> = { remote: "present", remoteOids: [tip] };
+  const otherTip: Partial<BranchState> = { remote: "present", remoteOids: [remoteTip] };
+  const rows: [BranchOrigin, PullRequest, Partial<BranchState>, string][] = [
+    ["existing", pr("merged", tip), {}, "keep"],
+    ["existing", pr("open", null, "someone"), sameTip, "keep"],
+    ["existing", pr("none"), {}, "keep"],
+    ["created", pr("none"), { local: false, oid: null }, "keep"],
+    ["created", pr("merged", tip), { checkedOut: true }, "keep"],
+    ["created", pr("unknown"), {}, "keep"],
+    // Open PRs: the user's own are kept; someone else's go only when the local copy equals the remote.
+    ["created", pr("open", null, "developer"), sameTip, "keep"],
+    ["fetched", pr("open", null, "Developer"), sameTip, "keep"],
+    ["fetched", pr("open", null, null), sameTip, "keep"],
+    ["fetched", pr("open", null, "someone"), sameTip, "delete:matches"],
+    ["created", pr("open", null, "someone"), sameTip, "delete:matches"],
+    ["fetched", pr("open", null, "someone"), otherTip, "pending:branch-differs-from-remote"],
+    ["fetched", pr("open", null, "someone"), {}, "keep"],
+    ["fetched", pr("open", null, "someone"), { remote: "unknown" }, "keep"],
+    ["created", pr("none"), sameTip, "delete:matches"],
+    ["fetched", pr("none"), sameTip, "delete:matches"],
+    ["created", pr("merged", tip), { remote: "present", remoteOids: [remoteTip, tip] }, "delete:matches"],
+    ["created", pr("none"), otherTip, "pending:branch-differs-from-remote"],
+    ["fetched", pr("closed", tip), otherTip, "pending:branch-differs-from-remote"],
+    ["created", pr("none"), { remote: "unknown" }, "keep"],
+    ["created", pr("merged", tip), {}, "delete:absent"],
+    ["fetched", pr("merged", tip), {}, "delete:absent"],
+    ["created", pr("closed", tip), {}, "delete:absent"],
+    ["created", pr("merged", prHead), {}, "pending:branch-differs-from-pull-request"],
+    ["fetched", pr("merged", prHead), {}, "pending:branch-differs-from-pull-request"],
+    ["created", pr("closed"), {}, "pending:branch-differs-from-pull-request"],
+    ["created", pr("none"), {}, "pending:unpublished-branch"],
+    ["fetched", pr("none"), {}, "pending:unpublished-branch"],
+  ];
+  for (const [origin, pullRequest, stateChange, expected] of rows) {
+    const decision = decideBranch(origin, pullRequest, { ...goneRemote, ...stateChange }, " Developer ");
+    const label = decision.action === "delete" ? `delete:${decision.remote}` : decision.action === "pending" ? `pending:${decision.kind}` : decision.action;
+    assert.equal(label, expected, JSON.stringify([origin, pullRequest, stateChange]));
+  }
+  assert.equal(decideBranch("fetched", pr("open", null, "someone"), { ...goneRemote, ...sameTip }, "").action, "keep");
+  assert.equal(branchOrigin({ createdBranch: true }), "created");
+  assert.equal(branchOrigin({ createdBranch: false }), "existing");
+  assert.equal(branchOrigin({ createdBranch: false, branchOrigin: "fetched" }), "fetched");
+
+  const row = (state: string, headRefName = "bb/topic") => ({ outcome: "available", pullRequest: { number: 1, state, headRefName } });
+  assert.equal(pullRequestStateFromStatus({ outcome: "absent" }, "bb/topic"), "none");
+  assert.equal(pullRequestStateFromStatus(row("draft"), "bb/topic"), "open");
+  assert.equal(pullRequestStateFromStatus(row("merged"), "bb/topic"), "merged");
+  assert.equal(pullRequestStateFromStatus(row("merged", "other"), "bb/topic"), null);
+  assert.equal(pullRequestStateFromStatus({ outcome: "unavailable", message: "offline" }, "bb/topic"), null);
+  assert.equal(pullRequestStateFromStatus(undefined, "bb/topic"), null);
+  assert.deepEqual(summarizePullRequests([]), { state: "none", headOid: null, number: null, url: null, author: null });
+  assert.deepEqual(summarizePullRequests([{ state: "CLOSED", headRefOid: "old", number: 1 }, { state: "MERGED", headRefOid: prHead, number: 2, url: "u" }]),
+    { state: "merged", headOid: prHead, number: 2, url: "u", author: null });
+  assert.equal(summarizePullRequests([{ state: "MERGED" }, { state: "OPEN" }]).state, "open");
+});
+
+type Answer = unknown | ((input: Record<string, unknown>) => unknown);
+function fakeProvider(answers: Record<string, Answer> = {}, options: { plan?: object; created?: object; pullRequestRow?: unknown; githubLogin?: string } = {}) {
+  const calls: string[] = [];
+  const inputs: { method: string; input: Record<string, unknown> }[] = [];
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "gt-worktrees", experimental_hostEntry: true,
+    settings: { githubLogin: options.githubLogin ?? "" },
+    sdk: {
+      environments: { list: async () => [] },
+      threads: { get: async () => ({ id: "thr_test", title: "Throwaway thread" }) as never },
+      plugins: { callRpc: async () => { calls.push("pullRequests"); return { env_test: options.pullRequestRow ?? { outcome: "absent" } }; } },
+    },
+    experimental_callHostRpc: async ({ method, input }) => {
+      calls.push(method);
+      inputs.push({ method, input: input as Record<string, unknown> });
+      if (method === "plan") return { ...(input as object), cwd: "/repo", path: "/repo/.worktrees/topic", existing: false, reuseBranch: false, remoteBranch: "absent", ...options.plan };
+      if (method === "create") return { path: "/repo/.worktrees/topic", branch: (input as { plan: { branch: string } }).plan.branch, output: "", repoPath: "/repo", createdWorktree: true, branchOrigin: "created", ...options.created };
+      if (method in answers) { const answer = answers[method]; return typeof answer === "function" ? answer(input as Record<string, unknown>) : answer; }
+      throw new Error(`Unexpected method ${method}`);
+    },
+  });
+  plugin(bb);
+  const pending = async () => ((await harness.callRpc("pendingItems", null)) as { items: PendingItem[] }).items;
+  const resolve = (id: string, action: string) => harness.callRpc("resolvePendingItem", { id, action }) as Promise<{ outcome: string; message: string; itemRemains: boolean; followUp: PendingItem | null }>;
+  return { bb, calls, inputs, harness, pending, resolve, provider: harness.registrations.environmentProviders.get("gt-worktree")! };
+}
+const report = { step() {}, log() {} };
+const removeContext = (resourceValue: unknown) => ({
+  environment: { id: "env_test", branchName: "bb/topic", projectId: "proj_test" }, hostId: "host-test", path: resource.path,
+  pathKey: "attempt-test", resource: resourceValue, attempt: 1, report, signal: new AbortController().signal,
+}) as never;
+const createContext = (calls: string[] = []) => ({
+  projectCheckout: { path: "/repo" }, host: { id: "host-test" }, thread: { id: "thr_test" },
+  inputs: { branch: "topic", baseBranch: "main" }, suggestedBranchName: "bb/test",
+  pathKey: "attempt-test", attempt: 1, signal: new AbortController().signal, report,
+  experimental_claimPath: async () => { calls.push("claim"); return true; },
+});
+const restoreContext = () => ({
+  projectCheckout: { path: "/repo" }, host: { id: "host-test" }, thread: { id: "thr_test" },
+  inputs: { branch: "", baseBranch: "" }, pathKey: "restore-test", attempt: 2, signal: new AbortController().signal, report,
+  previous: { environment: { id: "env_test", branchName: "bb/topic" }, resource: null },
+  experimental_claimPath: async () => true,
+}) as never;
+const noPullRequest = { state: "none", headOid: null, number: null, url: null, author: null, message: "" };
+const removal: Record<string, Answer> = {
+  inspectWorktree: cleanWorktree, removeWorktree: { removed: true, message: "Removed worktree." }, branchState: goneRemote,
+  deleteBranch: { deleted: true, message: "Deleted branch." }, githubPullRequest: noPullRequest,
+};
+const merged = { outcome: "available", pullRequest: { number: 7, state: "merged", headRefName: "bb/topic" } };
+const openRow = { ...merged, pullRequest: { ...merged.pullRequest, state: "open" } };
+
+test("provider claims before invoking gt, records provenance and keeps legacy workspaces", async () => {
+  const { calls, harness, provider, pending } = fakeProvider();
+  try {
+    assert.equal(provider.policy.retireGraceMs, 300000);
+    assert.equal(provider.policy.pathKeys, "per-attempt");
+    const context = createContext(calls);
+    const result = await provider.create(context as never);
+    assert.equal(result.status, "created");
+    assert.equal("ownsPath" in result && result.ownsPath, false);
+    assert.deepEqual("resource" in result && result.resource, { version: 1, createdWorktree: true, createdBranch: true, branchOrigin: "created",
+      branch: "topic", path: "/repo/.worktrees/topic", repoPath: "/repo", hostId: "host-test", threadId: "thr_test" });
+    assert.deepEqual(calls, ["plan", "claim", "create"]);
+    calls.length = 0;
+    const failure = await provider.create({ ...context, experimental_claimPath: async () => false } as never);
+    assert.equal(failure.status, "failed");
+    assert.deepEqual(calls, ["plan"]);
+    calls.length = 0;
+    assert.deepEqual(await provider.remove({ report } as never), { status: "removed" });
+    assert.deepEqual(await provider.remove(removeContext(null)), { status: "removed" });
+    assert.deepEqual(await provider.remove(removeContext({ ...resource, createdWorktree: false })), { status: "removed" });
+    assert.deepEqual(calls, []);
+    assert.deepEqual(await pending(), []);
+    const scan = await experimental_scanPublicSdkOnly(new URL("..", import.meta.url).pathname, { allow: [/@get-bb\/plugin-sdk\/environment-provider$/, /^react$/] });
+    assert.deepEqual(scan.violations, []);
+    assert.deepEqual(scan.privateDependencies, []);
+  } finally { await harness.lifecycle.dispose(); }
+});
+
+test("a create retried after a restart keeps the first attempt's provenance", async () => {
+  // The interrupted attempt made the worktree, so the retry plans an attach and the host reports nothing created.
+  const { bb, harness, provider } = fakeProvider({}, {
+    plan: { existing: true, reuseBranch: true, remoteBranch: null }, created: { createdWorktree: false, branchOrigin: "existing" } });
+  try {
+    await bb.storage.kv.set("launch/attempt-test", { path: "/repo/.worktrees/topic", createdWorktree: true, branchOrigin: "created" });
+    const retried = await provider.create(createContext() as never);
+    assert.deepEqual("resource" in retried && retried.resource && [retried.resource], [{ ...resource, branchOrigin: "created", branch: "topic", path: "/repo/.worktrees/topic" }]);
+    assert.equal(await bb.storage.kv.get("launch/attempt-test"), undefined);
+    const attached = await provider.create(createContext() as never);
+    assert.equal("resource" in attached && (attached.resource as Resource).createdWorktree, false);
+  } finally { await harness.lifecycle.dispose(); }
+});
+
+test("removal deletes, keeps, or records a pending decision per the table", async () => {
+  const cases: [string, Parameters<typeof fakeProvider>, unknown, string[], string | null][] = [
+    ["merged PR at this tip, remote gone", [{ ...removal, githubPullRequest: { ...noPullRequest, state: "merged", headOid: tip, number: 7 } }, { pullRequestRow: merged }], resource,
+      ["inspectWorktree", "pullRequests", "githubPullRequest", "removeWorktree", "branchState", "deleteBranch"], null],
+    ["merged PR, local has more commits", [{ ...removal, githubPullRequest: { ...noPullRequest, state: "merged", headOid: prHead, number: 7 } }, { pullRequestRow: merged }], resource,
+      ["inspectWorktree", "pullRequests", "githubPullRequest", "removeWorktree", "branchState"], "branch-differs-from-pull-request"],
+    ["remote has the same tip", [{ ...removal, branchState: { ...goneRemote, remote: "present", remoteOids: [tip] } }], resource,
+      ["inspectWorktree", "pullRequests", "removeWorktree", "branchState", "deleteBranch"], null],
+    ["remote has another tip", [{ ...removal, branchState: { ...goneRemote, remote: "present", remoteOids: [remoteTip] } }], resource,
+      ["inspectWorktree", "pullRequests", "removeWorktree", "branchState"], "branch-differs-from-remote"],
+    ["your open PR", [{ ...removal, githubPullRequest: { ...noPullRequest, state: "open", number: 7, author: "developer" }, branchState: { ...goneRemote, remote: "present", remoteOids: [tip] } }, { pullRequestRow: openRow, githubLogin: "developer" }], resource,
+      ["inspectWorktree", "pullRequests", "githubPullRequest", "removeWorktree", "branchState"], null],
+    ["someone else's open PR, remote has the same tip", [{ ...removal, githubPullRequest: { ...noPullRequest, state: "open", number: 7, author: "reviewee" }, branchState: { ...goneRemote, remote: "present", remoteOids: [tip] } }, { pullRequestRow: openRow, githubLogin: "developer" }], { ...resource, createdBranch: false, branchOrigin: "fetched" },
+      ["inspectWorktree", "pullRequests", "githubPullRequest", "removeWorktree", "branchState", "deleteBranch"], null],
+    ["someone else's open PR, local has review commits", [{ ...removal, githubPullRequest: { ...noPullRequest, state: "open", number: 7, author: "reviewee" }, branchState: { ...goneRemote, remote: "present", remoteOids: [remoteTip] } }, { pullRequestRow: openRow, githubLogin: "developer" }], { ...resource, createdBranch: false, branchOrigin: "fetched" },
+      ["inspectWorktree", "pullRequests", "githubPullRequest", "removeWorktree", "branchState"], "branch-differs-from-remote"],
+    ["fetched branch, merged PR at this tip", [{ ...removal, githubPullRequest: { ...noPullRequest, state: "merged", headOid: tip, number: 7, author: "reviewee" } }, { pullRequestRow: merged }], { ...resource, createdBranch: false, branchOrigin: "fetched" },
+      ["inspectWorktree", "pullRequests", "githubPullRequest", "removeWorktree", "branchState", "deleteBranch"], null],
+    ["pre-existing local branch is never touched", [{ ...removal, branchState: { ...goneRemote, remote: "present", remoteOids: [tip] } }, { pullRequestRow: merged }], { ...resource, createdBranch: false, branchOrigin: "existing" },
+      ["inspectWorktree", "removeWorktree", "branchState"], null],
+    ["no PR, not on a remote", [removal], resource, ["inspectWorktree", "pullRequests", "removeWorktree", "branchState"], "unpublished-branch"],
+    ["bb PR status unavailable falls back to gh", [{ ...removal, githubPullRequest: { ...noPullRequest, state: "closed", headOid: tip } }, { pullRequestRow: { outcome: "unavailable", message: "offline" } }], resource,
+      ["inspectWorktree", "pullRequests", "githubPullRequest", "removeWorktree", "branchState", "deleteBranch"], null],
+    ["existing branch is never touched", [removal, { pullRequestRow: merged }], { ...resource, createdBranch: false }, ["inspectWorktree", "removeWorktree", "branchState"], null],
+  ];
+  for (const [name, args, resourceValue, expected, kind] of cases) {
+    const { calls, inputs, harness, provider, pending } = fakeProvider(...args);
+    try {
+      assert.deepEqual(await provider.remove(removeContext(resourceValue)), { status: "removed" }, name);
+      assert.deepEqual(calls, expected, name);
+      const deletion = inputs.find(call => call.method === "deleteBranch");
+      if (deletion) assert.equal(deletion.input.remote, name.includes("same tip") ? "matches" : "absent", name);
+      assert.deepEqual((await pending()).map(item => item.kind), kind ? [kind] : [], name);
+    } finally { await harness.lifecycle.dispose(); }
+  }
+});
+
+test("pending branch decisions resolve with guards, persist across reloads and expire into keep", async () => {
+  const first = fakeProvider(removal);
+  const { inputs } = first;
+  let { harness, provider } = first;
+  const pending = async () => ((await harness.callRpc("pendingItems", null)) as { items: PendingItem[] }).items;
+  const resolve = (id: string, action: string) => harness.callRpc("resolvePendingItem", { id, action }) as Promise<{ outcome: string; itemRemains: boolean }>;
+  try {
+    await provider.remove(removeContext(resource));
+    let [item] = await pending();
+    assert.deepEqual({ ...item!, createdAt: 0, expiresAt: 0 }, {
+      id: "env_test:unpublished-branch", kind: "unpublished-branch", threadId: "thr_test", threadTitle: "Throwaway thread",
+      projectId: "proj_test", environmentId: "env_test", hostId: "host-test", repoPath: "/repo", branch: "bb/topic",
+      worktreePath: resource.path, branchOid: tip, createdBranch: true, branchOrigin: "created", pullRequest: null,
+      reason: "The branch has no pull request and is on no remote.", createdAt: 0, expiresAt: 0, actions: ["keep", "delete", "dismiss"] });
+    assert.equal(item!.expiresAt - item!.createdAt, 7 * 24 * 60 * 60 * 1000);
+    const reloaded = await harness.lifecycle.reload(plugin);
+    harness = reloaded.harness;
+    provider = harness.registrations.environmentProviders.get("gt-worktree")!;
+    assert.deepEqual((await pending()).map(entry => entry.id), [item!.id]);
+    assert.equal((await resolve(item!.id, "force-delete")).outcome, "refused");
+    const deleted = await resolve(item!.id, "delete");
+    assert.deepEqual([deleted.outcome, deleted.itemRemains], ["done", false]);
+    assert.deepEqual(inputs.filter(call => call.method === "deleteBranch").map(call => call.input), [{ repoPath: "/repo", branch: "bb/topic", oid: tip, remote: "absent" }]);
+    assert.deepEqual(await pending(), []);
+    assert.equal((await resolve(item!.id, "delete")).itemRemains, false);
+
+    await provider.remove(removeContext(resource));
+    [item] = await pending();
+    assert.equal((await resolve(item!.id, "keep")).outcome, "done");
+    assert.deepEqual(await pending(), []);
+    await provider.remove(removeContext(resource));
+    [item] = await pending();
+    await reloaded.bb.storage.kv.set(`pending/${item!.id}`, { ...item!, expiresAt: Date.now() - 1 });
+    assert.deepEqual(await pending(), []);
+  } finally { await harness.lifecycle.dispose(); }
+});
+
+test("a resolve guard that fails keeps the branch and drops the stale item; differing branches force delete", async () => {
+  const stale = fakeProvider({ ...removal, deleteBranch: { deleted: false, message: "Kept branch bb/topic: its tip changed since the decision." } });
+  try {
+    await stale.provider.remove(removeContext(resource));
+    const [item] = await stale.pending();
+    assert.deepEqual(await stale.resolve(item!.id, "delete"),
+      { outcome: "refused", message: "Kept branch bb/topic: its tip changed since the decision.", itemRemains: false, followUp: null });
+    assert.deepEqual(await stale.pending(), []);
+  } finally { await stale.harness.lifecycle.dispose(); }
+  const differs = fakeProvider({ ...removal, branchState: { ...goneRemote, remote: "present", remoteOids: [remoteTip] } });
+  try {
+    await differs.provider.remove(removeContext(resource));
+    const [item] = await differs.pending();
+    assert.deepEqual(item!.actions, ["keep", "force-delete", "dismiss"]);
+    assert.equal((await differs.resolve(item!.id, "delete")).outcome, "refused");
+    assert.equal((await differs.resolve(item!.id, "force-delete")).outcome, "done");
+    assert.deepEqual(differs.inputs.filter(call => call.method === "deleteBranch").map(call => call.input.remote), ["any"]);
+  } finally { await differs.harness.lifecycle.dispose(); }
+});
+
+test("a dirty worktree is kept and listed; deleting it later settles its branch", async () => {
+  const { calls, inputs, harness, provider, pending, resolve } = fakeProvider({
+    ...removal,
+    inspectWorktree: { ...cleanWorktree, dirtyCount: 1, dirty: ["notes.txt"] },
+    removeWorktree: (input: Record<string, unknown>) => !input.force
+      ? { removed: false, message: `${resource.path} has uncommitted changes.` } : { removed: true, message: "Removed worktree." },
+  });
+  try {
+    assert.deepEqual(await provider.remove(removeContext(resource)), { status: "removed" });
+    assert.deepEqual(calls, ["inspectWorktree"]);
+    const [item] = await pending();
+    assert.deepEqual([item!.kind, item!.worktreePath, item!.branchOid, item!.actions], ["uncommitted-worktree", resource.path, null, ["keep", "delete", "force-delete", "dismiss"]]);
+    assert.match(item!.reason, /uncommitted changes \(notes\.txt\)/);
+    const refused = await resolve(item!.id, "delete");
+    assert.deepEqual([refused.outcome, refused.itemRemains], ["refused", true]);
+    assert.match(refused.message, /force delete/);
+    const forced = await resolve(item!.id, "force-delete");
+    assert.deepEqual([forced.outcome, forced.followUp?.kind], ["done", "unpublished-branch"]);
+    assert.deepEqual(inputs.filter(call => call.method === "removeWorktree").map(call => call.input.force), [false, true]);
+    // The environment is gone, so the branch's pull request comes from gh.
+    assert.ok(calls.includes("githubPullRequest"));
+    assert.deepEqual((await pending()).map(entry => entry.kind), ["unpublished-branch"]);
+  } finally { await harness.lifecycle.dispose(); }
+});
+
+test("restore fails when the branch is gone, keeps bb's provenance and clears the environment's pending items", async () => {
+  const gone = fakeProvider();
+  try {
+    const failed = await gone.provider.restore!(restoreContext());
+    assert.equal(failed.status, "failed");
+    assert.match(failed.status === "failed" ? failed.message : "", /Branch bb\/topic was deleted, locally and on the remote/);
+    assert.deepEqual(gone.calls, ["plan"]);
+  } finally { await gone.harness.lifecycle.dispose(); }
+  const kept = fakeProvider(removal, { plan: { reuseBranch: true, remoteBranch: null }, created: { branchOrigin: "existing" } });
+  try {
+    await kept.provider.remove(removeContext(resource));
+    assert.equal((await kept.pending()).length, 1);
+    const restored = await kept.provider.restore!(restoreContext());
+    assert.equal(restored.status, "created");
+    const made = "resource" in restored ? restored.resource as Resource : null;
+    assert.deepEqual([made?.createdWorktree, made?.createdBranch], [true, true]);
+    assert.deepEqual(await kept.pending(), []);
+    assert.equal(await kept.bb.storage.kv.get("provenance/env_test"), undefined);
+  } finally { await kept.harness.lifecycle.dispose(); }
+  // Restoring onto a worktree bb kept for its changes attaches it, and it remains bb's worktree.
+  const dirty = fakeProvider({ ...removal, inspectWorktree: { ...cleanWorktree, dirtyCount: 1, dirty: ["notes.txt"] } },
+    { plan: { existing: true, reuseBranch: true, remoteBranch: null, path: resource.path },
+      created: { path: resource.path, createdWorktree: false, branchOrigin: "existing" } });
+  try {
+    await dirty.provider.remove(removeContext(resource));
+    const restored = await dirty.provider.restore!(restoreContext());
+    const made = "resource" in restored ? restored.resource as Resource : null;
+    assert.deepEqual([made?.createdWorktree, made?.createdBranch], [true, true]);
+  } finally { await dirty.harness.lifecycle.dispose(); }
+  const remote = fakeProvider({}, { plan: { remoteBranch: "present" }, created: { branchOrigin: "fetched" } });
+  try {
+    const restored = await remote.provider.restore!(restoreContext());
+    const made = "resource" in restored ? restored.resource as Resource : null;
+    assert.deepEqual([made?.createdBranch, made?.branchOrigin], [false, "fetched"]);
+  } finally { await remote.harness.lifecycle.dispose(); }
+});
+
+test("\"Must already exist\" needs a branch name and a refused plan creates nothing", async () => {
+  const { calls, inputs, harness, provider } = fakeProvider({}, {});
+  try {
+    const validate = (value: object) => provider.validate!({ inputs: { branch: "", baseBranch: "", requireExisting: false, ...value } } as never);
+    assert.deepEqual(await validate({}), { action: "accept" });
+    assert.deepEqual(await validate({ branch: "review-me", requireExisting: true }), { action: "accept" });
+    const refused = await validate({ requireExisting: true });
+    assert.equal(refused.action, "refuse");
+    await provider.create({ ...createContext(calls), inputs: { branch: "review-me", baseBranch: "", requireExisting: true } } as never);
+    assert.equal(inputs.find(call => call.method === "plan")?.input.requireExisting, true);
+  } finally { await harness.lifecycle.dispose(); }
+  const missing = createFakePluginHost({ pluginId: "gt-worktrees", experimental_hostEntry: true,
+    sdk: { environments: { list: async () => [] } },
+    experimental_callHostRpc: async ({ method }) => {
+      if (method === "plan") throw new Error("Branch review-me does not exist locally or on any remote; nothing was created because the branch must already exist.");
+      throw new Error(`Unexpected method ${method}`);
+    } });
+  try {
+    plugin(missing.bb);
+    const claims: string[] = [];
+    const result = await missing.harness.registrations.environmentProviders.get("gt-worktree")!.create(
+      { ...createContext(claims), inputs: { branch: "review-me", baseBranch: "", requireExisting: true } } as never);
+    assert.equal(result.status, "failed");
+    assert.match(result.status === "failed" ? result.message : "", /does not exist locally or on any remote; nothing was created/);
+    assert.deepEqual(claims, []);
+  } finally { await missing.harness.lifecycle.dispose(); }
+});

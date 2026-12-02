@@ -1,0 +1,8 @@
+{
+  "$schema": "https://getbb.app/schemas/plugins.schema.json",
+  "schemaVersion": 1,
+  "name": "mishamsk-bb-plugins",
+  "plugins": [
+    { "name": "gt-worktrees", "source": "./plugins/gt-worktrees" }
+  ]
+}

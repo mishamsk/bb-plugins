@@ -1,0 +1,28 @@
+# Changelog
+
+## Unreleased
+
+Author: @mishamsk
+
+- Report ready worktree inputs on mount so a new thread can submit without editing the options.
+- Handle fresh provider creation when no previous environment is available.
+- Build auto branch slugs from the request fallback when the generated title is an instruction to create a title.
+- Resolve the selected base ref to a commit before invoking gt, preventing accidental upstream tracking from remote refs.
+- Record in each environment whether its creation made the worktree and the branch; a branch found locally or on any remote, or with an unreachable remote, counts as existing.
+- Check out a branch that exists only on a remote through gt instead of creating a new branch of the same name.
+- Retire environments five minutes after their last thread is archived: remove clean worktrees bb created, and keep attached worktrees and environments created before this change.
+- Delete a local branch bb created when a remote has the same tip, or when its pull request is merged or closed at that tip and the remote branch is gone. Never change a remote.
+- Keep worktrees with uncommitted changes and branches that differ from their remote or pull request, or were never published, as pending items that other plugins list and resolve through the `pendingItems` and `resolvePendingItem` RPC methods. Unresolved items expire after seven days, keeping everything.
+- Fail restore with a clear message when the thread's branch no longer exists locally or on a remote.
+- Record whether a branch was created, fetched by gt from a remote, or already local; fetched branches follow the same safe-delete rules as created ones, and local branches stay untouched.
+- Keep local branches with open pull requests by default. With a GitHub login configured, branches eligible for cleanup with open PRs by other authors follow the remote tip check.
+- Add a "Must already exist" option (`requireExisting` input) that checks out an existing local or remote branch and fails instead of creating a new one.
+
+## 0.1.0
+
+Author: @mishamsk
+
+- Add gt-backed BB environment creation, reuse, and restoration.
+- Honor gt worktree placement and post-create configuration.
+- Retain worktrees and branches for explicit merging and cleanup.
+- Add branch/revision controls and machine availability checks.

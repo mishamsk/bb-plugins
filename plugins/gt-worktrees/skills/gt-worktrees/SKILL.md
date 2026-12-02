@@ -1,0 +1,69 @@
+---
+name: gt-worktrees
+description: Create BB environments with the installed gt Worktrees provider, honoring gt configuration, and know what it cleans up when threads are archived.
+---
+
+Select **gt Worktree** in BB's environment picker for gt-managed creation.
+The built-in **Worktree** provider still uses Git directly.
+
+CLI creation (only spawn threads when requested by the user):
+
+```sh
+bb thread spawn --project <id> --environment-provider gt-worktree --prompt "..."
+```
+
+Optional `--environment-inputs '{"branch":"feature-name","baseBranch":"main"}'`.
+Blank branch uses a BB-generated name. Blank starting revision uses origin's
+remote default branch, then local main/master, then HEAD. Existing local branches
+are reused; a branch only on a remote is fetched and checked out by gt (the
+starting revision is ignored); a branch already in a worktree attaches that checkout.
+
+To check out an existing branch (for example to review someone's PR) and never
+create one, add `"requireExisting":true`:
+`--environment-inputs '{"branch":"their-feature","requireExisting":true}'`.
+Creation then fails, creating nothing, unless the branch exists locally or on a
+remote. Use it whenever the user names a branch they expect to exist.
+
+The provider runs `gt <branch> <base-commit> -x true` (or `gt <branch> -x true`
+for an existing local or remote branch) on the selected machine, from the
+repository's main checkout. gt reads its normal configuration, including
+worktree_dir, shell and post_create. Actual paths are confirmed via
+`git worktree list --porcelain -z`.
+
+Cleanup: five minutes after an environment's last thread is archived or
+deleted, bb retires it (unarchiving first cancels that). Remotes are never changed.
+- Only a worktree this environment created is removed (`git worktree remove`,
+  no force). Attached worktrees and environments created before provenance was
+  recorded keep their worktree and branch.
+- A worktree with modified or untracked files is kept with its branch and
+  listed as a pending item. Ignored files go with a removed worktree.
+- A local branch that existed before the create is never touched. One the
+  create made new, or that gt made from a remote branch, is deleted
+  automatically when a remote has the same tip, or when its PR is merged or
+  closed, the remote branch is gone and the tip is the PR head. Keep branches
+  with open PRs when no GitHub login is configured, the author matches the
+  configured login, or the author is unknown. An unknown PR state also keeps
+  the branch. Other open PRs follow the same-tip rule.
+- A differing remote or PR tip, or no PR and no remote branch, keeps the branch
+  and adds a pending item. Items expire after seven days, keeping everything.
+- Pending items: `bb plugin rpc call gt-worktrees pendingItems` lists them;
+  `resolvePendingItem` with `{"id":"…","action":"keep|delete|force-delete|dismiss"}`
+  resolves one (each item lists its allowed actions). Only resolve when the user
+  asks; delete actions re-check that the branch is unchanged and checked out nowhere.
+
+Restore (unarchive, then `bb thread restore-environment`) checks the branch out
+again, and fails when the branch was deleted locally and on the remote.
+
+It skips BB's .bb-env-setup.sh/.bb-env-teardown.sh and .worktreeinclude copying.
+gt's post_create hook owns setup. gt treats hook failures as warnings.
+
+Never run bare gt or gt <branch> without -x: these open interactive sessions.
+Use the separate worktree skill when merging or cleaning up manually; merging
+requires user authorization and gt --merge can switch the main checkout's branch.
+
+The executable setting defaults to gt:
+`bb plugin config gt-worktrees set executable /absolute/path/to/gt`.
+Paths apply to each selected machine; gt must be installed there.
+
+The optional GitHub login identifies your open PRs for branch cleanup:
+`bb plugin config gt-worktrees set githubLogin YOUR_GITHUB_LOGIN`.

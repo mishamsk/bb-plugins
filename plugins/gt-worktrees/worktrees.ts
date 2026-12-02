@@ -1,0 +1,269 @@
+import { spawn } from "node:child_process";
+import { readFile, realpath, lstat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { resolve, join, isAbsolute } from "node:path";
+import type { Plan, RemoteState, WorktreeState, BranchState, PullRequestState } from "./contract.ts";
+import { branchOriginOf } from "./cleanup.ts";
+
+export async function run(command: string, args: string[], cwd?: string,
+  signal?: AbortSignal, output?: (text: string) => void, env?: Record<string, string>): Promise<string> {
+  signal?.throwIfAborted();
+  return new Promise((accept, reject) => {
+    const child = spawn(command, args, { cwd, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32",
+      ...(env ? { env: { ...process.env, ...env } } : {}) });
+    let stdout = "", stderr = "";
+    const abort = () => {
+      try {
+        if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
+        else child.kill("SIGKILL");
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") reject(error); }
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    child.stdout.on("data", (data: Buffer) => {
+      const text = data.toString(); stdout = (stdout + text).slice(-65536); output?.(text.slice(-8192));
+    });
+    child.stderr.on("data", (data: Buffer) => {
+      const text = data.toString(); stderr = (stderr + text).slice(-65536); output?.(text.slice(-8192));
+    });
+    child.on("error", error => { signal?.removeEventListener("abort", abort); reject(error); });
+    child.on("close", code => {
+      signal?.removeEventListener("abort", abort);
+      if (signal?.aborted) return reject(signal.reason ?? new Error("Cancelled"));
+      if (code !== 0) return reject(new Error(`${command} exited ${code}: ${stderr || stdout}`));
+      accept(stdout);
+    });
+  });
+}
+
+export function parseWorktrees(text: string) {
+  const entries: { path: string; branch: string | null; bare: boolean; locked: boolean; prunable: boolean }[] = [];
+  for (const field of text.split("\0")) {
+    if (field.startsWith("worktree ")) entries.push({ path: field.slice(9), branch: null, bare: false, locked: false, prunable: false });
+    const current = entries.at(-1);
+    if (!current) continue;
+    if (field.startsWith("branch refs/heads/")) current.branch = field.slice(18);
+    if (field === "bare") current.bare = true;
+    if (field === "locked" || field.startsWith("locked ")) current.locked = true;
+    if (field === "prunable" || field.startsWith("prunable ")) current.prunable = true;
+  }
+  return entries;
+}
+
+export function gtPath(root: string, branch: string, config: { worktree_dir?: string }) {
+  const directory = config.worktree_dir || ".worktrees";
+  return resolve(isAbsolute(directory) ? directory : resolve(root, directory), branch.replaceAll("/", "-"));
+}
+
+async function config() {
+  const configRoot = process.env.XDG_CONFIG_HOME || (process.platform === "darwin" ? join(homedir(), "Library", "Application Support") : join(homedir(), ".config"));
+  try {
+    const raw: unknown = JSON.parse(await readFile(join(configRoot, "gt", "config.json"), "utf8"));
+    if (raw && typeof raw === "object" && "worktree_dir" in raw && typeof raw.worktree_dir === "string") return { worktree_dir: raw.worktree_dir };
+  } catch (error) {
+    // gt ignores malformed configuration and defaults to .worktrees.
+    if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return {};
+}
+
+async function canonicalPath(path: string): Promise<string> {
+  try { return await realpath(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const { dirname, basename } = await import("node:path");
+    return join(await canonicalPath(dirname(path)), basename(path));
+  }
+}
+
+export async function planWorktree(input: { sourcePath: string; branch: string; baseBranch: string; executable: string; requireExisting?: boolean }, signal?: AbortSignal): Promise<Plan> {
+  const requireExisting = input.requireExisting ?? false;
+  if (input.branch.startsWith("-") || input.baseBranch.startsWith("-")) throw new Error("Branch names and starting revisions cannot begin with '-'.");
+  await run("git", ["check-ref-format", "--branch", input.branch], input.sourcePath, signal);
+  const worktrees = parseWorktrees(await run("git", ["worktree", "list", "--porcelain", "-z"], input.sourcePath, signal));
+  const main = worktrees[0];
+  if (!main || main.bare) throw new Error("gt Worktree requires a normal repository with a main checkout.");
+  const cwd = await realpath(main.path);
+  const existing = worktrees.find(entry => entry.branch === input.branch);
+  if (existing) {
+    if (existing === main) throw new Error("The requested branch is in the main checkout; select Project checkout to use it.");
+    if (existing.prunable || existing.locked) throw new Error("The requested worktree is locked or prunable; repair it before attaching.");
+    return { ...input, requireExisting, cwd, path: await realpath(existing.path), existing: true, reuseBranch: true, remoteBranch: null };
+  }
+  const refs = (await run("git", ["for-each-ref", "--format=%(refname)", "refs/heads"], cwd, signal)).split("\n");
+  const reuseBranch = refs.includes(`refs/heads/${input.branch}`);
+  // gt checks out a same-named remote branch instead of creating one, so it is not a new branch.
+  const remoteBranch = reuseBranch ? null : await remoteBranchState(cwd, input.branch, signal);
+  if (requireExisting && !reuseBranch && remoteBranch !== "present") {
+    throw new Error(remoteBranch === "unknown"
+      ? `Branch ${input.branch} is not in this repository and a remote could not be checked; nothing was created because the branch must already exist.`
+      : `Branch ${input.branch} does not exist locally or on any remote; nothing was created because the branch must already exist.`);
+  }
+  let baseBranch = input.baseBranch;
+  if (!reuseBranch && !baseBranch) {
+    // Prefer the repository's remote default, then local main/master, then HEAD.
+    const remoteHead = await run("git", ["for-each-ref", "--format=%(symref)", "refs/remotes/origin/HEAD"], cwd, signal);
+    baseBranch = remoteHead.trim() || (refs.includes("refs/heads/main") ? "main" : refs.includes("refs/heads/master") ? "master" : "HEAD");
+  }
+  if (!reuseBranch) await run("git", ["rev-parse", "--verify", "--end-of-options", `${baseBranch}^{commit}`], cwd, signal);
+  const path = await canonicalPath(gtPath(cwd, input.branch, await config()));
+  try { await lstat(path); throw new Error(`Destination already exists: ${path}`); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  return { ...input, requireExisting, baseBranch, cwd, path, existing: false, reuseBranch, remoteBranch };
+}
+
+async function listRemotes(cwd: string, signal?: AbortSignal) {
+  return (await run("git", ["remote"], cwd, signal)).split("\n").map(name => name.trim()).filter(Boolean);
+}
+
+/** The branch's tip on each remote as `git ls-remote` reports it; `unknown` when a remote could not be asked. */
+export async function remoteBranchTips(cwd: string, branch: string, signal?: AbortSignal) {
+  const oids: string[] = [];
+  let unknown = false;
+  for (const remote of await listRemotes(cwd, signal)) {
+    const timeout = AbortSignal.timeout(30000);
+    try {
+      const listed = await run("git", ["ls-remote", "--heads", remote, `refs/heads/${branch}`], cwd,
+        signal ? AbortSignal.any([signal, timeout]) : timeout, undefined, { GIT_TERMINAL_PROMPT: "0" });
+      for (const line of listed.split("\n")) if (line.endsWith(`\trefs/heads/${branch}`)) oids.push(line.split("\t")[0]!);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      unknown = true;
+    }
+  }
+  const state: RemoteState = oids.length > 0 ? "present" : unknown ? "unknown" : "absent";
+  return { state, oids };
+}
+
+/** Whether any remote has the branch: local remote-tracking refs first, then `git ls-remote`. */
+export async function remoteBranchState(cwd: string, branch: string, signal?: AbortSignal): Promise<RemoteState> {
+  const remotes = await listRemotes(cwd, signal);
+  const tracking = (await run("git", ["for-each-ref", "--format=%(refname)", "refs/remotes"], cwd, signal)).split("\n");
+  if (remotes.some(remote => tracking.includes(`refs/remotes/${remote}/${branch}`))) return "present";
+  return (await remoteBranchTips(cwd, branch, signal)).state;
+}
+export async function createWorktree(plan: Plan, signal?: AbortSignal, onOutput?: (text: string) => void) {
+  // Recheck immediately before mutation, and make retries attach without rerunning hooks.
+  const current = await planWorktree(plan, signal);
+  if (current.path !== plan.path) throw new Error("gt's destination changed after BB claimed it; retry creation.");
+  let output = "";
+  if (!current.existing) {
+    // Without a starting revision gt reuses the local branch, or fetches and tracks the remote one.
+    const args = current.reuseBranch || current.remoteBranch === "present"
+      ? [plan.branch, "-x", "true"]
+      : [
+        plan.branch,
+        // A remote-tracking ref makes Git configure an upstream; pass its commit instead.
+        (await run("git", ["rev-parse", "--verify", "--end-of-options", current.baseBranch + "^{commit}"], current.cwd, signal)).trim(),
+        "-x", "true",
+      ];
+    output = await run(plan.executable, args, current.cwd, signal, onOutput);
+  }
+  const entries = parseWorktrees(await run("git", ["worktree", "list", "--porcelain", "-z"], current.cwd, signal));
+  const created = entries.find(entry => entry.branch === plan.branch);
+  if (!created || await realpath(created.path) !== plan.path) throw new Error("gt did not create a worktree at BB's claimed path.");
+  return {
+    path: plan.path, branch: plan.branch, output, repoPath: current.cwd,
+    createdWorktree: !current.existing,
+    branchOrigin: branchOriginOf(current),
+  };
+}
+
+async function worktreeEntries(repoPath: string, signal?: AbortSignal) {
+  const entries = parseWorktrees(await run("git", ["worktree", "list", "--porcelain", "-z"], repoPath, signal));
+  return Promise.all(entries.map(async entry => ({ ...entry, path: await canonicalPath(entry.path) })));
+}
+
+async function pathExists(path: string) {
+  try { await lstat(path); return true; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
+}
+
+export async function inspectWorktree(input: { repoPath: string; path: string }, signal?: AbortSignal): Promise<WorktreeState> {
+  const path = await canonicalPath(input.path);
+  const entries = await worktreeEntries(input.repoPath, signal);
+  const index = entries.findIndex(entry => entry.path === path);
+  const exists = await pathExists(path);
+  let dirty: string[] = [];
+  if (index > 0 && exists) {
+    // Ignored files (build output, dependencies) go with the worktree; untracked and modified files block removal.
+    const status = await run("git", ["status", "--porcelain=v1", "-z", "--untracked-files=normal"], path, signal);
+    const fields = status.split("\0").filter(Boolean);
+    for (let i = 0; i < fields.length; i++) {
+      const field = fields[i]!;
+      dirty.push(field.slice(3));
+      if (field[0] === "R" || field[0] === "C") i++; // a rename's source path follows as its own field
+    }
+  }
+  return { registered: index >= 0, exists, isMain: index === 0, dirtyCount: dirty.length, dirty: dirty.slice(0, 20) };
+}
+
+/** `force` discards modified and untracked files; it is used only when the user chose force delete. */
+export async function removeWorktree(input: { repoPath: string; path: string; force: boolean }, signal?: AbortSignal) {
+  const state = await inspectWorktree(input, signal);
+  if (state.isMain) throw new Error("Refusing to remove the repository's main checkout.");
+  if (!state.registered) return { removed: !state.exists, message: state.exists ? `${input.path} is not a Git worktree; left in place.` : "Worktree already removed." };
+  if (!state.exists) {
+    await run("git", ["worktree", "prune"], input.repoPath, signal);
+    return { removed: true, message: "Worktree directory was already gone; pruned its Git record." };
+  }
+  if (state.dirtyCount > 0 && !input.force) return { removed: false, message: `${input.path} has uncommitted changes.` };
+  // Without --force Git refuses modified or untracked files, so a change made after the check is never lost.
+  await run("git", ["worktree", "remove", ...(input.force ? ["--force"] : []), "--", input.path], input.repoPath, signal);
+  return { removed: true, message: `Removed worktree ${input.path}${input.force && state.dirtyCount > 0 ? `, discarding ${state.dirtyCount} uncommitted file(s)` : ""}.` };
+}
+
+export async function branchState(input: { repoPath: string; branch: string }, signal?: AbortSignal): Promise<BranchState> {
+  const ref = `refs/heads/${input.branch}`;
+  const oid = (await run("git", ["for-each-ref", "--format=%(objectname)", ref], input.repoPath, signal)).trim() || null;
+  const checkedOut = (await worktreeEntries(input.repoPath, signal)).some(entry => entry.branch === input.branch);
+  const remote = await remoteBranchTips(input.repoPath, input.branch, signal);
+  return { local: oid !== null, oid, checkedOut, remote: remote.state, remoteOids: remote.oids };
+}
+
+/**
+ * Deletes a local branch only while it is unchanged since `oid` and checked out nowhere; remotes are never changed.
+ * `remote` is the remote condition the decision relied on: gone everywhere, holding this exact tip, or not required.
+ */
+export async function deleteBranch(input: { repoPath: string; branch: string; oid: string; remote: "absent" | "matches" | "any" }, signal?: AbortSignal) {
+  const state = await branchState(input, signal);
+  if (!state.local) return { deleted: false, message: `Branch ${input.branch} is already gone.` };
+  if (state.oid !== input.oid) return { deleted: false, message: `Kept branch ${input.branch}: its tip changed since the decision.` };
+  if (state.checkedOut) return { deleted: false, message: `Kept branch ${input.branch}: it is checked out in a worktree.` };
+  if (input.remote === "absent" && state.remote !== "absent") {
+    return { deleted: false, message: `Kept branch ${input.branch}: it ${state.remote === "present" ? "now exists on a remote" : "could not be checked on every remote"}.` };
+  }
+  if (input.remote === "matches" && !state.remoteOids.includes(input.oid)) return { deleted: false, message: `Kept branch ${input.branch}: no remote has its tip.` };
+  await run("git", ["branch", "-D", input.branch], input.repoPath, signal);
+  return { deleted: true, message: `Deleted local branch ${input.branch} (was ${input.oid.slice(0, 12)}).` };
+}
+
+export function summarizePullRequests(rows: { state: string; headRefOid?: string; number?: number; url?: string; author?: string }[]) {
+  const open = rows.find(row => row.state.toUpperCase() === "OPEN");
+  // gh lists newest first; a finished PR's head is what the branch must match.
+  const finished = rows.find(row => row.state.toUpperCase() === "MERGED") ?? rows.find(row => row.state.toUpperCase() === "CLOSED");
+  const chosen = open ?? finished;
+  const state: PullRequestState = open ? "open" : !finished ? "none" : finished.state.toUpperCase() === "MERGED" ? "merged" : "closed";
+  return { state, headOid: chosen?.headRefOid ?? null, number: chosen?.number ?? null, url: chosen?.url ?? null, author: chosen?.author ?? null };
+}
+
+/** The branch's pull request from the machine's gh, including the head commit bb's pull request plugin does not expose. */
+export async function githubPullRequest(input: { repoPath: string; branch: string }, signal?: AbortSignal) {
+  try {
+    const timeout = AbortSignal.timeout(60000);
+    const text = await run("gh", ["pr", "list", "--head", input.branch, "--state", "all", "--json", "state,headRefOid,number,url,author", "--limit", "50"],
+      input.repoPath, signal ? AbortSignal.any([signal, timeout]) : timeout, undefined, { GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" });
+    const parsed: unknown = JSON.parse(text);
+    if (!Array.isArray(parsed)) return { state: "unknown" as const, headOid: null, number: null, url: null, author: null, message: "gh returned an unexpected pull request list." };
+    const rows = parsed.flatMap(row => row && typeof row === "object" && "state" in row && typeof row.state === "string" ? [{
+      state: row.state,
+      ...("headRefOid" in row && typeof row.headRefOid === "string" ? { headRefOid: row.headRefOid } : {}),
+      ...("number" in row && typeof row.number === "number" ? { number: row.number } : {}),
+      ...("url" in row && typeof row.url === "string" ? { url: row.url } : {}),
+      ...("author" in row && row.author && typeof row.author === "object" && "login" in row.author && typeof row.author.login === "string" ? { author: row.author.login } : {}),
+    }] : []);
+    return { ...summarizePullRequests(rows), message: `gh found ${parsed.length} pull request(s).` };
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return { state: "unknown" as const, headOid: null, number: null, url: null, author: null, message: error instanceof Error ? error.message.slice(0, 500) : String(error) };
+  }
+}
