@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createFakePluginHost, experimental_scanPublicSdkOnly } from "@get-bb/plugin-sdk/testing";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import hostEntry from "../host.ts";
 import plugin from "../server.ts";
-import { run, gtPath, parseWorktrees, remoteBranchState, summarizePullRequests } from "../worktrees.ts";
+import { run, parseWorktrees, remoteBranchState, summarizePullRequests } from "../worktrees.ts";
 import { decideWorktree, decideBranch, branchOrigin, pullRequestStateFromStatus, type Resource } from "../cleanup.ts";
 import type { BranchOrigin, BranchState, PendingItem, Plan, PullRequest, WorktreeState } from "../contract.ts";
 
@@ -18,10 +18,7 @@ async function repository() {
   return root;
 }
 
-test("gt path conventions handle sibling, absolute and slash names", () => {
-  assert.equal(gtPath("/repo", "feature/a", {}), "/repo/.worktrees/feature-a");
-  assert.equal(gtPath("/repo", "feature/a", { worktree_dir: "../gt-worktrees" }), "/gt-worktrees/feature-a");
-  assert.equal(gtPath("/repo", "feature/a", { worktree_dir: "/worktrees" }), "/worktrees/feature-a");
+test("Git worktree list parsing handles spaces and locks", () => {
   assert.deepEqual(parseWorktrees("worktree /repo with spaces\0HEAD abc\0branch refs/heads/main\0\0worktree /repo/.worktrees/topic\0HEAD abc\0branch refs/heads/topic\0locked reason\0\0").map(e => [e.path, e.branch, e.locked]), [["/repo with spaces", "main", false], ["/repo/.worktrees/topic", "topic", true]]);
 });
 
@@ -35,9 +32,9 @@ test("real gt creation, restore/retry and local branch reuse", async () => {
     const probe = await harness.experimental_call("probe", { executable: "gt" });
     assert.equal(probe.available, true, probe.message);
     const plan = await harness.experimental_call("plan", input);
-    assert.equal(plan.existing, false);
+    assert.deepEqual([plan.existing, plan.path], [false, null]);
     const created = await harness.experimental_call("create", { plan, operationId: "test-create" });
-    assert.equal(created.path, plan.path);
+    // gt chose the destination from its configuration.
     assert.equal(basename(created.path), "test-topic");
     assert.equal((await git(created.path, "rev-parse", "HEAD")).trim(), baseCommit);
     assert.equal((await run("git", ["branch", "--show-current"], created.path)).trim(), "test/topic");
@@ -53,7 +50,7 @@ test("real gt creation, restore/retry and local branch reuse", async () => {
   } finally { await harness.experimental_dispose(); await rm(root, { recursive: true, force: true }); }
 });
 
-test("invalid names, existing directories, path changes, missing gt and cancellation", async () => {
+test("invalid names, existing directories, missing gt and cancellation", async () => {
   const root = await repository();
   const harness = experimental_createHostEntryHarness(hostEntry);
   const input = { sourcePath: root, executable: "gt", branch: "test/conflict", baseBranch: "main" };
@@ -63,11 +60,12 @@ test("invalid names, existing directories, path changes, missing gt and cancella
     await assert.rejects(harness.experimental_call("plan", { ...input, branch: "main" }), /main checkout/);
     await assert.rejects(harness.experimental_call("plan", { ...input, baseBranch: "no-such-ref" }), /exited/);
     const plan = await harness.experimental_call("plan", input);
-    await mkdir(plan.path, { recursive: true });
-    await writeFile(join(plan.path, "keep"), "preserve me");
-    await assert.rejects(harness.experimental_call("create", { plan, operationId: "conflict" }), /Destination already exists/);
-    await rm(plan.path, { recursive: true });
-    await assert.rejects(harness.experimental_call("create", { plan: { ...plan, path: `${plan.path}-changed` }, operationId: "path-change" }), /destination changed/);
+    // gt refuses a destination that already holds files, and they stay.
+    const destination = join(root, ".worktrees", "test-conflict");
+    await mkdir(destination, { recursive: true });
+    await writeFile(join(destination, "keep"), "preserve me");
+    await assert.rejects(harness.experimental_call("create", { plan, operationId: "conflict" }), /exited/);
+    assert.equal(await readFile(join(destination, "keep"), "utf8"), "preserve me");
     const probe = await harness.experimental_call("probe", { executable: "/missing/gt" });
     assert.equal(probe.available, false);
     const controller = new AbortController();
@@ -285,10 +283,8 @@ function fakeProvider(answers: Record<string, Answer> = {}, options: { plan?: Pa
     experimental_callHostRpc: async ({ method, input }) => {
       calls.push(method);
       inputs.push({ method, input: input as Record<string, unknown> });
-      if (method === "locate") return {
-        cwd: options.plan?.cwd ?? "/repo", path: options.plan?.path ?? "/repo/.worktrees/topic", existing: options.plan?.existing ?? false,
-      };
-      if (method === "plan") return { ...(input as object), cwd: "/repo", path: "/repo/.worktrees/topic", existing: false, reuseBranch: false, remoteBranch: "absent", ...options.plan };
+      if (method === "locate") return { cwd: options.plan?.cwd ?? "/repo", path: options.plan?.existing ? options.plan.path ?? "/repo/.worktrees/topic" : null };
+      if (method === "plan") return { ...(input as object), cwd: "/repo", path: options.plan?.existing ? "/repo/.worktrees/topic" : null, existing: false, reuseBranch: false, remoteBranch: "absent", ...options.plan };
       if (method === "create") return { path: "/repo/.worktrees/topic", branch: (input as { plan: { branch: string } }).plan.branch, output: "", repoPath: "/repo", createdWorktree: true, branchOrigin: "created", ...options.created };
       if (method in answers) { const answer = answers[method]; return typeof answer === "function" ? answer(input as Record<string, unknown>) : answer; }
       throw new Error(`Unexpected method ${method}`);
@@ -309,6 +305,7 @@ const createContext = (calls: string[] = []) => ({
   environment: { id: "env_new", projectId: "proj_test", name: null },
   inputs: { branch: "topic", baseBranch: "main" },
   branchName: async () => { calls.push("branchName"); return "bb/test"; },
+  setup: async () => { calls.push("setup"); },
   pathKey: "attempt-test", attempt: 1, signal: new AbortController().signal, report,
 });
 const restoreContext = () => ({
@@ -324,34 +321,36 @@ const removal: Record<string, Answer> = {
 const merged = { outcome: "available", pullRequest: { number: 7, state: "merged", headRefName: "bb/topic" } };
 const openRow = { ...merged, pullRequest: { ...merged.pullRequest, state: "open" } };
 
-test("provider locates named worktrees, resolves the final branch and keeps legacy workspaces", async () => {
-  const { calls, inputs, harness, provider, pending } = fakeProvider();
+test("provider resolves the final branch, claims gt's worktree for BB setup and keeps legacy workspaces", async () => {
+  const { bb, calls, inputs, harness, provider, pending } = fakeProvider();
   try {
     assert.equal(provider.policy.retireGraceMs, 300000);
     assert.equal(provider.policy.pathKeys, "per-attempt");
     const context = createContext(calls);
     assert.equal(provider.apiVersion, 2);
-    assert.deepEqual(await provider.locate!(context as never), { path: "/repo/.worktrees/topic", reuse: false });
+    // A new worktree has no path until gt makes it.
+    assert.equal(await provider.locate!(context as never), null);
     const automatic = { ...context, inputs: { branch: "", baseBranch: "main" } };
     assert.equal(await provider.locate!(automatic as never), null);
     const result = await provider.create(automatic as never);
     assert.equal(result.status, "created");
-    assert.equal("ownsPath" in result && result.ownsPath, false);
+    assert.equal("ownsPath" in result && result.ownsPath, true);
     assert.deepEqual("resource" in result && result.resource, { version: 1, createdWorktree: true, createdBranch: true, branchOrigin: "created",
       branch: "bb/test", path: "/repo/.worktrees/topic", repoPath: "/repo", hostId: "host-test", threadId: "" });
-    assert.deepEqual(calls, ["locate", "branchName", "plan", "create"]);
+    assert.deepEqual(calls, ["locate", "branchName", "plan", "create", "setup"]);
     assert.deepEqual(inputs.find(call => call.method === "plan")?.input,
       { branch: "bb/test", baseBranch: "main", executable: "gt", requireExisting: false, sourcePath: "/repo" });
-    calls.length = 0;
-    harness.sdk.stub("environments.list", () => [{ id: "env_busy", status: "ready" }]);
-    const failure = await provider.create(context as never);
+    // A claim BB refuses fails the create and keeps the launch record, so removal can still find what gt made.
+    const refused = { ...context, setup: async () => { throw new Error("Workspace path is already claimed by another provisioning."); } };
+    const failure = await provider.create(refused as never);
     assert.equal(failure.status, "failed");
-    assert.deepEqual(calls, ["plan"]);
+    assert.equal((await bb.storage.kv.get("launch/attempt-test") as { branch: string }).branch, "topic");
     calls.length = 0;
     assert.deepEqual(await provider.remove({ report } as never), { status: "removed" });
+    // The refused launch's removal looks up the branch's worktree; finding none, it keeps everything.
     assert.deepEqual(await provider.remove(removeContext(null)), { status: "removed" });
     assert.deepEqual(await provider.remove(removeContext({ ...resource, createdWorktree: false })), { status: "removed" });
-    assert.deepEqual(calls, []);
+    assert.deepEqual(calls, ["locate"]);
     assert.deepEqual(await pending(), []);
     const scan = await experimental_scanPublicSdkOnly(new URL("..", import.meta.url).pathname, { allow: [/@get-bb\/plugin-sdk\/environment-provider$/, /^react$/] });
     assert.deepEqual(scan.violations, []);
@@ -364,7 +363,8 @@ test("a create retried after a restart keeps the first attempt's provenance", as
   const { bb, harness, provider, pending } = fakeProvider(removal, {
     plan: { existing: true, reuseBranch: true, remoteBranch: null }, created: { createdWorktree: false, branchOrigin: "existing" } });
   try {
-    await bb.storage.kv.set("launch/attempt-test", { path: "/repo/.worktrees/topic", createdWorktree: true, branchOrigin: "created" });
+    const launch = { createdWorktree: true, branchOrigin: "created", branch: "topic", repoPath: "/repo", hostId: "host-test", environmentId: "env_new", projectId: "proj_test" };
+    await bb.storage.kv.set("launch/attempt-test", launch);
     assert.deepEqual(await provider.locate!(createContext() as never), { path: "/repo/.worktrees/topic", reuse: true });
     const retried = await provider.create(createContext() as never);
     assert.deepEqual("resource" in retried && retried.resource, { ...resource, branchOrigin: "created", branch: "topic", path: "/repo/.worktrees/topic", threadId: "" });
@@ -373,10 +373,7 @@ test("a create retried after a restart keeps the first attempt's provenance", as
     assert.equal("resource" in attached && (attached.resource as Resource).createdWorktree, false);
 
     // Cancellation after the checkout was made still lets BB retire it without a create result.
-    await bb.storage.kv.set("launch/attempt-test", {
-      path: "/repo/.worktrees/topic", createdWorktree: true, branchOrigin: "created",
-      recovery: { branch: "topic", repoPath: "/repo", hostId: "host-test", environmentId: "env_new", projectId: "proj_test" },
-    });
+    await bb.storage.kv.set("launch/attempt-test", launch);
     const cancelled = { ...removeContext(null) as object, environment: null, path: null } as never;
     assert.deepEqual(await provider.remove(cancelled), { status: "removed" });
     assert.equal(await bb.storage.kv.get("launch/attempt-test"), undefined);

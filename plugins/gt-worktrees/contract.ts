@@ -30,7 +30,9 @@ export const planInput = locationInput.extend({
   requireExisting: z.boolean().default(false),
 }).strict();
 export const planSchema = planInput.extend({
-  cwd: z.string().min(1), path: z.string().min(1),
+  cwd: z.string().min(1),
+  /** The branch's existing worktree; null when gt will create one and choose its path. */
+  path: z.string().min(1).nullable(),
   existing: z.boolean(), reuseBranch: z.boolean(),
   /** Remote existence of a branch with no local ref; null when a local branch exists. */
   remoteBranch: remoteStateSchema.nullable(),
@@ -63,7 +65,8 @@ export const hostContract = defineRpcContract({
   },
   locate: {
     input: locationInput,
-    output: z.object({ cwd: z.string(), path: z.string(), existing: z.boolean() }).strict(),
+    /** The branch's existing worktree, or null when it has none. */
+    output: z.object({ cwd: z.string(), path: z.string().nullable() }).strict(),
   },
   plan: { input: planInput, output: planSchema },
   create: {

@@ -11,11 +11,10 @@ type Context = CreateContext | PluginEnvironmentProviderRestoreContext<{ gitChec
 const launchPrefix = "launch/";
 const provenancePrefix = "provenance/";
 const pendingPrefix = "pending/";
+/** A create that is about to run gt: what it will make, so a retry or a removal finds the worktree gt places for `branch`. */
 const launchSchema = z.object({
-  path: z.string(), createdWorktree: z.boolean(), branchOrigin: branchOriginSchema,
-  recovery: z.object({
-    branch: z.string(), repoPath: z.string(), hostId: z.string(), environmentId: z.string(), projectId: z.string(),
-  }).strict().optional(),
+  createdWorktree: z.boolean(), branchOrigin: branchOriginSchema,
+  branch: z.string(), repoPath: z.string(), hostId: z.string(), environmentId: z.string(), projectId: z.string(),
 }).strict();
 /** What a destroyed environment made, for its restore: a kept branch bb created, or a kept worktree bb created. */
 const provenanceSchema = z.object({ branch: z.string(), createdBranch: z.boolean(), branchOrigin: branchOriginSchema.optional(), worktreePath: z.string().nullable() }).strict();
@@ -199,7 +198,7 @@ export default function plugin(bb: BbPluginApi) {
     try {
       const launch = await readRecord(launchKey, launchSchema);
       const branch = previous?.branchName || context.inputs.branch ||
-        (previous ? null : launch?.recovery?.branch ?? await context.branchName());
+        (previous ? null : launch?.branch ?? await context.branchName());
       if (!branch) return { status: "failed" as const, message: "No branch recorded for this worktree." };
       const { executable } = await settings.get();
       context.report.step("Resolving gt worktree");
@@ -211,18 +210,14 @@ export default function plugin(bb: BbPluginApi) {
           ? `Branch ${branch} is not in this repository and a remote could not be checked; restore needs the branch to check it out again.`
           : `Branch ${branch} was deleted, locally and on the remote, so this thread's worktree cannot be restored.` };
       }
-      // For generated branches and restores, the destination is first known inside the operation.
-      if (await pathInUse(plan.path, context.host.id, context.signal, context.environment.id, previous?.id)) {
-        return { status: "failed" as const, message: "This worktree already has a BB environment; reuse that environment." };
-      }
       // A create retried after a restart finds its own worktree; this record keeps what the first attempt made.
       if (!plan.existing) await kv.set(launchKey, {
-        path: plan.path, createdWorktree: true, branchOrigin: branchOriginOf(plan),
-        recovery: { branch, repoPath: plan.cwd, hostId: context.host.id, environmentId: context.environment.id, projectId: context.environment.projectId },
+        createdWorktree: true, branchOrigin: branchOriginOf(plan),
+        branch, repoPath: plan.cwd, hostId: context.host.id, environmentId: context.environment.id, projectId: context.environment.projectId,
       });
       context.report.step(plan.existing && !launch ? "Attaching existing gt worktree" : "Creating worktree with gt");
       const result = await client.call("create", { plan, operationId }, options);
-      const made = plan.existing && launch?.path === result.path ? launch : result;
+      const made = plan.existing && launch?.branch === branch ? launch : result;
       const carried = previous ? await readRecord(provenancePrefix + previous.id, provenanceSchema) : null;
       const resource: Resource = {
         version: 1,
@@ -232,6 +227,9 @@ export default function plugin(bb: BbPluginApi) {
         ...originFields(made.branchOrigin === "existing" && carried?.branch === branch && plan.reuseBranch ? branchOrigin(carried) : made.branchOrigin),
         branch: result.branch, path: result.path, repoPath: result.repoPath, hostId: context.host.id, threadId: "",
       };
+      // A worktree bb made is bb's: claiming it runs the project's BB setup now and its teardown before removal.
+      // An attached worktree stays the user's, like an adopted one in BB's Worktree provider.
+      if (resource.createdWorktree) await context.setup(result.path);
       if (previous) {
         await dropPending((await listPending()).filter(item => item.environmentId === previous.id).map(item => item.id));
         await kv.delete(provenancePrefix + previous.id);
@@ -239,8 +237,7 @@ export default function plugin(bb: BbPluginApi) {
       context.report.log(`gt worktree: ${result.path}\nBranch: ${result.branch}\n` +
         `Created by bb: worktree ${resource.createdWorktree ? "yes" : "no"}; branch origin: ${resource.branchOrigin}`);
       completed = true;
-      // gt runs post_create with the final branch and path and owns the setup lifecycle.
-      return { status: "created" as const, path: result.path, ownsPath: false, resource,
+      return { status: "created" as const, path: result.path, ownsPath: resource.createdWorktree, resource,
         ...(plan.baseBranch ? { mergeBaseBranch: plan.baseBranch } : {}) };
     } catch (error) {
       if (context.signal.aborted) throw error;
@@ -253,14 +250,14 @@ export default function plugin(bb: BbPluginApi) {
 
   async function recoverInterruptedLaunch(launchKey: string, signal: AbortSignal): Promise<Target | null> {
     const launch = await readRecord(launchKey, launchSchema);
-    if (!launch?.createdWorktree || !launch.recovery) return null;
-    const { branch, repoPath, hostId, environmentId, projectId } = launch.recovery;
-    // A cancelled gt call can leave a checkout behind before it returns a resource to BB.
+    if (!launch?.createdWorktree) return null;
+    const { branch, repoPath, hostId, environmentId, projectId } = launch;
+    // A cancelled gt call, or a claim BB refused, can leave a checkout behind before BB records a resource.
     const located = await client.call("locate", { sourcePath: repoPath, branch }, { hostId, signal, timeoutMs: 10000 });
-    if (!located.existing || located.path !== launch.path || await pathInUse(launch.path, hostId, signal, environmentId)) return null;
+    if (!located.path || await pathInUse(located.path, hostId, signal, environmentId)) return null;
     return { environmentId, projectId, resource: {
       version: 1, createdWorktree: true, ...originFields(launch.branchOrigin),
-      branch, path: launch.path, repoPath, hostId, threadId: "",
+      branch, path: located.path, repoPath, hostId, threadId: "",
     } };
   }
 
@@ -316,10 +313,11 @@ export default function plugin(bb: BbPluginApi) {
     description: "Create or reuse a worktree with gt. Worktrees bb created are removed after their threads are archived.",
     icon: "FolderGit", requires: { gitCheckout: true }, inputs: inputsSchema,
     policy: { retireGraceMs: 5 * 60 * 1000, pathKeys: "per-attempt" },
+    // Only an existing worktree has a path before create: gt picks a new one's path when it makes it.
     async locate({ host, projectCheckout, inputs }) {
       if (!inputs.branch) return null;
       const result = await client.call("locate", { sourcePath: projectCheckout.path, branch: inputs.branch }, { hostId: host.id, timeoutMs: 10000 });
-      return { path: result.path, reuse: result.existing };
+      return result.path ? { path: result.path, reuse: true } : null;
     },
     validate(context) {
       return context.inputs.requireExisting && !context.inputs.branch

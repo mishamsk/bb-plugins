@@ -29,8 +29,8 @@ The provider resolves the final branch and base before running
 `gt <branch> <base-commit> -x true` (or `gt <branch> -x true`
 for an existing local or remote branch) on the selected machine, from the
 repository's main checkout. gt reads its normal configuration, including
-worktree_dir, shell and post_create. Actual paths are confirmed via
-`git worktree list --porcelain -z`.
+worktree_dir, shell and post_create, and chooses the path; the provider reads it
+from `git worktree list --porcelain -z`.
 
 Cleanup: five minutes after an environment's last thread is archived or
 deleted, bb retires it (unarchiving first cancels that). Remotes are never changed.
@@ -56,8 +56,11 @@ deleted, bb retires it (unarchiving first cancels that). Remotes are never chang
 Restore (unarchive, then `bb thread restore-environment`) checks the branch out
 again, and fails when the branch was deleted locally and on the remote.
 
-It skips BB's .bb-env-setup.sh/.bb-env-teardown.sh and .worktreeinclude copying.
-gt's post_create hook owns setup. gt treats hook failures as warnings.
+A worktree the provider created runs the project's .bb-env-setup.sh before the
+thread starts and .bb-env-teardown.sh at retirement, before the plugin decides to
+remove or keep it (so teardown also runs on kept worktrees); restoring onto a kept
+worktree runs setup again. An attached worktree runs neither. gt's post_create hook, if configured, runs first, inside gt, and gt
+treats its failures as warnings. .worktreeinclude files are not copied.
 
 Never run bare gt or gt <branch> without -x: these open interactive sessions.
 Use the separate worktree skill when merging or cleaning up manually; merging

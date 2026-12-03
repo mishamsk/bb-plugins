@@ -2,7 +2,7 @@ Choose **gt Worktree** when starting a BB thread to give it a checkout managed b
 
 ## Worktree setup
 
-Choose a branch and starting revision or let BB suggest a branch and use the repository's default. Attach an existing worktree or let gt create one using your configured worktree directory and post-create hook.
+Choose a branch and starting revision or let BB suggest a branch and use the repository's default. Attach an existing worktree or let gt create one using your configured worktree directory and post-create hook. Worktrees the plugin creates also run your project's BB setup and teardown scripts.
 
 ## Cleanup and restore
 

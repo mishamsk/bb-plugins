@@ -3,8 +3,9 @@
 Author: [mishamsk](https://github.com/mishamsk)
 
 Select **gt Worktree** when creating a BB thread. This provider invokes your gt
-CLI, so its normal configuration controls worktree placement, shell and
-post-create setup. Optional controls let you choose a branch and starting revision.
+CLI, so its normal configuration controls worktree placement and its
+post-create hook. Worktrees it creates also get BB's project setup and
+teardown. Optional controls let you choose a branch and starting revision.
 The built-in Worktree provider remains separate.
 
 ```sh
@@ -100,17 +101,33 @@ out again with gt, from the remote if only the remote still has it, attaches a
 kept worktree, and clears the environment's pending items. It fails with a
 message when the branch is gone everywhere.
 
-Use gt's `post_create` hook for setup. gt reports hook failures as warnings.
-Merging remains an explicit operation through gt or Git.
+## Setup and teardown
+
+A worktree the provider creates belongs to BB: BB runs the project's
+`.bb-env-setup.sh` in it before the thread starts, and `.bb-env-teardown.sh`
+when its environment retires, before the plugin decides what to remove.
+Teardown therefore also runs in a worktree the plugin then keeps for its
+uncommitted changes or pending branch, so it must not discard uncommitted
+work. Restoring the thread onto a kept worktree runs setup again. If a daemon
+restart loses track of a running teardown, BB keeps everything and marks the
+environment for recovery (`bb environment cleanup <id> --recover`) instead of
+asking the plugin. An attached worktree stays yours, and
+BB runs neither script in it. A configured gt `post_create` hook runs too,
+inside gt, before BB's setup. gt reports hook failures as warnings. The
+plugin does not copy `.worktreeinclude` files; that is a feature of the
+built-in Worktree provider. Merging remains an explicit operation through
+gt or Git.
 
 Requires BB 0.51+, SDK 0.6.216 and [gt](https://github.com/melonamin/gt) on the selected Linux/macOS machine.
 The provider resolves the branch and starting revision before it invokes gt.
-gt names the directory from the final branch and its `worktree_dir` setting.
-BB reserves the destination up front for branches named in the request. For a
-generated branch or restore, the provider checks the destination during
-provisioning. It verifies the result against Git's worktree list. The path
-follows gt 0.6.1's convention (branch slashes become dashes). Shared absolute
-worktree directories must have unique branch folder names across repositories.
+gt chooses the directory from the final branch and its `worktree_dir` setting;
+the provider reads the result from Git's worktree list and never predicts it.
+BB claims an existing worktree before creation and a new one as soon as gt
+returns. Git allows one worktree per branch, and gt derives the path from the
+branch, so two environments cannot both create the same path. If BB refuses
+the claim anyway, creation fails and removal cleans up what gt made. Shared
+absolute worktree directories must have unique branch folder names across
+repositories.
 
 If the host daemon cannot find gt:
 

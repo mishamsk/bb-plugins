@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
-import { readFile, realpath, lstat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { resolve, join, isAbsolute } from "node:path";
+import { realpath, lstat } from "node:fs/promises";
+import { join, dirname, basename } from "node:path";
 import type { Plan, RemoteState, WorktreeState, BranchState, PullRequestState } from "./contract.ts";
 import { branchOriginOf } from "./cleanup.ts";
 
@@ -49,28 +48,10 @@ export function parseWorktrees(text: string) {
   return entries;
 }
 
-export function gtPath(root: string, branch: string, config: { worktree_dir?: string }) {
-  const directory = config.worktree_dir || ".worktrees";
-  return resolve(isAbsolute(directory) ? directory : resolve(root, directory), branch.replaceAll("/", "-"));
-}
-
-async function config() {
-  const configRoot = process.env.XDG_CONFIG_HOME || (process.platform === "darwin" ? join(homedir(), "Library", "Application Support") : join(homedir(), ".config"));
-  try {
-    const raw: unknown = JSON.parse(await readFile(join(configRoot, "gt", "config.json"), "utf8"));
-    if (raw && typeof raw === "object" && "worktree_dir" in raw && typeof raw.worktree_dir === "string") return { worktree_dir: raw.worktree_dir };
-  } catch (error) {
-    // gt ignores malformed configuration and defaults to .worktrees.
-    if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  return {};
-}
-
 async function canonicalPath(path: string): Promise<string> {
   try { return await realpath(path); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    const { dirname, basename } = await import("node:path");
     return join(await canonicalPath(dirname(path)), basename(path));
   }
 }
@@ -91,11 +72,10 @@ async function worktreeForBranch(input: { sourcePath: string; branch: string }, 
   return { cwd, existingPath: null };
 }
 
-/** Find the worktree or gt's destination without contacting any remotes. */
+/** Find the branch's existing worktree without contacting any remotes. */
 export async function locateWorktree(input: { sourcePath: string; branch: string }, signal?: AbortSignal) {
   const { cwd, existingPath } = await worktreeForBranch(input, signal);
-  const path = existingPath ?? await canonicalPath(gtPath(cwd, input.branch, await config()));
-  return { cwd, path, existing: existingPath !== null };
+  return { cwd, path: existingPath };
 }
 
 export async function planWorktree(input: { sourcePath: string; branch: string; baseBranch: string; executable: string; requireExisting?: boolean }, signal?: AbortSignal): Promise<Plan> {
@@ -119,10 +99,7 @@ export async function planWorktree(input: { sourcePath: string; branch: string; 
     baseBranch = remoteHead.trim() || (refs.includes("refs/heads/main") ? "main" : refs.includes("refs/heads/master") ? "master" : "HEAD");
   }
   if (!reuseBranch) await run("git", ["rev-parse", "--verify", "--end-of-options", `${baseBranch}^{commit}`], cwd, signal);
-  const path = await canonicalPath(gtPath(cwd, input.branch, await config()));
-  try { await lstat(path); throw new Error(`Destination already exists: ${path}`); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  return { ...input, requireExisting, baseBranch, cwd, path, existing: false, reuseBranch, remoteBranch };
+  return { ...input, requireExisting, baseBranch, cwd, path: null, existing: false, reuseBranch, remoteBranch };
 }
 
 async function listRemotes(cwd: string, signal?: AbortSignal) {
@@ -158,7 +135,6 @@ export async function remoteBranchState(cwd: string, branch: string, signal?: Ab
 export async function createWorktree(plan: Plan, signal?: AbortSignal, onOutput?: (text: string) => void) {
   // Recheck immediately before mutation, and make retries attach without rerunning hooks.
   const current = await planWorktree(plan, signal);
-  if (current.path !== plan.path) throw new Error("gt's destination changed after BB claimed it; retry creation.");
   let output = "";
   if (!current.existing) {
     // Without a starting revision gt reuses the local branch, or fetches and tracks the remote one.
@@ -172,11 +148,12 @@ export async function createWorktree(plan: Plan, signal?: AbortSignal, onOutput?
       ];
     output = await run(plan.executable, args, current.cwd, signal, onOutput);
   }
+  // gt chose the destination; Git's worktree list reports where it put the branch.
   const entries = parseWorktrees(await run("git", ["worktree", "list", "--porcelain", "-z"], current.cwd, signal));
   const created = entries.find(entry => entry.branch === plan.branch);
-  if (!created || await realpath(created.path) !== plan.path) throw new Error("gt did not create a worktree at BB's claimed path.");
+  if (!created) throw new Error(`gt did not create a worktree for branch ${plan.branch}.`);
   return {
-    path: plan.path, branch: plan.branch, output, repoPath: current.cwd,
+    path: await realpath(created.path), branch: plan.branch, output, repoPath: current.cwd,
     createdWorktree: !current.existing,
     branchOrigin: branchOriginOf(current),
   };
