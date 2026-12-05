@@ -89,7 +89,11 @@ function BlockedTag() {
   </span>;
 }
 
-export function InitiativeRow({ item, position, now }: { item: Initiative; position: number; now: number }) {
+/** The task view's By initiative tab for one initiative, when that plugin is installed. */
+export type TasksLink = ((ref: string) => string) | null;
+
+export function InitiativeRow({ item, position, now, tasksHref = null }: { item: Initiative; position: number; now: number; tasksHref?: TasksLink }) {
+  const tasks = tasksHref ? tasksHref(item.ref) : null;
   return <li className={cx("relative grid grid-cols-[2rem_minmax(0,1fr)] gap-x-3 gap-y-2 px-4 py-3 @min-[46rem]/now:grid-cols-[2rem_minmax(0,1fr)_5.5rem_2rem_2.5rem_7rem_minmax(0,11rem)] @min-[46rem]/now:items-center",
     item.blocked && "bg-surface-destructive/40 before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-r-full before:bg-destructive")}>
     <span className="pt-0.5 text-right font-mono text-xs tabular-nums text-muted-foreground @min-[46rem]/now:pt-0" title={item.rank === null ? "Unranked" : `Rank ${item.rank}`}>
@@ -100,13 +104,16 @@ export function InitiativeRow({ item, position, now }: { item: Initiative; posit
         {item.blocked ? <BlockedTag /> : null}
         <span className="truncate text-sm font-medium text-foreground" title={item.title}>{item.title}</span>
       </p>
-      <p className="mt-0.5 flex items-center gap-2"><Ref refText={item.ref} url={item.url} /><span className="text-[11px] text-muted-foreground/70">· {ago(item.updatedAt, now)}</span></p>
+      <p className="mt-0.5 flex items-center gap-2"><Ref refText={item.ref} url={item.url} /><span className="text-[11px] text-muted-foreground/70">· {ago(item.updatedAt, now)}</span>
+        {tasks ? <a href={tasks} className="text-[11px] text-muted-foreground hover:text-foreground hover:underline">Tasks →</a> : null}</p>
     </div>
     <div className="col-start-2 flex flex-wrap items-center gap-x-3 gap-y-2 @min-[46rem]/now:contents">
       <span className="@min-[46rem]/now:justify-self-start"><StagePill stage={item.stage} /></span>
       <AppetiteMark appetite={item.appetite} />
       <HillGlyph hill={item.hill} />
-      <span className="flex w-28 @min-[46rem]/now:w-full"><ChildProgress counts={item.children} error={item.childrenError} /></span>
+      <span className="flex w-28 @min-[46rem]/now:w-full">{tasks
+        ? <a href={tasks} title="Open this initiative's tasks" className="flex w-full rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><ChildProgress counts={item.children} error={item.childrenError} /></a>
+        : <ChildProgress counts={item.children} error={item.childrenError} />}</span>
       <span className="min-w-0 @min-[46rem]/now:justify-self-end"><CoordinatorChip coordinator={item.coordinator} /></span>
     </div>
   </li>;

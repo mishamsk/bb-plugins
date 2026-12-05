@@ -1,8 +1,8 @@
-import { experimental_useRpcQuery as useRpcQuery, useRpc } from "@get-bb/plugin-sdk/app";
-import { useCallback, useState } from "react";
+import { experimental_useRpcQuery as useRpcQuery, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect, useState } from "react";
 import { rpcContract, type MissionSnapshot } from "../contract.ts";
 import { BlockedList } from "./blocked.tsx";
-import { InitiativeRow, NextStrip } from "./board.tsx";
+import { InitiativeRow, NextStrip, type TasksLink } from "./board.tsx";
 import { DiskPanel } from "./disk.tsx";
 import { ago, cx, useNow } from "./format.ts";
 import { EmptyState, ErrorBanner, IconButton, Panel, SectionLabel, SetupCard, SkeletonRows, StatTile, StatusMark } from "./primitives.tsx";
@@ -104,12 +104,29 @@ function KataBanners({ snapshot, now }: { snapshot: MissionSnapshot; now: number
   </>;
 }
 
+/**
+ * Links into the Kata task view's By initiative tab when that plugin is installed. bb has no
+ * navigation call for another plugin's panel, so this builds its documented route.
+ */
+function useTasksLink(): TasksLink {
+  const sdk = useSdk();
+  const [installed, setInstalled] = useState(false);
+  useEffect(() => {
+    let live = true;
+    sdk.plugins.experimental_discoverRpc({ pluginId: "kata-task-view", method: "view" })
+      .then(methods => { if (live) setInstalled(methods.length > 0); }, () => { if (live) setInstalled(false); });
+    return () => { live = false; };
+  }, [sdk]);
+  return installed ? ref => `/plugins/kata-task-view/tasks/initiatives/${encodeURIComponent(ref)}` : null;
+}
+
 export function MissionControlPage() {
   const rpc = useRpc<typeof rpcContract>();
   const snapshot = useSnapshot();
   const usage = useUsage();
   const disk = useDisk();
   const now = useNow();
+  const tasksHref = useTasksLink();
   const [refreshingMachines, setRefreshingMachines] = useState<ReadonlySet<string>>(new Set());
   const refreshMachine = useCallback(async (label: string) => {
     setRefreshingMachines(current => new Set(current).add(label));
@@ -140,7 +157,7 @@ export function MissionControlPage() {
                 {!data ? <SkeletonRows rows={4} />
                   : data.now.length === 0 && data.state === "error" ? <EmptyState icon="warning" title="Now is unavailable">Kata could not be read.</EmptyState>
                   : data.now.length === 0 ? <EmptyState icon="inbox" title="Nothing in Now — pick from Next" />
-                  : <ul className="divide-y divide-border">{data.now.map((item, index) => <InitiativeRow key={item.ref} item={item} position={index + 1} now={now} />)}</ul>}
+                  : <ul className="divide-y divide-border">{data.now.map((item, index) => <InitiativeRow key={item.ref} item={item} position={index + 1} now={now} tasksHref={tasksHref} />)}</ul>}
               </Panel>
             </div>
             <div>

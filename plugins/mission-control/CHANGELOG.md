@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+Author: @mishamsk
+
+- Link each Now initiative's child-task bar, and a new "Tasks →" link, to that initiative in the Kata task view when that plugin is installed.
+
 ## 0.2.0
 
 Author: @mishamsk
