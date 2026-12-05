@@ -49,9 +49,9 @@ is pushed and no remote branch is deleted.
 | Created the worktree, it has modified or untracked files | kept, listed as pending | kept |
 | Created the worktree, it is clean (ignored files don't count) | removed with `git worktree remove` | see below |
 | Branch existed locally before bb | — | never touched |
-| PR state or remote unknown, or branch checked out elsewhere | — | kept |
+| PR state or remote unknown, or branch checked out elsewhere (unless the merged row below applies) | — | kept |
 | Open PR by your configured GitHub login, by an unknown author, or with no login configured | — | kept |
-| PR state known and not open, tip already on origin's default branch (merged by fast-forward or rebase push) | — | deleted |
+| PR state known and not open, tip already on origin's default branch (merged by fast-forward or rebase push), even if another remote is unreachable | — | deleted |
 | Open PR by someone else, remote branch not found | — | kept |
 | On a remote with the same tip (`git ls-remote`), including someone else's open PR | — | deleted |
 | On a remote with a different tip | — | kept, pending: keep / force delete |
@@ -66,7 +66,9 @@ machine's `gh`. Whether origin's default branch contains the tip comes from
 that commit is missing locally, the plugin fetches its objects without changing
 any local ref. An unreachable origin keeps the branch. Commits are recoverable
 only while origin's default branch keeps them: a later force-push that drops
-them is yours to undo. Environments created before branch origins were recorded treat
+them is yours to undo. A repository with a Git graft file is never judged
+merged. Deletion is `git branch -D`, so Git also keeps a branch a worktree
+still uses, such as one paused mid-rebase. Environments created before branch origins were recorded treat
 their branch as created only if they recorded it as created.
 
 By default, branches with open PRs are kept. Set your GitHub login to let the

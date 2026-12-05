@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { realpath, lstat } from "node:fs/promises";
-import { join, dirname, basename } from "node:path";
+import { join, dirname, basename, isAbsolute } from "node:path";
 import type { Plan, RemoteState, WorktreeState, BranchState, PullRequestState } from "./contract.ts";
 import { branchOriginOf } from "./cleanup.ts";
 
@@ -231,8 +231,13 @@ async function defaultContains(cwd: string, oid: string, origin: DefaultTip, sig
         "origin", `refs/heads/${origin.name}`], cwd, remoteSignal(signal), undefined, remoteEnv);
       if (!(await hasTip())) return false;
     }
-    // Exit 1 (not an ancestor) and any error both keep the branch; replace refs must not fake ancestry.
-    await run("git", ["merge-base", "--is-ancestor", oid, origin.tip], cwd, signal, undefined, { GIT_NO_REPLACE_OBJECTS: "1" });
+    // Grafts and replace refs can fake ancestry: a repository with a graft file is never judged merged, and the
+    // check ignores both. Exit 1 (not an ancestor) and any error keep the branch.
+    if (process.env.GIT_GRAFT_FILE) return false;
+    const graftPath = (await run("git", ["rev-parse", "--git-path", "info/grafts"], cwd, signal)).trim();
+    if (await pathExists(isAbsolute(graftPath) ? graftPath : join(cwd, graftPath))) return false;
+    await run("git", ["merge-base", "--is-ancestor", oid, origin.tip], cwd, signal, undefined,
+      { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" });
     return true;
   } catch (error) {
     if (signal?.aborted) throw error;
@@ -301,12 +306,15 @@ export async function deleteBranch(input: { repoPath: string; branch: string; oi
   if (input.remote === "merged" && await defaultBranchContains(input.repoPath, input.oid, signal) !== true) {
     return { deleted: false, message: `Kept branch ${input.branch}: origin's default branch could not be confirmed to contain its tip.` };
   }
-  // update-ref skips Git's worktree protection, so check right before it; it deletes only if the tip is still `oid`.
+  // Checked again right before deleting. The gap to `branch -D` is tiny and the branch is checked out nowhere, so nothing
+  // commits to it in practice; `branch -D` itself refuses branches a worktree uses (including a paused rebase or bisect),
+  // deletes the named ref rather than a symbolic target, and removes its config.
+  if (await localTip(input.repoPath, input.branch, signal) !== input.oid) return { deleted: false, message: `Kept branch ${input.branch}: its tip changed since the decision.` };
   if (await isCheckedOut(input.repoPath, input.branch, signal)) return { deleted: false, message: `Kept branch ${input.branch}: it is checked out in a worktree.` };
-  try { await run("git", ["update-ref", "-d", `refs/heads/${input.branch}`, input.oid], input.repoPath, signal); }
+  try { await run("git", ["branch", "-D", input.branch], input.repoPath, signal); }
   catch (error) {
     if (signal?.aborted) throw error;
-    return { deleted: false, message: `Kept branch ${input.branch}: its tip changed while deleting.` };
+    return { deleted: false, message: `Kept branch ${input.branch}: Git refused to delete it (${error instanceof Error ? error.message.trim().slice(0, 300) : String(error)}).` };
   }
   return { deleted: true, message: `Deleted local branch ${input.branch} (was ${input.oid.slice(0, 12)}).` };
 }

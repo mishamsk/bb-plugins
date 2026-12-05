@@ -197,6 +197,16 @@ test("worktree removal keeps uncommitted work unless forced and branch deletion 
     await harness.experimental_call("create", { plan: busyPlan, operationId: "busy" });
     const busy = await harness.experimental_call("branchState", { repoPath: plan.cwd, branch: "bb/busy" });
     assert.match((await harness.experimental_call("deleteBranch", { repoPath: plan.cwd, branch: "bb/busy", oid: busy.oid!, remote: "any" })).message, /checked out/);
+
+    // A paused rebase detaches HEAD but still owns the branch: Git refuses the delete and the branch stays.
+    const busyPath = (await harness.experimental_call("locate", { sourcePath: repo, branch: "bb/busy" })).path!;
+    await git(busyPath, "commit", "-q", "--allow-empty", "-m", "busy work");
+    await assert.rejects(git(busyPath, "rebase", "-q", "--exec", "false", "HEAD~1"));
+    const rebasing = await harness.experimental_call("branchState", { repoPath: plan.cwd, branch: "bb/busy" });
+    assert.equal(rebasing.checkedOut, false);
+    const kept = await harness.experimental_call("deleteBranch", { repoPath: plan.cwd, branch: "bb/busy", oid: rebasing.oid!, remote: "any" });
+    assert.deepEqual([kept.deleted, kept.message.startsWith("Kept branch bb/busy: Git refused")], [false, true]);
+    assert.equal((await harness.experimental_call("branchState", { repoPath: plan.cwd, branch: "bb/busy" })).oid, rebasing.oid);
   } finally { await harness.experimental_dispose(); await rm(root, { recursive: true, force: true }); }
 });
 

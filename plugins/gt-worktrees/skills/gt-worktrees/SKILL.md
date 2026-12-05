@@ -45,7 +45,8 @@ deleted, bb retires it (unarchiving first cancels that). Remotes are never chang
   closed, the remote branch is gone and the tip is the PR head, or when its PR
   state is known and not open and origin's default branch already contains its
   tip (merged by a fast-forward or rebase push; re-checked right before deleting,
-  unreachable origin keeps it). Keep branches
+  unreachable origin keeps it; this decides on its own even if another remote is
+  unreachable). Keep branches
   with open PRs when no GitHub login is configured, the author matches the
   configured login, or the author is unknown. An unknown PR state also keeps
   the branch. Other open PRs follow the same-tip rule.
