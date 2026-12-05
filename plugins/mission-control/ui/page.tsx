@@ -45,19 +45,37 @@ function Chip({ status, count, label }: { status: Parameters<typeof StatusMark>[
   </span>;
 }
 
+/** The Blocked tile. "All clear" only when every source was read. */
+function BlockedTile({ snapshot }: { snapshot: MissionSnapshot }) {
+  const { summary, unavailable } = snapshot;
+  if (snapshot.state === "error") {
+    return <StatTile label="Blocked" value="Unavailable"><span>Kata could not be read</span></StatTile>;
+  }
+  const partial = unavailable.length > 0 ? <span className="text-warning-text">Some sources could not be read</span> : null;
+  if (summary.blocked > 0) {
+    return <StatTile label="Blocked" value={summary.blocked} tone="critical">
+      <span className="text-destructive-text">Needs you — see the list</span>{partial}
+    </StatTile>;
+  }
+  if (partial) return <StatTile label="Blocked" value={0}>{partial}</StatTile>;
+  return <StatTile label="Blocked" value="All clear" tone="calm"><span>Nothing is waiting on you</span></StatTile>;
+}
+
 function Tiles({ snapshot }: { snapshot: MissionSnapshot }) {
   const { summary, counters } = snapshot;
   const showCounters = counters.triage !== null || counters.decay !== null;
   return <div className={cx("grid gap-3", showCounters ? "@min-[36rem]:grid-cols-3" : "@min-[36rem]:grid-cols-2")}>
-    <StatTile label="In flight" value={summary.inFlight}>
-      <Chip status="running" count={summary.running} label="running" />
-      <Chip status="idle" count={summary.idle} label="idle" />
-      <Chip status="waiting" count={summary.waiting} label="waiting" />
-      <Chip status="unstaffed" count={summary.unstaffed} label="unstaffed" />
+    <StatTile label="In flight" value={snapshot.state === "error" ? "Unavailable" : summary.inFlight}>
+      {snapshot.state === "error" ? <span>Kata could not be read</span> : <>
+        <Chip status="running" count={summary.running} label="running" />
+        <Chip status="waiting" count={summary.waiting} label="waiting" />
+        {summary.failed > 0 ? <Chip status="failed" count={summary.failed} label="failed" /> : null}
+        <Chip status="idle" count={summary.idle} label="idle" />
+        <Chip status="unstaffed" count={summary.unstaffed} label="unstaffed" />
+        {summary.other > 0 ? <Chip status="offline" count={summary.other} label="other" /> : null}
+      </>}
     </StatTile>
-    {summary.blocked > 0
-      ? <StatTile label="Blocked" value={summary.blocked} tone="critical"><span className="text-destructive-text">Needs you — see the list</span></StatTile>
-      : <StatTile label="Blocked" value="All clear" tone="calm"><span>Nothing is waiting on you</span></StatTile>}
+    <BlockedTile snapshot={snapshot} />
     {showCounters ? <StatTile label="Counters" value={<span className="flex items-baseline gap-5 font-mono text-4xl tabular-nums">
       {counters.triage !== null ? <span className="flex items-baseline gap-1.5">{counters.triage}<span className="font-sans text-xs font-normal tracking-normal text-muted-foreground">to triage</span></span> : null}
       {counters.decay !== null ? <span className="flex items-baseline gap-1.5">{counters.decay}<span className="font-sans text-xs font-normal tracking-normal text-muted-foreground">decaying</span></span> : null}
@@ -112,18 +130,19 @@ export function MissionControlPage() {
               <SectionLabel aside={data ? <span className="font-mono tabular-nums">{data.now.length}</span> : null}>Now</SectionLabel>
               <Panel className="@container/now overflow-hidden">
                 {!data ? <SkeletonRows rows={4} />
+                  : data.now.length === 0 && data.state === "error" ? <EmptyState icon="warning" title="Now is unavailable">Kata could not be read.</EmptyState>
                   : data.now.length === 0 ? <EmptyState icon="inbox" title="Nothing in Now — pick from Next" />
                   : <ul className="divide-y divide-border">{data.now.map((item, index) => <InitiativeRow key={item.ref} item={item} position={index + 1} now={now} />)}</ul>}
               </Panel>
             </div>
             <div>
               <SectionLabel aside={data ? <span className="font-mono tabular-nums">{data.next.length}</span> : null}>Next</SectionLabel>
-              {data ? <NextStrip items={data.next} /> : <SkeletonRows rows={1} />}
+              {data ? <NextStrip items={data.next} unavailable={data.state === "error"} /> : <SkeletonRows rows={1} />}
             </div>
           </section>
           <section className="order-1 min-w-0 @min-[900px]:order-2" aria-label="Blocked">
             <SectionLabel aside={data && data.summary.blocked > 0 ? <span className="font-mono tabular-nums text-destructive-text">{data.summary.blocked}</span> : null}>Blocked</SectionLabel>
-            {data ? <BlockedList blocked={data.blocked} other={data.other} /> : <Panel><SkeletonRows rows={3} /></Panel>}
+            {data ? <BlockedList blocked={data.blocked} other={data.other} unavailable={data.state === "error" ? "all" : data.unavailable} /> : <Panel><SkeletonRows rows={3} /></Panel>}
           </section>
         </div>
       </> : null}

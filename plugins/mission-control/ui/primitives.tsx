@@ -83,6 +83,7 @@ export function IconButton({ icon, label, onClick, spinning, disabled }: {
 
 const MARKS: Record<CoordinatorStatus | "unstaffed", { glyph: string; className: string; label: string }> = {
   running: { glyph: "●", className: "text-success", label: "Running" },
+  queued: { glyph: "◦", className: "text-muted-foreground", label: "Queued" },
   idle: { glyph: "◐", className: "text-muted-foreground", label: "Idle" },
   waiting: { glyph: "▲", className: "text-attention", label: "Waiting for input" },
   question: { glyph: "▲", className: "text-attention", label: "Asked a question" },
@@ -90,6 +91,7 @@ const MARKS: Record<CoordinatorStatus | "unstaffed", { glyph: string; className:
   offline: { glyph: "◌", className: "text-muted-foreground", label: "Host offline" },
   archived: { glyph: "◇", className: "text-warning", label: "Archived" },
   missing: { glyph: "◇", className: "text-warning", label: "Broken link" },
+  unknown: { glyph: "?", className: "text-muted-foreground", label: "State unknown: bb could not be read" },
   unstaffed: { glyph: "○", className: "text-muted-foreground", label: "Unstaffed" },
 };
 

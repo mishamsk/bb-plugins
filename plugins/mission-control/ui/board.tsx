@@ -1,13 +1,16 @@
 import { UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { Coordinator, Initiative, NextItem } from "../contract.ts";
 import { ago, cx } from "./format.ts";
+import { Glyph } from "./icons.tsx";
 import { StatusMark, statusLabel } from "./primitives.tsx";
 
 /** An arc with a dot on the uphill (figuring it out) or downhill (making it happen) side. */
 export function HillGlyph({ hill }: { hill: Initiative["hill"] }) {
-  if (!hill) return <span className="w-10 text-center text-xs text-muted-foreground/60" aria-label="No hill position">·</span>;
+  if (!hill) return <span className="w-10 text-center text-xs text-muted-foreground/60" role="img" aria-label="No hill position">·</span>;
   if (!hill.direction) {
-    return <span className="max-w-24 truncate rounded bg-surface-recessed px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground" title={`Hill: ${hill.raw}`}>{hill.raw}</span>;
+    return <span className="max-w-24 truncate rounded bg-surface-recessed px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground" title={`Hill: ${hill.raw}`}>
+      <span className="sr-only">Hill: </span>{hill.raw}
+    </span>;
   }
   const up = hill.direction === "up";
   return <span className="inline-flex w-10 justify-center" title={`Hill: ${hill.raw}`}>
@@ -61,11 +64,13 @@ export function CoordinatorChip({ coordinator }: { coordinator: Coordinator | nu
     </span>;
   }
   const broken = coordinator.status === "missing";
+  const unknown = coordinator.status === "unknown";
   const title = coordinator.title ?? (broken ? "Broken thread link" : coordinator.threadId);
   return <button type="button" disabled={broken} onClick={() => navigate.toThread(coordinator.threadId)}
     title={`${statusLabel(coordinator.status)}${coordinator.detail ? ` — ${coordinator.detail}` : ""}`}
     className={cx("inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-      broken || coordinator.status === "archived" ? "border-warning/40 text-warning-text" : "border-border text-foreground hover:bg-surface-raised")}>
+      broken || coordinator.status === "archived" ? "border-warning/40 text-warning-text"
+        : unknown ? "border-dashed border-border text-muted-foreground hover:bg-surface-raised" : "border-border text-foreground hover:bg-surface-raised")}>
     <StatusMark status={coordinator.status} />
     <span className="truncate">{title}</span>
     <span className="sr-only">({statusLabel(coordinator.status)})</span>
@@ -77,6 +82,13 @@ function Ref({ refText, url }: { refText: string; url: string | null }) {
   return url ? <UrlLink href={url} className={cx(className, "hover:text-foreground hover:underline")}>{refText}</UrlLink> : <span className={className}>{refText}</span>;
 }
 
+/** A visible "Blocked" label, so blocked rows never rely on colour alone. */
+function BlockedTag() {
+  return <span className="inline-flex shrink-0 items-center gap-1 rounded bg-surface-destructive px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-destructive-text">
+    <Glyph name="warning" className="size-3" />Blocked
+  </span>;
+}
+
 export function InitiativeRow({ item, position, now }: { item: Initiative; position: number; now: number }) {
   return <li className={cx("relative grid grid-cols-[2rem_minmax(0,1fr)] gap-x-3 gap-y-2 px-4 py-3 @min-[46rem]/now:grid-cols-[2rem_minmax(0,1fr)_5.5rem_2rem_2.5rem_7rem_minmax(0,11rem)] @min-[46rem]/now:items-center",
     item.blocked && "bg-surface-destructive/40 before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-r-full before:bg-destructive")}>
@@ -84,7 +96,10 @@ export function InitiativeRow({ item, position, now }: { item: Initiative; posit
       {item.rank === null ? "—" : position}
     </span>
     <div className="min-w-0">
-      <p className="truncate text-sm font-medium text-foreground" title={item.title}>{item.title}</p>
+      <p className="flex min-w-0 items-center gap-2">
+        {item.blocked ? <BlockedTag /> : null}
+        <span className="truncate text-sm font-medium text-foreground" title={item.title}>{item.title}</span>
+      </p>
       <p className="mt-0.5 flex items-center gap-2"><Ref refText={item.ref} url={item.url} /><span className="text-[11px] text-muted-foreground/70">· {ago(item.updatedAt, now)}</span></p>
     </div>
     <div className="col-start-2 flex flex-wrap items-center gap-x-3 gap-y-2 @min-[46rem]/now:contents">
@@ -97,12 +112,12 @@ export function InitiativeRow({ item, position, now }: { item: Initiative; posit
   </li>;
 }
 
-export function NextStrip({ items }: { items: NextItem[] }) {
-  if (items.length === 0) return <p className="px-1 text-xs text-muted-foreground">Nothing queued in Next.</p>;
+export function NextStrip({ items, unavailable }: { items: NextItem[]; unavailable?: boolean }) {
+  if (items.length === 0) return <p className="px-1 text-xs text-muted-foreground">{unavailable ? "Unavailable: Kata could not be read." : "Nothing queued in Next."}</p>;
   return <ul className="flex flex-wrap gap-2">
     {items.map(item => <li key={item.ref} className={cx("flex max-w-full items-center gap-2 rounded-lg border bg-card px-2.5 py-1.5",
       item.blocked ? "border-destructive/40" : "border-border")}>
-      {item.blocked ? <span className="size-1.5 shrink-0 rounded-full bg-destructive" aria-label="Blocked" /> : null}
+      {item.blocked ? <><Glyph name="warning" className="size-3 shrink-0 text-destructive" /><span className="sr-only">Blocked:</span></> : null}
       <Ref refText={item.shortId} url={item.url} />
       <span className="min-w-0 max-w-[18rem] truncate text-xs text-foreground" title={item.title}>{item.title}</span>
       {item.stage ? <span className="text-[11px] text-muted-foreground">{item.stage}</span> : null}

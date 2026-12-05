@@ -50,11 +50,15 @@ export async function readCoordinators(sdk: Sdk, threadIds: readonly string[], s
   if (ids.length === 0) return new Map();
   for (const row of await listRows(sdk, ids, undefined, signal)) rows.set(row.id, row);
   const missing = ids.filter(id => !rows.has(id));
+  // When the archived lookup fails, a thread that is still missing is unknown, not a broken link.
+  let archivedRead = true;
   if (missing.length > 0) {
-    for (const row of await listRows(sdk, missing, true, signal).catch(() => [])) rows.set(row.id, row);
+    const archived = await listRows(sdk, missing, true, signal).catch(() => { archivedRead = false; return []; });
+    for (const row of archived) rows.set(row.id, row);
   }
-  const entries = await mapLimit(ids, 4, async id => {
+  const entries = await mapLimit(ids, 4, async (id): Promise<readonly [string, Coordinator]> => {
     const row = rows.get(id);
+    if (!row && !archivedRead) return [id, { threadId: id, title: null, status: "unknown", detail: null }];
     const extra: { pending?: string | null; output?: string | null } = {};
     if (row && row.archivedAt === null && row.hasPendingInteraction) {
       extra.pending = await sdk.threads.interactions.list({ threadId: id, signal }).then(summarizeInteraction).catch(() => null);

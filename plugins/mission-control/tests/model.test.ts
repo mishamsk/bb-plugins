@@ -44,7 +44,12 @@ test("maps children, attention and open blockers to their initiative", () => {
   const shows = new Map([
     ["acme#one", show("acme#one", {
       links: [link("acme#kid", "acme#one"), link("other#remote", "acme#one", "closed"), link("acme#one", "acme#parent")],
-      children: [issue("acme#kid", { parent: { qualified_id: "acme#one" }, blocked_by: [{ qualified_id: "acme#dep", status: "open" }] })],
+      children: [
+        issue("acme#kid", { parent: { qualified_id: "acme#one" }, blocked_by: [{ qualified_id: "acme#dep", status: "open" }] }),
+        // Closed or excluded children never count as blocked.
+        issue("acme#donekid", { status: "closed", parent: { qualified_id: "acme#one" }, blocked_by: [{ qualified_id: "acme#dep", status: "open" }] }),
+        issue("acme#hiddenkid", { labels: ["scratch"], parent: { qualified_id: "acme#one" }, blocked_by: [{ qualified_id: "acme#dep", status: "open" }] }),
+      ],
     })],
     ["acme#two", show("acme#two")],
   ]);
@@ -62,11 +67,11 @@ test("maps children, attention and open blockers to their initiative", () => {
 
   const board = buildBoard({
     config, now, shows, attention, threads, fetchedAt: 1, counters: { triage: 2, decay: 0 },
-    next: list([issue("acme#nextone", { metadata: { stage: "shaped" } })]),
+    next: list([issue("acme#nextone", { metadata: { stage: "shaped" } }), issue("acme#nexttwo", { blocked_by: [{ qualified_id: "acme#dep", status: "open" }] })]),
   });
 
   const [one, two] = board.now;
-  assert.deepEqual(one!.children, { open: 1, closed: 1, total: 2 });
+  assert.deepEqual(one!.children, { open: 2, closed: 2, total: 4 });
   assert.deepEqual(one!.hill, { raw: "up", direction: "up" });
   assert.equal(one!.coordinator?.status, "running");
   assert.equal(two!.coordinator, null);
@@ -75,13 +80,14 @@ test("maps children, attention and open blockers to their initiative", () => {
     ["acme#one", "blocked by", "acme#kid"],
     ["acme#two", "help-wanted", "acme#two"],
     ["acme#nextone", "on-hold", "acme#nextone"],
+    ["acme#nexttwo", "blocked by", "acme#nexttwo"],
   ]);
   assert.equal(board.blocked.find(entry => entry.itemRef === "acme#two")!.reason, "Pick a vendor");
   assert.equal(board.blocked.find(entry => entry.itemRef === "acme#nextone")!.lane, "next");
   assert.deepEqual(board.other.map(entry => entry.itemRef), ["acme#stray"]);
   assert.equal(two!.blocked, true);
-  assert.equal(board.next[0]!.blocked, true);
-  assert.equal(board.summary.blocked, 5);
+  assert.deepEqual(board.next.map(item => item.blocked), [true, true]);
+  assert.deepEqual(board.summary, { inFlight: 2, running: 1, waiting: 0, failed: 0, idle: 0, unstaffed: 1, other: 0, blocked: 6 });
 });
 
 test("parses kata's show and list envelopes", () => {
@@ -106,6 +112,7 @@ test("classifies coordinator threads", () => {
   assert.equal(status({ status: "error", runtime: { displayStatus: "error" } }), "failed");
   assert.equal(status({ status: "pending", runtime: { displayStatus: "waiting-for-host" } }), "offline");
   assert.equal(status({ status: "active", runtime: { displayStatus: "active" } }), "running");
+  assert.equal(status({ status: "pending", runtime: { displayStatus: "pending" } }), "queued");
   assert.equal(status({}, "Done.\n\nShould I merge it?**"), "question");
   assert.equal(status({ lastReadAt: 30 }, "Should I merge it?"), "idle");
   assert.equal(status({}, "Is this right?\n\nMerged."), "idle");

@@ -1,5 +1,5 @@
 import { UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
-import type { BlockedEntry } from "../contract.ts";
+import type { BlockedEntry, UnavailablePart } from "../contract.ts";
 import { Glyph } from "./icons.tsx";
 import { cx } from "./format.ts";
 import { EmptyState, Panel } from "./primitives.tsx";
@@ -31,11 +31,23 @@ function ItemLink({ refText, url }: { refText: string; url: string | null }) {
     : <span className="font-mono">{refText}</span>;
 }
 
-export function BlockedList({ blocked, other }: { blocked: BlockedEntry[]; other: BlockedEntry[] }) {
+const PART_LABEL: Record<UnavailablePart, string> = { attention: "attention flags", coordinators: "coordinator threads", children: "child tasks" };
+
+/** `unavailable`: what could not be read; `"all"` when Kata itself could not be read and there is no board. */
+export function BlockedList({ blocked, other, unavailable }: { blocked: BlockedEntry[]; other: BlockedEntry[]; unavailable: UnavailablePart[] | "all" }) {
+  const missing = unavailable === "all" ? "Kata" : unavailable.map(part => PART_LABEL[part]).join(", ");
   if (blocked.length === 0 && other.length === 0) {
+    if (missing) {
+      return <Panel><EmptyState icon="warning" title="Blocked work is unavailable">
+        {unavailable === "all" ? "Kata could not be read, so blocked work is not known." : `Could not read ${missing}, so blocked work may be missing.`}
+      </EmptyState></Panel>;
+    }
     return <Panel><EmptyState icon="shield" title="Nothing is blocked">No Kata attention flags, open blockers or coordinators waiting on you.</EmptyState></Panel>;
   }
   return <Panel className="overflow-hidden">
+    {missing ? <p className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs text-warning-text">
+      <Glyph name="warning" className="size-3 shrink-0" />Could not read {missing}; showing what was last known.
+    </p> : null}
     {blocked.length > 0 ? <ul className="divide-y divide-border">{blocked.map(entry => <BlockedCard key={entry.id} entry={entry} />)}</ul> : null}
     {other.length > 0 ? <details className={cx("group", blocked.length > 0 && "border-t border-border")}>
       <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-2.5 text-xs text-muted-foreground hover:text-foreground">

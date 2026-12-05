@@ -1,11 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { rpcContract, tags, type DiskUsage, type MachineDisk, type MissionSnapshot } from "./contract.ts";
+import { rpcContract, tags, type BlockedEntry, type Coordinator, type DiskUsage, type MachineDisk, type MissionSnapshot, type UnavailablePart } from "./contract.ts";
 import type { DiskCollector } from "./disk/collector.ts";
 import { RexDyskCollector, RexSessions } from "./disk/rex-dysk.ts";
 import { mapLimit } from "./exec.ts";
 import { DnsPreference, KataClient, KataError, type KataList, type KataShow } from "./kata.ts";
-import { buildBoard, type AttentionHits } from "./model.ts";
+import { buildBoard, isExcluded, type AttentionHits } from "./model.ts";
 import { missingKataSettings, parseConfig, settingsDescriptors, type Config, type DiskMachine } from "./settings.ts";
 import { readCoordinators } from "./threads.ts";
 import { readProviderUsage } from "./usage.ts";
@@ -36,8 +36,8 @@ function emptySnapshot(state: MissionSnapshot["state"], extra: Partial<MissionSn
   return {
     state, missingSettings: [], error: null, fetchedAt: null, truncated: false,
     now: [], next: [], blocked: [], other: [], counters: { triage: null, decay: null },
-    summary: { inFlight: 0, running: 0, idle: 0, waiting: 0, unstaffed: 0, blocked: 0 },
-    warnings: [], ...extra,
+    summary: { inFlight: 0, running: 0, waiting: 0, failed: 0, idle: 0, unstaffed: 0, other: 0, blocked: 0 },
+    unavailable: [], warnings: [], ...extra,
   };
 }
 
@@ -134,29 +134,47 @@ export default async function plugin(bb: BbPluginApi) {
         }),
         counter("decay", Boolean(config.decayKey), { project: config.project, status: "open", meta: [config.decayKey] }),
       ]);
-      const shows = new Map<string, KataShow | Error>(await mapLimit(now.issues, KATA_CONCURRENCY, async issue =>
+      // kata show on every initiative in both lanes: children, ancestry and the children's blockers.
+      const initiatives = [...now.issues, ...next?.issues ?? []].filter(issue => !isExcluded(issue, config.excludedLabels));
+      const shows = new Map<string, KataShow | Error>(await mapLimit(initiatives, KATA_CONCURRENCY, async issue =>
         [issue.qualified_id, await kata.show(issue.qualified_id, signal).catch((error: unknown) =>
           error instanceof Error ? error : new Error(String(error)))] as const));
+      const unavailable: UnavailablePart[] = [];
+      if ([...shows.values()].some(show => show instanceof Error)) unavailable.push("children");
+      // A part that cannot be read now falls back to the last good board, never to "nothing".
+      const last = await readLastGood(scope);
+      const failedValues = new Set<string>();
       const attention: AttentionHits[] = config.attentionKey
         ? await mapLimit(config.attentionValues, KATA_CONCURRENCY, async value => {
           try {
             return { value, issues: (await kata.list({ all: true, meta: [`${config.attentionKey}=${value}`] }, signal)).issues };
           } catch (error) {
-            warnings.push(`Reading "${value}" items failed: ${error instanceof Error ? error.message : String(error)}`);
+            failedValues.add(value);
+            warnings.push(`Reading "${value}" items failed${last ? "; showing the last known ones" : ""}: ${error instanceof Error ? error.message : String(error)}`);
             return { value, issues: [] };
           }
         })
         : [];
+      if (failedValues.size > 0) unavailable.push("attention");
+      const carried: BlockedEntry[] = [...last?.blocked ?? [], ...last?.other ?? []]
+        .filter(entry => entry.source === "kata" && failedValues.has(entry.signal) && entry.id.startsWith(`kata:${entry.signal}:`));
       const threadIds = config.threadKey
         ? now.issues.map(issue => issue.metadata[config.threadKey]?.trim()).filter((id): id is string => Boolean(id))
         : [];
+      let threadsUnavailable = false;
       const threads = await readCoordinators(bb.sdk, threadIds, signal).catch(error => {
-        warnings.push(`Reading coordinator threads failed: ${error instanceof Error ? error.message : String(error)}`);
-        return new Map();
+        threadsUnavailable = true;
+        unavailable.push("coordinators");
+        warnings.push(`Reading coordinator threads failed${last ? "; showing their last known state" : ""}: ${error instanceof Error ? error.message : String(error)}`);
+        return new Map<string, Coordinator>((last?.now ?? []).flatMap(item => item.coordinator ? [[item.coordinator.threadId, item.coordinator] as const] : []));
       });
-      const board = buildBoard({ config, now, next, shows, attention, threads, counters: { triage, decay }, fetchedAt: Date.now() });
+      const board = buildBoard({
+        config, now, next, shows, attention, carried, threads, threadsUnavailable, unavailable,
+        counters: { triage, decay }, fetchedAt: Date.now(),
+      });
       const snapshot: MissionSnapshot = { state: "ok", missingSettings: [], error: null, ...board, warnings: [...board.warnings, ...warnings] };
-      if (generation === settingsGeneration) {
+      // Only a complete board becomes the last good one.
+      if (generation === settingsGeneration && snapshot.unavailable.length === 0) {
         lastGood = { scope, value: snapshot };
         await bb.storage.kv.set(LAST_SNAPSHOT_KEY, lastGood).catch(() => {});
       }

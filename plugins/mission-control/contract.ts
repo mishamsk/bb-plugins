@@ -4,8 +4,9 @@ import { z } from "zod";
 /** Tags the page's reads depend on; the server marks them stale after a refresh. */
 export const tags = { snapshot: "snapshot", badge: "badge", usage: "usage", disk: "disk" } as const;
 
+/** `queued`: created but not started. `unknown`: bb could not be read, so the state is not known. */
 export const coordinatorStatusSchema = z.enum([
-  "running", "idle", "waiting", "failed", "question", "offline", "archived", "missing",
+  "running", "queued", "idle", "waiting", "failed", "question", "offline", "archived", "missing", "unknown",
 ]);
 export type CoordinatorStatus = z.infer<typeof coordinatorStatusSchema>;
 
@@ -72,6 +73,10 @@ export type BlockedEntry = z.infer<typeof blockedEntrySchema>;
 export const kataErrorKindSchema = z.enum(["daemon_unavailable", "executable_missing", "failed"]);
 export type KataErrorKind = z.infer<typeof kataErrorKindSchema>;
 
+/** Parts of the board that could not be read; they show the last good data where there is some. */
+export const unavailablePartSchema = z.enum(["attention", "coordinators", "children"]);
+export type UnavailablePart = z.infer<typeof unavailablePartSchema>;
+
 export const missionSnapshotSchema = z.object({
   /** `setup`: required settings are missing. `stale`: Kata failed; the data is the last good snapshot. */
   state: z.enum(["ok", "setup", "stale", "error"]),
@@ -86,10 +91,12 @@ export const missionSnapshotSchema = z.object({
   /** Blocked signals that belong to no Now or Next initiative. */
   other: z.array(blockedEntrySchema),
   counters: z.object({ triage: z.number().nullable(), decay: z.number().nullable() }).strict(),
+  /** In flight splits into running, waiting (for input or with a question), failed, idle, unstaffed and other. */
   summary: z.object({
-    inFlight: z.number(), running: z.number(), idle: z.number(), waiting: z.number(),
-    unstaffed: z.number(), blocked: z.number(),
+    inFlight: z.number(), running: z.number(), waiting: z.number(), failed: z.number(), idle: z.number(),
+    unstaffed: z.number(), other: z.number(), blocked: z.number(),
   }).strict(),
+  unavailable: z.array(unavailablePartSchema),
   warnings: z.array(z.string()),
 }).strict();
 export type MissionSnapshot = z.infer<typeof missionSnapshotSchema>;
