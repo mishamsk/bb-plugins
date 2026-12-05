@@ -1,0 +1,539 @@
+// The connection, queue, retry and error handling are copied from mission-control@c265041
+// (kata.ts). Keep fixes to them in sync with that copy. The command allowlist and the write
+// builders are this plugin's own.
+import { z } from "zod";
+import type { KataErrorKind } from "./contract.ts";
+import { effectiveSecrets, ExecutableMissingError, redact, resolveExecutable, runProcess } from "./exec.ts";
+
+/** What the kata layer needs from the settings. */
+export type KataSettings = {
+  kata: { executable: string; server: string; authToken: string | null; env: Record<string, string>; timeoutMs: number };
+  /** The actor every write runs as; empty means no write is allowed. */
+  writeActor: string;
+  /** The only metadata keys a write may unset. */
+  attentionKey: string;
+  attentionMessageKey: string;
+};
+
+const peerSchema = z.object({
+  qualified_id: z.string(),
+  short_id: z.string().optional(),
+  project: z.string().optional(),
+  status: z.string().optional(),
+}).loose();
+export type KataPeer = z.infer<typeof peerSchema>;
+
+const metadataSchema = z.record(z.string(), z.unknown()).nullish().transform(value => {
+  const out: Record<string, string> = {};
+  for (const [key, raw] of Object.entries(value ?? {})) {
+    if (raw === null || raw === undefined) continue;
+    out[key] = typeof raw === "string" ? raw : JSON.stringify(raw);
+  }
+  return out;
+});
+
+const optionalString = z.string().nullish().transform(value => value ?? null);
+
+export const issueSchema = z.object({
+  qualified_id: z.string(),
+  short_id: z.string(),
+  uid: optionalString,
+  project_id: z.number().nullish().transform(value => value ?? null),
+  project_name: optionalString,
+  title: z.string().default(""),
+  body: optionalString,
+  status: z.string().default("open"),
+  owner: optionalString,
+  priority: z.number().nullish().transform(value => value ?? null),
+  labels: z.array(z.string()).nullish().transform(value => value ?? []),
+  metadata: metadataSchema,
+  revision: z.number().nullish().transform(value => value ?? null),
+  created_at: optionalString,
+  updated_at: optionalString,
+  closed_at: optionalString,
+  closed_reason: optionalString,
+  web_url: optionalString,
+  parent: peerSchema.nullish().transform(value => value ?? null),
+  blocked_by: z.array(peerSchema).nullish().transform(value => value ?? []),
+  child_counts: z.object({ open: z.number(), total: z.number() }).loose().nullish().transform(value => value ?? null),
+}).loose();
+export type KataIssue = z.infer<typeof issueSchema>;
+
+/** The project of an issue: kata's `project_name`, or the part of the ref before `#`. */
+export const projectOf = (issue: { qualified_id: string; project_name?: string | null }) =>
+  issue.project_name || issue.qualified_id.slice(0, issue.qualified_id.indexOf("#"));
+
+/** One page of `kata list --json`. The envelope is required: any other JSON is an error, not an empty list. */
+export const listPageSchema = z.object({
+  kata_api_version: z.number(),
+  issues: z.array(issueSchema).nullable().transform(value => value ?? []),
+  complete: z.boolean().nullish(),
+  truncated: z.boolean().nullish().transform(value => value ?? false),
+  total: z.number().nullish().transform(value => value ?? null),
+  next_cursor: z.string().nullish().transform(value => value || null),
+}).loose();
+
+export type KataList = { issues: KataIssue[]; truncated: boolean; total: number | null };
+
+const readySchema = z.object({
+  kata_api_version: z.number(),
+  issues: z.array(issueSchema).nullable().transform(value => value ?? []),
+  truncated: z.boolean().nullish().transform(value => value ?? false),
+}).loose();
+
+const projectsSchema = z.object({
+  kata_api_version: z.number(),
+  projects: z.array(z.object({ id: z.number(), name: z.string(), active: z.boolean().nullish() }).loose()).nullable().transform(value => value ?? []),
+}).loose();
+export type KataProject = { id: number; name: string };
+
+const auditSchema = z.object({
+  kata_api_version: z.number(),
+  rows: z.array(z.object({
+    time: z.string(),
+    actor: optionalString,
+    issue: z.string(),
+    reason: optionalString,
+    message: optionalString,
+    evidence_types: z.array(z.string()).nullish().transform(value => value ?? []),
+  }).loose()).nullable().transform(value => value ?? []),
+}).loose();
+export type KataCloseRow = z.infer<typeof auditSchema>["rows"][number];
+
+const digestSchema = z.object({
+  kata_api_version: z.number(),
+  actors: z.array(z.object({
+    actor: z.string(),
+    issues: z.array(z.object({
+      issue_uid: z.string(),
+      issue_short_id: z.string().optional(),
+      actions: z.array(z.string()).nullish().transform(value => value ?? []),
+    }).loose()).nullable().transform(value => value ?? []),
+  }).loose()).nullish().transform(value => value ?? []),
+}).loose();
+export type KataDigest = z.infer<typeof digestSchema>;
+
+const metaGetSchema = z.object({
+  kata_api_version: z.number(),
+  revision: z.number(),
+  metadata: metadataSchema,
+}).loose();
+export type KataMeta = { revision: number; metadata: Record<string, string> };
+
+const linkSchema = z.object({ type: z.string(), from: peerSchema, to: peerSchema }).loose();
+const commentSchema = z.object({
+  author: z.string().default(""),
+  body: z.string().default(""),
+  created_at: optionalString,
+}).loose();
+
+/**
+ * `kata show --json`. Its `issue` is the full issue without `qualified_id` (and with `web_url` at
+ * the top level), so it is parsed apart from list rows and keyed by the requested ref.
+ */
+export const showSchema = z.object({
+  kata_api_version: z.number(),
+  web_url: z.string().nullish(),
+  issue: issueSchema.extend({ qualified_id: z.string().optional(), short_id: z.string().optional() }),
+  comments: z.array(commentSchema).nullish().transform(value => value ?? []),
+  comments_truncated: z.boolean().nullish().transform(value => value ?? false),
+  links: z.array(linkSchema).nullish().transform(value => value ?? []),
+  children: z.array(issueSchema).nullish().transform(value => value ?? []),
+}).loose();
+export type KataShow = {
+  issue: KataIssue;
+  comments: z.infer<typeof commentSchema>[];
+  commentsTruncated: boolean;
+  links: z.infer<typeof linkSchema>[];
+  children: KataIssue[];
+};
+
+/** Parse `kata show <ref> --json`, using `ref` as the subject's qualified id. */
+export function parseShow(raw: unknown, ref: string): KataShow {
+  const show = showSchema.parse(raw);
+  const issue: KataIssue = {
+    ...show.issue,
+    qualified_id: ref,
+    short_id: show.issue.short_id ?? ref.slice(ref.indexOf("#") + 1),
+    web_url: show.web_url ?? show.issue.web_url,
+  };
+  return { issue, comments: show.comments, commentsTruncated: show.comments_truncated, links: show.links, children: show.children };
+}
+
+export class KataError extends Error {
+  readonly kind: KataErrorKind;
+  constructor(kind: KataErrorKind, message: string) {
+    super(message);
+    this.kind = kind;
+    this.name = "KataError";
+  }
+}
+
+export type ListFilters = {
+  project?: string;
+  all?: boolean;
+  labels?: string[];
+  noLabels?: string[];
+  status?: "open" | "closed" | "all";
+  meta?: string[];
+  includeTotal?: boolean;
+  /** Rows to read in kata's default order (newest updated first); without it every row is read in creation order, following kata's cursor. */
+  limit?: number;
+};
+
+export function listArgs(filters: ListFilters, cursor: string | null = null): string[] {
+  const args = ["list"];
+  if (filters.all) args.push("--all");
+  else if (filters.project) args.push("--project", filters.project);
+  for (const label of filters.labels ?? []) args.push("--label", label);
+  for (const label of filters.noLabels ?? []) args.push("--no-label", label);
+  if (filters.status) args.push("--status", filters.status);
+  for (const meta of filters.meta ?? []) args.push("--meta", meta);
+  if (filters.includeTotal) args.push("--include-total");
+  if (filters.limit !== undefined) args.push("--limit", String(filters.limit));
+  else args.push("--sort", "created", "--limit", String(PAGE_SIZE));
+  if (cursor) args.push("--cursor", cursor);
+  args.push("--json");
+  return args;
+}
+
+/** A Kata ref such as `project#abc4`. Never starts with a dash, so it cannot pass for a flag. */
+export const REF_PATTERN = /^[A-Za-z0-9][\w.-]*#[A-Za-z0-9]+$/;
+export const isRef = (value: string) => REF_PATTERN.test(value);
+/** An actor name; never starts with a dash. */
+const ACTOR_PATTERN = /^[A-Za-z0-9][\w.@-]*$/;
+export const MAX_BODY = 20_000;
+
+// ---------------------------------------------------------------------------------------------
+// The command allowlist. Every kata call is checked against it before anything starts.
+
+type FlagSpec = "bool" | "value";
+type CommandSpec = {
+  words: string[];
+  positional: ((value: string, policy: KataSettings) => boolean)[];
+  flags: Record<string, FlagSpec>;
+  /** Flags that must be present. */
+  required?: string[];
+  /** A check of the parsed flag values. */
+  check?: (flags: Map<string, string[]>, policy: KataSettings) => boolean;
+  write?: boolean;
+};
+
+const anyRef = (value: string) => isRef(value);
+const actorIs = (flags: Map<string, string[]>, policy: KataSettings) => {
+  const as = flags.get("--as") ?? [];
+  return ACTOR_PATTERN.test(policy.writeActor) && as.length === 1 && as[0] === policy.writeActor;
+};
+const once = (flags: Map<string, string[]>, ...names: string[]) => names.every(name => (flags.get(name)?.length ?? 0) <= 1);
+
+const COMMANDS: CommandSpec[] = [
+  {
+    words: ["list"], positional: [],
+    flags: { "--all": "bool", "--project": "value", "--label": "value", "--no-label": "value", "--status": "value", "--meta": "value", "--include-total": "bool", "--limit": "value", "--sort": "value", "--cursor": "value", "--json": "bool" },
+  },
+  { words: ["ready"], positional: [], flags: { "--all": "bool", "--project": "value", "--limit": "value", "--json": "bool" } },
+  { words: ["show"], positional: [anyRef], flags: { "--json": "bool" } },
+  { words: ["projects", "list"], positional: [], flags: { "--json": "bool" } },
+  { words: ["audit", "closes"], positional: [], flags: { "--project": "value", "--since": "value", "--json": "bool" } },
+  { words: ["digest"], positional: [], flags: { "--project-id": "value", "--since": "value", "--json": "bool" } },
+  { words: ["meta", "get"], positional: [anyRef], flags: { "--json": "bool" } },
+  // Writes: a comment, and clearing the two configured attention keys. Each runs as the write actor.
+  {
+    words: ["comment"], positional: [anyRef], write: true,
+    flags: { "--body": "value", "--as": "value", "--idempotency-key": "value", "--json": "bool" },
+    required: ["--body", "--as", "--idempotency-key"],
+    check: (flags, policy) => actorIs(flags, policy) && once(flags, "--body", "--idempotency-key") && flags.get("--body")![0]!.trim() !== ""
+      && (flags.get("--body")![0]!.length <= MAX_BODY) && /^bb-ktv-[A-Za-z0-9-]{8,64}$/.test(flags.get("--idempotency-key")![0]!),
+  },
+  {
+    words: ["meta", "unset"], write: true,
+    positional: [anyRef, (key, policy) => key !== "" && (key === policy.attentionKey || key === policy.attentionMessageKey)],
+    flags: { "--if-match": "value", "--if-value": "value", "--as": "value", "--json": "bool" },
+    required: ["--if-match", "--as"],
+    check: (flags, policy) => actorIs(flags, policy) && once(flags, "--if-match", "--if-value") && /^\d+$/.test(flags.get("--if-match")![0]!),
+  },
+];
+
+/**
+ * Throw unless `args` is one of the allowed kata commands with only its allowed flags. A value
+ * may follow its flag or be joined to it with `=`; `--body` and `--if-value` must use `=`, so
+ * free text never stands on its own as an argument.
+ */
+export function assertAllowed(args: readonly string[], policy: KataSettings): void {
+  const refuse = (): never => { throw new KataError("refused", `The plugin does not run kata ${args.slice(0, 2).filter(arg => !arg.startsWith("-")).join(" ") || "with these arguments"}.`); };
+  const spec = COMMANDS.find(command => command.words.every((word, index) => args[index] === word));
+  if (!spec) return refuse();
+  let index = spec.words.length;
+  for (const accepts of spec.positional) {
+    const value = args[index++];
+    if (value === undefined || value.startsWith("-") || !accepts(value, policy)) return refuse();
+  }
+  const flags = new Map<string, string[]>();
+  while (index < args.length) {
+    const token = args[index++]!;
+    const eq = token.indexOf("=");
+    const name = eq > 0 ? token.slice(0, eq) : token;
+    const kind = spec.flags[name];
+    if (!kind || !name.startsWith("--")) return refuse();
+    let value = "";
+    if (kind === "value") {
+      if (eq > 0) value = token.slice(eq + 1);
+      else {
+        if (name === "--body" || name === "--if-value") return refuse();
+        const next = args[index++];
+        if (next === undefined || next.startsWith("-")) return refuse();
+        value = next;
+      }
+    } else if (eq > 0) return refuse();
+    flags.set(name, [...flags.get(name) ?? [], value]);
+  }
+  if (!flags.has("--json")) return refuse();
+  if (spec.required?.some(name => !flags.has(name))) return refuse();
+  if (spec.write && !spec.check?.(flags, policy)) return refuse();
+}
+
+/** The write commands, built only from validated values. */
+export const writeArgs = {
+  comment: (ref: string, body: string, actor: string, requestId: string) =>
+    ["comment", ref, `--body=${body}`, "--as", actor, "--idempotency-key", `bb-ktv-${requestId}`, "--json"],
+  unset: (ref: string, key: string, ifMatch: number, actor: string, ifValue?: string) =>
+    ["meta", "unset", ref, key, "--if-match", String(ifMatch), ...ifValue === undefined ? [] : [`--if-value=${ifValue}`], "--as", actor, "--json"],
+};
+
+/** The issue revision a write printed, wherever kata put it; null when it printed none. */
+export function revisionOf(raw: unknown): number | null {
+  const record = (raw ?? {}) as Record<string, unknown>;
+  for (const candidate of [record.revision, (record.issue as Record<string, unknown> | undefined)?.revision, record.issue_revision]) {
+    if (typeof candidate === "number" && Number.isInteger(candidate)) return candidate;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------
+
+const DNS_FALLBACK = "netdns=go";
+const PAGE_SIZE = 200;
+const MAX_PAGES = 50;
+const RETRY_PAUSE_MS = 300;
+
+const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+  if (signal?.aborted) return reject(signal.reason);
+  const timer = setTimeout(resolve, ms);
+  signal?.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+});
+
+/**
+ * State shared by every kata call of the plugin. Calls run one at a time: with Go's own resolver,
+ * concurrent kata calls time out while connecting, while sequential ones do not. It also keeps
+ * the connections that needed the DNS fallback, keyed by everything that picks the connection,
+ * so the preference never carries over to another endpoint or environment.
+ */
+export class KataConnections {
+  private readonly fallbackKeys = new Set<string>();
+  private queue: Promise<unknown> = Promise.resolve();
+  private key(config: KataSettings) {
+    return JSON.stringify([config.kata.executable, config.kata.server, config.kata.env]);
+  }
+  usesDnsFallback(config: KataSettings) { return this.fallbackKeys.has(this.key(config)); }
+  rememberDnsFallback(config: KataSettings) { this.fallbackKeys.add(this.key(config)); }
+  /**
+   * Run `fn` after every call queued before it. When `signal` aborts, the caller stops waiting at
+   * once; the queue still waits for a call that already started, and skips one that had not.
+   */
+  serial<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const job = this.queue.then(() => signal?.aborted ? Promise.reject(signal.reason) : fn());
+    this.queue = job.catch(() => {});
+    if (!signal) return job;
+    return new Promise<T>((resolve, reject) => {
+      const stop = () => reject(signal.reason);
+      job.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+      if (signal.aborted) stop();
+      else signal.addEventListener("abort", stop, { once: true });
+    });
+  }
+}
+
+/**
+ * Runs allowed kata commands with one run's settings. The first call runs without `GODEBUG`;
+ * when kata times out while connecting, it retries once with `GODEBUG=netdns=go` and keeps
+ * whichever variant worked for that connection. A `GODEBUG` in `kataEnv` always wins.
+ */
+export class KataClient {
+  private readonly config: KataSettings;
+  private readonly connections: KataConnections;
+  /** Set by the first "daemon unavailable" error; later calls of this client fail at once with it. */
+  private down: KataError | null = null;
+
+  constructor(config: KataSettings, connections: KataConnections) {
+    this.config = config;
+    this.connections = connections;
+  }
+
+  /** List issues. Without a limit, every page is read before returning, so callers can sort the whole set. */
+  async list(filters: ListFilters, signal?: AbortSignal): Promise<KataList> {
+    const issues: KataIssue[] = [];
+    let cursor: string | null = null;
+    for (let pages = 0; ; pages++) {
+      const page: z.infer<typeof listPageSchema> = parseOutput(listPageSchema, await this.run(listArgs(filters, cursor), signal), "list");
+      issues.push(...page.issues);
+      cursor = filters.limit === undefined ? page.next_cursor : null;
+      // A last page that says it is not complete, yet gives no cursor, leaves rows unread.
+      if (!cursor) return { issues, truncated: page.truncated || (filters.limit === undefined && page.complete === false), total: page.total };
+      if (pages >= MAX_PAGES) return { issues, truncated: true, total: page.total };
+    }
+  }
+
+  async ready(signal?: AbortSignal): Promise<{ issues: KataIssue[]; truncated: boolean }> {
+    return parseOutput(readySchema, await this.run(["ready", "--all", "--json"], signal), "ready");
+  }
+
+  async projects(signal?: AbortSignal): Promise<KataProject[]> {
+    const parsed = parseOutput(projectsSchema, await this.run(["projects", "list", "--json"], signal), "projects list");
+    return parsed.projects.filter(project => project.active !== false).map(({ id, name }) => ({ id, name }));
+  }
+
+  async closes(project: string, since: string, signal?: AbortSignal): Promise<KataCloseRow[]> {
+    return parseOutput(auditSchema, await this.run(["audit", "closes", "--project", project, "--since", since, "--json"], signal), "audit closes").rows;
+  }
+
+  async digest(projectId: number, days: number, signal?: AbortSignal): Promise<KataDigest> {
+    return parseOutput(digestSchema, await this.run(["digest", "--project-id", String(projectId), "--since", `${days}d`, "--json"], signal), "digest");
+  }
+
+  async show(ref: string, signal?: AbortSignal): Promise<KataShow> {
+    const raw = await this.run(["show", ref, "--json"], signal);
+    try { return parseShow(raw, ref); } catch { throw new KataError("failed", "kata show printed JSON in an unexpected shape"); }
+  }
+
+  async meta(ref: string, signal?: AbortSignal): Promise<KataMeta> {
+    const parsed = parseOutput(metaGetSchema, await this.run(["meta", "get", ref, "--json"], signal), "meta get");
+    return { revision: parsed.revision, metadata: parsed.metadata };
+  }
+
+  /** Post a comment as the write actor; returns the revision kata printed, if any. Never aborted once started. */
+  async comment(ref: string, body: string, requestId: string): Promise<number | null> {
+    return revisionOf(await this.run(writeArgs.comment(ref, body, this.config.writeActor, requestId)));
+  }
+
+  /** Clear one attention key if the issue is still at `ifMatch` (and the key still holds `ifValue`). */
+  async unset(ref: string, key: string, ifMatch: number, ifValue?: string): Promise<number | null> {
+    return revisionOf(await this.run(writeArgs.unset(ref, key, ifMatch, this.config.writeActor, ifValue)));
+  }
+
+  /**
+   * kata's environment. KATA_SERVER is always the configured endpoint: kata never replaces an
+   * explicit target, while without one it may start or pick a local daemon. A `--daemon`
+   * default from the environment would outrank it, so KATA_DAEMON is dropped.
+   */
+  private env(config: KataSettings, dnsFallback: boolean): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    if (config.kata.authToken) env.KATA_AUTH_TOKEN = config.kata.authToken;
+    if (dnsFallback) env.GODEBUG = env.GODEBUG ? `${env.GODEBUG},${DNS_FALLBACK}` : DNS_FALLBACK;
+    // kata's connect and request budget stays under the watchdog, so a connect timeout surfaces
+    // as kata's own error (which triggers the DNS retry) instead of the watchdog killing it.
+    env.KATA_HTTP_TIMEOUT = `${connectSeconds(config.kata.timeoutMs)}s`;
+    const merged: NodeJS.ProcessEnv = { ...env, ...config.kata.env, KATA_SERVER: config.kata.server };
+    delete merged.KATA_DAEMON;
+    return merged;
+  }
+
+  /**
+   * Run one allowed kata command and parse its JSON. Error text never carries the token,
+   * `kataEnv` values or other credentials. Public so the allowlist is the only gate to kata.
+   */
+  async run(args: string[], signal?: AbortSignal): Promise<unknown> {
+    const config = this.config;
+    if (this.down) throw new KataError(this.down.kind, this.down.message);
+    try {
+      return await this.connections.serial(() => {
+        if (this.down) throw this.down;
+        return this.jsonWithRetry(config, args, signal);
+      }, signal);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      const secrets = effectiveSecrets(this.env(config, false), config.kata.env);
+      let failure: KataError;
+      if (error instanceof KataError) failure = new KataError(error.kind, redact(error.message, secrets));
+      else if (signal?.aborted && (signal.reason as Error | undefined)?.name === "TimeoutError") {
+        failure = new KataError("daemon_unavailable", "Kata did not finish reading in time");
+      } else if (error.name === "AbortError" || signal?.aborted) throw error;
+      else failure = new KataError("failed", redact(error.message, secrets));
+      // Once Kata is unavailable, the rest of the run does not wait for it again.
+      if (failure.kind === "daemon_unavailable") this.down = failure;
+      throw failure;
+    }
+  }
+
+  /**
+   * A connect timeout is retried once: with the DNS fallback unless `kataEnv` sets GODEBUG, after
+   * a short pause when the fallback was already in use. A fallback that worked is remembered.
+   * Retrying is safe for writes too: kata had not reached the daemon, so nothing was sent.
+   */
+  private async jsonWithRetry(config: KataSettings, args: string[], signal?: AbortSignal): Promise<unknown> {
+    const configuredGodebug = "GODEBUG" in config.kata.env;
+    const useFallback = this.connections.usesDnsFallback(config) && !configuredGodebug;
+    try {
+      return await this.attempt(config, args, useFallback, signal);
+    } catch (error) {
+      const connectTimeout = error instanceof KataError && error.kind === "daemon_unavailable"
+        && /timed out while connecting/i.test(error.message);
+      if (!connectTimeout) throw error;
+      if (useFallback || configuredGodebug) await pause(RETRY_PAUSE_MS, signal);
+      const result = await this.attempt(config, args, !configuredGodebug, signal);
+      if (!configuredGodebug) this.connections.rememberDnsFallback(config);
+      return result;
+    }
+  }
+
+  private async attempt(config: KataSettings, args: string[], dnsFallback: boolean, signal?: AbortSignal): Promise<unknown> {
+    assertAllowed(args, config);
+    if (!config.kata.server) throw new KataError("failed", "Set kataServer so kata talks to an explicit daemon.");
+    const env = this.env(config, dnsFallback);
+    const executable = resolveExecutable(config.kata.executable, [], env.PATH);
+    let result;
+    try {
+      result = await runProcess(executable, args, { env, timeoutMs: config.kata.timeoutMs, signal });
+    } catch (error) {
+      if (error instanceof ExecutableMissingError) {
+        throw new KataError("executable_missing", `kata was not found at "${config.kata.executable}". Set kataExecutable to its absolute path.`);
+      }
+      throw error;
+    }
+    // A timeout goes first: output cut off by it is still Kata not answering, which stops the run early.
+    if (result.timedOut) throw new KataError("daemon_unavailable", `kata did not answer within ${Math.round(config.kata.timeoutMs / 1000)}s`);
+    if (result.truncated) throw new KataError("failed", `kata ${args[0]} output was too large or incomplete`);
+    // Only diagnostics are redacted, before anything shortens them; parsed output stays as printed.
+    if (result.code !== 0) throw kataFailure(result.code, redact(result.stderr || result.stdout, effectiveSecrets(env, config.kata.env)));
+    try {
+      return JSON.parse(result.stdout);
+    } catch {
+      throw new KataError("failed", `kata ${args[0]} printed output that is not JSON`);
+    }
+  }
+}
+
+function parseOutput<T>(schema: z.ZodType<T>, raw: unknown, command: string): T {
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) throw new KataError("failed", `kata ${command} printed JSON in an unexpected shape`);
+  return parsed.data;
+}
+
+/** kata's own time limit: at most 5s (its default), and at most half the watchdog. */
+export function connectSeconds(timeoutMs: number): number {
+  return Math.max(1, Math.min(5, Math.floor(timeoutMs / 2000)));
+}
+
+/** Map kata's error envelope (`{"error":{code,message,exit_code}}` on stderr) to a KataError. Exit 5 is a conflict. */
+export function kataFailure(code: number | null, output: string): KataError {
+  let message = output.trim().split("\n").slice(-3).join(" ").slice(0, 400) || `kata exited with ${code}`;
+  let kind: KataErrorKind = code === 7 ? "daemon_unavailable" : code === 5 ? "conflict" : "failed";
+  const start = output.indexOf("{");
+  if (start >= 0) {
+    try {
+      const envelope = JSON.parse(output.slice(start)) as { error?: { code?: string; message?: string } };
+      if (envelope.error?.message) message = envelope.error.message;
+      if (envelope.error?.code === "daemon_unavailable") kind = "daemon_unavailable";
+    } catch { /* keep the text */ }
+  }
+  return new KataError(kind, message);
+}

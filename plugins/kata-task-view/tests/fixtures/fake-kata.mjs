@@ -1,0 +1,120 @@
+#!/usr/bin/env node
+// Fake kata for tests: prints fixture JSON chosen by its arguments. Fictional data only.
+// Projects: acme (1), tools (2), plans (3, holds initiatives). Writes change a state file.
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+
+const args = process.argv.slice(2);
+const env = process.env;
+if (env.FAKE_KATA_LOG) appendFileSync(env.FAKE_KATA_LOG, `${JSON.stringify({ args, godebug: env.GODEBUG ?? null })}\n`);
+
+const fail = (code, kind, message) => {
+  process.stderr.write(JSON.stringify({ error: { kind, code: kind, message, exit_code: code } }));
+  process.exit(code);
+};
+// A diagnostic long enough that cutting it to size would keep part of the inherited token.
+if (env.FAKE_KATA_LEAK) {
+  process.stderr.write(`${"x".repeat(385)} token=${env.KATA_AUTH_TOKEN}\n`);
+  process.exit(1);
+}
+if (env.KATA_SERVER !== "https://kata.example" || env.KATA_DAEMON) fail(7, "daemon_unavailable", "no explicit daemon");
+if (env.FAKE_KATA_DOWN_FILE && existsSync(env.FAKE_KATA_DOWN_FILE)) fail(7, "daemon_unavailable", "selected daemon refused the connection");
+
+const now = Date.now();
+const daysAgo = days => new Date(now - days * 86_400_000).toISOString();
+const issue = (ref, fields = {}) => {
+  const [project, short] = ref.split("#");
+  return {
+    qualified_id: ref, short_id: short, uid: `uid-${short}`, project_name: project, project_id: { acme: 1, tools: 2, plans: 3 }[project],
+    title: `Task ${short}`, status: "open", owner: null, priority: null, labels: [], metadata: {}, revision: 3,
+    created_at: daysAgo(20), updated_at: daysAgo(1), web_url: `https://kata.example/${ref}`, ...fields,
+  };
+};
+const print = value => process.stdout.write(JSON.stringify({ kata_api_version: 1, ...value }));
+const flag = name => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : null; };
+const metas = args.flatMap((arg, index) => arg === "--meta" ? [args[index + 1]] : []);
+
+// The attention state of acme#a1, which the writes change.
+const statePath = env.FAKE_KATA_STATE;
+const readState = () => statePath && existsSync(statePath)
+  ? JSON.parse(readFileSync(statePath, "utf8"))
+  : { revision: 7, metadata: { attention: "needs-help", attention_msg: "Pick the rollout date" } };
+const writeState = state => { if (statePath) writeFileSync(statePath, JSON.stringify(state)); };
+
+const initiatives = [
+  issue("plans#one", { title: "Faster onboarding", labels: ["initiative"], priority: 1, metadata: { lane: "now", thread: "thr_one" }, child_counts: { open: 2, total: 3 } }),
+  issue("plans#two", { title: "Billing cleanup", labels: ["initiative"], metadata: { lane: "next" } }),
+];
+const open = () => {
+  const state = readState();
+  return [
+    ...initiatives,
+    issue("acme#a1", { title: "Choose the rollout date", owner: "ana", priority: 1, labels: ["backend", "ops", "q3"], parent: { qualified_id: "plans#one", status: "open" }, metadata: state.metadata, revision: state.revision, child_counts: { open: 1, total: 1 } }),
+    issue("acme#a2", { title: "Write the migration", priority: 2, parent: { qualified_id: "acme#a1", status: "open" }, blocked_by: [{ qualified_id: "tools#t1", status: "open" }], updated_at: daysAgo(2) }),
+    issue("acme#a3", { title: "Someday idea", metadata: { someday: true } }),
+    issue("acme#a4", { title: "Tidy the docs", priority: 3, blocked_by: [{ qualified_id: "acme#a9", status: "closed" }], updated_at: daysAgo(3) }),
+    issue("tools#t1", { title: "Ship the CLI flag", owner: "bo", priority: 0, parent: { qualified_id: "plans#one", status: "open" } }),
+    issue("tools#t2", { title: "Scratch work", labels: ["scratch"] }),
+  ];
+};
+
+const words = args.slice(0, 2).join(" ");
+if (words === "projects list") {
+  print({ projects: [{ id: 1, name: "acme" }, { id: 2, name: "tools" }, { id: 3, name: "plans" }] });
+} else if (words === "audit closes") {
+  const rows = flag("--project") === "acme"
+    ? [{ time: daysAgo(2), actor: "ana", issue: "c1", reason: "done", message: "Shipped behind a flag.", evidence_types: ["commit", "test"], event_id: 9 }]
+    : [];
+  print({ rows });
+} else if (words === "meta get") {
+  const state = readState();
+  print({ ref: args[2], revision: state.revision, metadata: state.metadata });
+} else if (words === "meta unset") {
+  const state = readState();
+  const key = args[3];
+  const ifValue = args.find(arg => arg.startsWith("--if-value="))?.slice("--if-value=".length);
+  if ((env.FAKE_KATA_CONFLICT_FILE && existsSync(env.FAKE_KATA_CONFLICT_FILE)) || Number(flag("--if-match")) !== state.revision
+    || (ifValue !== undefined && state.metadata[key] !== ifValue)) {
+    fail(5, "conflict", `revision mismatch on ${args[2]}`);
+  }
+  delete state.metadata[key];
+  state.revision += 1;
+  writeState(state);
+  print({ revision: state.revision });
+} else if (args[0] === "comment") {
+  const state = readState();
+  state.revision += 1;
+  writeState(state);
+  print({ comment: { author: flag("--as") }, issue: { revision: state.revision } });
+} else if (args[0] === "show") {
+  const ref = args[1];
+  const base = open().find(item => item.qualified_id === ref) ?? issue(ref);
+  const { qualified_id, web_url, parent, blocked_by, ...subject } = base;
+  const links = ref === "acme#a1"
+    ? [{ type: "parent", from: { qualified_id: ref, status: "open" }, to: { qualified_id: "plans#one", status: "open" } },
+      { type: "parent", from: { qualified_id: "acme#a2", status: "open" }, to: { qualified_id: ref, status: "open" } }]
+    : [];
+  print({
+    web_url, issue: { ...subject, body: "Decide **when** to roll out." }, links, children: [],
+    comments: [{ author: "bo", body: "Friday works for me.", created_at: daysAgo(1) }],
+  });
+} else if (args[0] === "digest") {
+  print({ project_id: Number(flag("--project-id")), actors: [{ actor: "ana", issues: [{ issue_uid: "uid-a1", issue_short_id: "a1", actions: ["commented", "assigned:ana"] }] }] });
+} else if (args[0] === "ready") {
+  print({ issues: open().filter(item => ["acme#a4", "tools#t2", "plans#two"].includes(item.qualified_id)) });
+} else if (args[0] === "list") {
+  const status = flag("--status");
+  const project = flag("--project");
+  if (status === "closed") {
+    const closed = project === "acme"
+      ? [issue("acme#c1", { title: "Add the flag", status: "closed", closed_reason: "done", closed_at: daysAgo(2), updated_at: daysAgo(2), parent: { qualified_id: "plans#one", status: "open" } }),
+        issue("acme#c0", { title: "Old work", status: "closed", closed_reason: "done", closed_at: daysAgo(40), updated_at: daysAgo(40) })]
+      : [];
+    print({ issues: closed, complete: true });
+  } else if (project === "plans") {
+    print({ issues: initiatives.filter(item => metas.every(meta => { const [key, value] = meta.split("="); return item.metadata[key] === value; })), complete: true });
+  } else {
+    print({ issues: open(), complete: true });
+  }
+} else {
+  fail(2, "usage", `unknown command ${args.join(" ")}`);
+}
