@@ -1,5 +1,433 @@
+import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart } from "./contract.ts";
+import { KataClient, KataConnections, KataError, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
+import { buildInitiatives, classifyThread, detailLinks, issueActivity, ItemBuilder, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
+import { missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
+
+/** The least time one view read may take; three kata timeouts when that is longer. */
+const RUN_DEADLINE_MS = 30_000;
+const PROJECTS_TTL_MS = 10 * 60_000;
+const DETAIL_LIMIT = 50;
+/** Rows read per project for Recent; Kata returns the most recently updated first. */
+const RECENT_LIMIT = 200;
+
+type Failure = { kind: KataError["kind"]; message: string };
+/** A dataset as a view sees it: the value, or the last good one marked stale, or only the error. */
+type Loaded<T> = { value: T | null; fetchedAt: number | null; state: "ok" | "stale" | "error"; error: Failure | null; partial: boolean };
+type Stored<T> = { scope: string; value: T; fetchedAt: number };
+
+type Open = { issues: KataIssue[]; truncated: boolean };
+type Ready = { issues: KataIssue[]; truncated: boolean };
+type Lanes = { lanes: { value: string; issues: KataIssue[] }[]; truncated: boolean };
+type Recent = { issues: KataIssue[]; closes: [string, KataCloseRow][]; truncated: boolean; auditFailed: string[] };
+
+const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
+/** Everything that changes what Kata returns or how it is filtered. Hashed, as it includes the token. */
+const kataScope = (config: Config) => hash({ ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, writeActor: "" });
+
+/**
+ * One read: the settings and the generation they were read in, captured together, a signal that
+ * aborts when the settings change or the plugin unloads, and one kata client, so a Kata that is
+ * down is waited for once per read.
+ */
+type Run = { config: Config; generation: number; signal: AbortSignal; kata: KataClient };
+
+/** A run whose settings changed before it finished; its caller reads again. */
+class Superseded extends Error {
+  constructor() {
+    super("The settings kept changing while reading; try again.");
+    this.name = "Superseded";
+  }
+}
+
+const failureOf = (error: unknown): Failure => error instanceof KataError ? { kind: error.kind, message: error.message }
+  : { kind: "failed", message: error instanceof Error ? error.message : String(error) };
+/** Strip issue bodies from list rows; lists never show them and they would bloat the stored copies. */
+const lean = (issues: KataIssue[]) => issues.map(issue => ({ ...issue, body: null }));
+
+/**
+ * Share one in-flight load between concurrent callers and keep its result for `ttl` ms. Values
+ * are kept with the scope of the settings they were read with, and a different scope is a miss.
+ * A forced read never joins a non-forced load: it waits for it and starts its own. Only a run
+ * that is still current fills the cache. `onExpire` runs when a cached value's time is up, so an
+ * open page reads it again. (Copied from mission-control@c265041.)
+ */
+function cachedLoader<T>(options: {
+  load: (force: boolean, run: Run) => Promise<T>;
+  scopeOf: (config: Config) => string;
+  isCurrent: (run: Run) => boolean;
+  onExpire?: () => void;
+}) {
+  let cached: { value: T; at: number; scope: string } | null = null;
+  let inflight: { promise: Promise<T>; forced: boolean; scope: string } | null = null;
+  let expiry: NodeJS.Timeout | undefined;
+  const start = (force: boolean, run: Run, ttl: number, after?: Promise<unknown>) => {
+    const scope = options.scopeOf(run.config);
+    const promise: Promise<T> = (after ? after.catch(() => {}).then(() => options.load(force, run)) : options.load(force, run))
+      .then(value => {
+        if (options.isCurrent(run)) {
+          cached = { value, at: Date.now(), scope };
+          clearTimeout(expiry);
+          if (options.onExpire) (expiry = setTimeout(options.onExpire, ttl)).unref?.();
+        }
+        return value;
+      })
+      .finally(() => { if (inflight?.promise === promise) inflight = null; });
+    inflight = { promise, forced: force, scope };
+    return promise;
+  };
+  return {
+    currentFor(config: Config) { return cached?.scope === options.scopeOf(config) ? cached.value : null; },
+    clear() { cached = null; inflight = null; clearTimeout(expiry); },
+    dispose() { clearTimeout(expiry); },
+    get(run: Run, ttl: number, force: boolean): Promise<T> {
+      const scope = options.scopeOf(run.config);
+      if (!force && cached?.scope === scope && Date.now() - cached.at < ttl) return Promise.resolve(cached.value);
+      const joinable = inflight?.scope === scope ? inflight : null;
+      if (joinable && (joinable.forced || !force)) return joinable.promise;
+      return start(force, run, ttl, joinable?.promise);
+    },
+  };
+}
 
 export default async function plugin(bb: BbPluginApi) {
-  bb.log.info("Kata task view loaded");
+  const settings = bb.settings.define(settingsDescriptors);
+  const lifetime = new AbortController();
+  const readConfig = async () => parseConfig(await settings.get());
+  const kataConnections = new KataConnections();
+  const invalidate = (list: string[]) => { if (!lifetime.signal.aborted) bb.rpc.experimental_invalidate(list); };
+  /** Bumped on every settings change; a run from an older generation never stores or changes shared state. */
+  let settingsGeneration = 0;
+  /** Aborted on every settings change, so the old settings' queued and running Kata reads stop. */
+  let generationAbort = new AbortController();
+  const startRun = async (): Promise<Run> => {
+    const generation = settingsGeneration;
+    const signal = AbortSignal.any([lifetime.signal, generationAbort.signal]);
+    const config = await readConfig();
+    return { config, generation, signal, kata: new KataClient(config, kataConnections) };
+  };
+  const isCurrent = (run: Run) => run.generation === settingsGeneration && !lifetime.signal.aborted;
+  /** Call after every await before starting work or changing shared state. */
+  const ensureCurrent = (run: Run) => { if (!isCurrent(run)) throw new Superseded(); };
+  /** Run `read` with fresh settings until no settings change lands while it runs. */
+  async function withRun<T>(read: (run: Run) => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await read(await startRun());
+      } catch (error) {
+        if (!(error instanceof Superseded) || attempt >= 3 || lifetime.signal.aborted) throw error;
+      }
+    }
+  }
+  /** The read's deadline, so a slow Kata cannot hold a view for minutes. */
+  const deadline = (run: Run) => AbortSignal.any([run.signal, AbortSignal.timeout(Math.max(RUN_DEADLINE_MS, run.config.kata.timeoutMs * 3))]);
+
+  /**
+   * Storage writes run one at a time, and each decides when it starts whether it still applies
+   * (`value` returns undefined when not), so an older write never lands after a newer one.
+   */
+  let writes: Promise<void> = Promise.resolve();
+  const persist = (key: string, value: () => unknown) => (writes = writes.then(async () => {
+    const current = value();
+    if (current !== undefined) await bb.storage.kv.set(key, current).catch(() => {});
+  }));
+
+  /**
+   * A dataset: one Kata read, cached for the TTL under the settings scope, with its last
+   * complete copy kept in storage. A failed read returns that copy marked stale, never nothing.
+   */
+  function dataset<T>(name: string, read: (run: Run, signal: AbortSignal) => Promise<{ value: T; complete: boolean }>) {
+    const key = `last:${name}`;
+    let lastGood: Stored<T> | null | undefined;
+    async function readLastGood(scope: string): Promise<Stored<T> | null> {
+      if (lastGood === undefined) {
+        const stored = await bb.storage.kv.get<Stored<T>>(key).catch(() => null) ?? null;
+        lastGood ??= stored;
+      }
+      return lastGood?.scope === scope ? lastGood : null;
+    }
+    const loader = cachedLoader<Loaded<T>>({
+      load: async (_force, run) => {
+        const scope = kataScope(run.config);
+        try {
+          const { value, complete } = await read(run, deadline(run));
+          ensureCurrent(run);
+          const fetchedAt = Date.now();
+          if (complete) {
+            const record = { scope, value, fetchedAt };
+            lastGood = record;
+            await persist(key, () => isCurrent(run) ? record : undefined);
+          }
+          return { value, fetchedAt, state: "ok", error: null, partial: !complete };
+        } catch (error) {
+          if (error instanceof Superseded) throw error;
+          if (!isCurrent(run)) throw new Superseded();
+          const failure = failureOf(error);
+          bb.log.warn(`Kata ${name} read failed: ${failure.message}`);
+          const last = await readLastGood(scope);
+          ensureCurrent(run);
+          return last ? { value: last.value, fetchedAt: last.fetchedAt, state: "stale", error: failure, partial: false }
+            : { value: null, fetchedAt: null, state: "error", error: failure, partial: false };
+        }
+      },
+      scopeOf: kataScope, isCurrent,
+      onExpire: () => invalidate([tags.view]),
+    });
+    return {
+      get: (run: Run, force: boolean, ttl = run.config.cacheMs) => loader.get(run, ttl, force),
+      cached: (config: Config) => loader.currentFor(config),
+      clear: () => loader.clear(),
+      dispose: () => loader.dispose(),
+    };
+  }
+
+  const projects = dataset<KataProject[]>("projects", async (run, signal) => ({ value: await run.kata.projects(signal), complete: true }));
+  const open = dataset<Open>("open", async (run, signal) => {
+    const list = await run.kata.list({ all: true, status: "open" }, signal);
+    return { value: { issues: lean(list.issues), truncated: list.truncated }, complete: !list.truncated };
+  });
+  const ready = dataset<Ready>("ready", async (run, signal) => {
+    const list = await run.kata.ready(signal);
+    return { value: { issues: lean(list.issues), truncated: list.truncated }, complete: !list.truncated };
+  });
+  const lanes = dataset<Lanes>("initiatives", async (run, signal) => {
+    const { config } = run;
+    const out: Lanes = { lanes: [], truncated: false };
+    for (const value of config.laneValues) {
+      const list = await run.kata.list({
+        project: config.initiativeProject, status: "open", meta: [`${config.laneKey}=${value}`],
+        labels: config.initiativeLabel ? [config.initiativeLabel] : [],
+      }, signal);
+      out.lanes.push({ value, issues: lean(list.issues) });
+      out.truncated ||= list.truncated;
+    }
+    return { value: out, complete: !out.truncated };
+  });
+  const recent = dataset<Recent>("recent", async (run, signal) => {
+    const { config } = run;
+    const known = await projects.get(run, false, PROJECTS_TTL_MS);
+    ensureCurrent(run);
+    if (!known.value) throw new KataError(known.error?.kind ?? "failed", known.error?.message ?? "Kata projects could not be read");
+    const since = new Date(Date.now() - config.recentDays * 86_400_000);
+    const out: Recent = { issues: [], closes: [], truncated: false, auditFailed: [] };
+    for (const project of known.value.filter(item => !config.excludedProjects.includes(item.name))) {
+      const list = await run.kata.list({ project: project.name, status: "closed", limit: RECENT_LIMIT }, signal);
+      const inWindow = (at: string | null) => at !== null && Date.parse(at) >= since.getTime();
+      out.issues.push(...lean(list.issues.filter(issue => inWindow(issue.closed_at ?? issue.updated_at))));
+      // Rows come newest updated first: a full page whose last row is still in the window may leave some out.
+      const last = list.issues.at(-1);
+      if (list.issues.length >= RECENT_LIMIT && last && inWindow(last.updated_at)) out.truncated = true;
+      try {
+        for (const row of await run.kata.closes(project.name, since.toISOString(), signal)) {
+          const ref = `${project.name}#${row.issue}`;
+          const seen = out.closes.find(([key]) => key === ref);
+          if (!seen) out.closes.push([ref, row]);
+          else if (Date.parse(row.time) >= Date.parse(seen[1].time)) seen[1] = row;
+        }
+      } catch (error) {
+        if (error instanceof KataError && error.kind !== "daemon_unavailable") out.auditFailed.push(project.name);
+        else throw error;
+      }
+    }
+    return { value: out, complete: !out.truncated && out.auditFailed.length === 0 };
+  });
+  const datasets = [projects, open, ready, lanes, recent];
+
+  /** Coordinator threads by id, from bb; null when bb could not be read. */
+  async function readThreads(ids: string[], signal: AbortSignal): Promise<Map<string, Coordinator> | null> {
+    const unique = [...new Set(ids)];
+    const found = new Map<string, Coordinator>();
+    if (unique.length === 0) return found;
+    try {
+      const list = async (threadIds: string[], archived?: boolean) =>
+        await bb.sdk.threads.list({ threadIds, includeHidden: true, limit: threadIds.length, ...(archived === undefined ? {} : { archived }), signal }) as ThreadRow[];
+      const rows = new Map((await list(unique)).map(row => [row.id, row]));
+      const missing = unique.filter(id => !rows.has(id));
+      if (missing.length > 0) for (const row of await list(missing, true)) rows.set(row.id, row);
+      for (const id of unique) found.set(id, classifyThread(id, rows.get(id)));
+      return found;
+    } catch (error) {
+      bb.log.warn(`Reading coordinator threads failed: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+  }
+
+  const empty = (tab: Tab, config: Config | null, extra: Partial<TaskView> = {}): TaskView => ({
+    tab, state: "ok", missingSettings: [], error: null, fetchedAt: null, truncated: false, unavailable: [], warnings: [],
+    features: {
+      attention: Boolean(config?.attentionKey && config.attentionValues.length > 0),
+      someday: Boolean(config?.somedayKey),
+      initiatives: config ? missingInitiativeSettings(config).length === 0 : false,
+      writeActor: config && writesEnabled(config) ? config.writeActor : null,
+      recentDays: config?.recentDays ?? 7,
+    },
+    items: [], initiatives: [],
+    counts: { ready: null, "in-progress": null, blocked: null, initiatives: null, recent: null },
+    ...extra,
+  });
+
+  async function view(tab: Tab, refresh: boolean, closed: boolean): Promise<TaskView> {
+    return withRun(async run => {
+      const { config } = run;
+      const missing = missingSettings(config);
+      if (missing.length > 0) return empty(tab, config, { state: "setup", missingSettings: missing });
+      if (tab === "initiatives" && missingInitiativeSettings(config).length > 0) {
+        return empty(tab, config, { state: "setup", missingSettings: missingInitiativeSettings(config) });
+      }
+      // The tab's own data first; the rest of what it shows after.
+      const needs: { part: UnavailablePart; load: () => Promise<Loaded<unknown>> }[] = [];
+      const want = (part: UnavailablePart, set: { get: (run: Run, force: boolean) => Promise<Loaded<unknown>> }) =>
+        needs.push({ part, load: () => set.get(run, refresh) });
+      if (tab === "ready") { want("ready", ready); want("open", open); }
+      if (tab === "in-progress" || tab === "blocked") want("open", open);
+      if (tab === "initiatives") { want("initiatives", lanes); want("open", open); if (closed) want("recent", recent); }
+      if (tab === "recent") { want("recent", recent); want("open", open); }
+      const loaded = new Map<UnavailablePart, Loaded<unknown>>();
+      for (const need of needs) {
+        loaded.set(need.part, await need.load());
+        ensureCurrent(run);
+      }
+      if (refresh) invalidate([tags.view]);
+      const primary = loaded.get(needs[0]!.part)!;
+      const value = <T>(part: UnavailablePart) => (loaded.get(part)?.value ?? null) as T | null;
+      const data = viewData(value<Open>("open"), value<Ready>("ready"), value<Lanes>("initiatives"), value<Recent>("recent"));
+      const unavailable = needs.filter(need => !loaded.get(need.part)!.value).map(need => need.part);
+      const warnings: string[] = [];
+      const recentValue = value<Recent>("recent");
+      if (recentValue && recentValue.auditFailed.length > 0) {
+        unavailable.push("close-details");
+        warnings.push(`Close details could not be read for ${recentValue.auditFailed.join(", ")}.`);
+      }
+      if (tab === "initiatives" && config.threadKey && data.lanes) {
+        const ids = data.lanes.flatMap(lane => lane.issues.map(issue => issue.metadata[config.threadKey]?.trim() ?? "")).filter(Boolean);
+        const threads = await readThreads(ids, run.signal);
+        ensureCurrent(run);
+        if (threads) data.threads = threads;
+        else { data.threadsUnavailable = true; unavailable.push("coordinators"); }
+      }
+      const states = [...loaded.values()];
+      const truncated = [value<Open>("open"), value<Ready>("ready"), value<Lanes>("initiatives"), recentValue].some(part => part?.truncated);
+      if (truncated) warnings.push("Kata cut a list off at its row limit; some items may be missing.");
+      const stale = states.find(part => part.state === "stale");
+      const fetched = states.map(part => part.fetchedAt).filter((at): at is number => at !== null);
+      const base = empty(tab, config, {
+        state: !primary.value ? "error" : stale ? "stale" : "ok",
+        error: !primary.value ? primary.error : stale?.error ?? null,
+        fetchedAt: fetched.length > 0 ? Math.min(...fetched) : null,
+        truncated, unavailable, warnings,
+        counts: tabCounts(config, cachedData(config)),
+      });
+      if (tab === "initiatives") return { ...base, initiatives: data.lanes ? buildInitiatives(config, data) : [] };
+      return { ...base, items: tabItems(tab, config, data) ?? [] };
+    });
+  }
+
+  function viewData(openValue: Open | null, readyValue: Ready | null, lanesValue: Lanes | null, recentValue: Recent | null): ViewData {
+    const data: ViewData = {};
+    if (openValue) data.open = openValue.issues;
+    if (readyValue) data.ready = readyValue.issues;
+    if (lanesValue) data.lanes = lanesValue.lanes;
+    if (recentValue) data.recent = { issues: recentValue.issues, closes: new Map(recentValue.closes) };
+    return data;
+  }
+
+  /** Every dataset currently cached for `config`, for the tab counts. */
+  function cachedData(config: Config): ViewData {
+    const value = <T>(set: { cached: (config: Config) => Loaded<unknown> | null }) => (set.cached(config)?.value ?? null) as T | null;
+    return viewData(value<Open>(open), value<Ready>(ready), value<Lanes>(lanes), value<Recent>(recent));
+  }
+
+  // Detail: one cache entry per ref, the most recently used kept.
+  type DetailLoader = ReturnType<typeof cachedLoader<TaskDetail>>;
+  const details = new Map<string, DetailLoader>();
+  function detailLoader(ref: string): DetailLoader {
+    let loader = details.get(ref);
+    if (loader) { details.delete(ref); details.set(ref, loader); return loader; }
+    loader = cachedLoader<TaskDetail>({
+      load: (_force, run) => readDetail(run, ref),
+      scopeOf: kataScope, isCurrent,
+    });
+    details.set(ref, loader);
+    while (details.size > DETAIL_LIMIT) {
+      const oldest = details.keys().next().value!;
+      details.get(oldest)?.dispose();
+      details.delete(oldest);
+    }
+    return loader;
+  }
+
+  async function readDetail(run: Run, ref: string): Promise<TaskDetail> {
+    const { config } = run;
+    const signal = deadline(run);
+    const base: TaskDetail = {
+      state: "ok", error: null, fetchedAt: null, item: null, body: null, comments: [], commentsTruncated: false,
+      links: [], activity: [], activityDays: config.recentDays, activityError: null,
+    };
+    let show: KataShow;
+    try {
+      show = await run.kata.show(ref, signal);
+    } catch (error) {
+      if (!isCurrent(run)) throw new Superseded();
+      return { ...base, state: "error", error: failureOf(error) };
+    }
+    ensureCurrent(run);
+    let digest: KataDigest | null = null;
+    let activityError: string | null = null;
+    if (show.issue.project_id !== null) {
+      try { digest = await run.kata.digest(show.issue.project_id, config.recentDays, signal); } catch (error) {
+        if (!isCurrent(run)) throw new Superseded();
+        activityError = failureOf(error).message;
+      }
+    }
+    ensureCurrent(run);
+    const cached = cachedData(config);
+    const known = [...cached.open ?? [], ...cached.lanes?.flatMap(lane => lane.issues) ?? []];
+    const builder = new ItemBuilder(config, known, cached.recent?.closes);
+    const issue = showIssue(show, ref);
+    return {
+      ...base,
+      fetchedAt: Date.now(),
+      item: builder.item(issue),
+      body: show.issue.body,
+      comments: show.comments.map(comment => ({ author: comment.author, body: comment.body, at: comment.created_at })),
+      commentsTruncated: show.commentsTruncated,
+      links: detailLinks(show, ref, builder),
+      activity: digest ? issueActivity(digest, show.issue.uid) : [],
+      activityError,
+    };
+  }
+
+  async function detail(ref: string, refresh: boolean): Promise<TaskDetail> {
+    return withRun(async run => {
+      if (missingSettings(run.config).length > 0) {
+        return { state: "setup", error: null, fetchedAt: null, item: null, body: null, comments: [], commentsTruncated: false, links: [], activity: [], activityDays: run.config.recentDays, activityError: null };
+      }
+      const result = await detailLoader(ref).get(run, run.config.cacheMs, refresh);
+      if (refresh) invalidate([detailTag(ref)]);
+      return result;
+    });
+  }
+
+  settings.onChange(async () => {
+    settingsGeneration++;
+    generationAbort.abort(new Superseded());
+    generationAbort = new AbortController();
+    for (const set of datasets) set.clear();
+    for (const loader of details.values()) loader.clear();
+    details.clear();
+    bb.rpc.experimental_invalidateAll();
+  });
+
+  bb.onDispose(() => {
+    lifetime.abort();
+    for (const set of datasets) set.dispose();
+    for (const loader of details.values()) loader.dispose();
+  });
+
+  bb.rpc.register(rpcContract, {
+    view: ({ tab, refresh, closed }) => view(tab, refresh, closed),
+    detail: ({ ref, refresh }) => detail(ref, refresh),
+  }, { experimental_discoverable: true });
+
 }

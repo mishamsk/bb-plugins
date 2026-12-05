@@ -1,5 +1,138 @@
+import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+
+/** Tags the page's reads depend on; the server marks them stale after a refresh or a write. */
+export const tags = { view: "view", detail: "detail" } as const;
+export const detailTag = (ref: string) => `detail:${ref}`;
+
+export const TABS = ["ready", "in-progress", "blocked", "initiatives", "recent"] as const;
+export const tabSchema = z.enum(TABS);
+export type Tab = z.infer<typeof tabSchema>;
 
 /** `conflict`: kata refused a write because the item changed (exit 5). `refused`: not an allowed kata command. */
 export const kataErrorKindSchema = z.enum(["daemon_unavailable", "executable_missing", "failed", "conflict", "refused"]);
 export type KataErrorKind = z.infer<typeof kataErrorKindSchema>;
+const errorSchema = z.object({ kind: kataErrorKindSchema, message: z.string() }).strict();
+
+const peerSchema = z.object({ ref: z.string(), title: z.string().nullable() }).strict();
+
+export const closeSchema = z.object({
+  reason: z.string().nullable(),
+  message: z.string().nullable(),
+  /** Kinds of evidence (commit, pr, test); Kata does not report the values. */
+  evidence: z.array(z.string()),
+  actor: z.string().nullable(),
+  at: z.string().nullable(),
+}).strict();
+
+export const itemSchema = z.object({
+  ref: z.string(),
+  shortId: z.string(),
+  project: z.string(),
+  title: z.string(),
+  url: z.string().nullable(),
+  status: z.string(),
+  /** 0 is the highest. */
+  priority: z.number().nullable(),
+  owner: z.string().nullable(),
+  labels: z.array(z.string()),
+  /** The attention value when it is one of the configured values. */
+  attention: z.string().nullable(),
+  attentionMessage: z.string().nullable(),
+  someday: z.boolean(),
+  /** Blockers Kata does not report closed. */
+  blockedBy: z.array(peerSchema),
+  parent: peerSchema.nullable(),
+  /** The nearest ancestor in the initiative project. */
+  initiative: peerSchema.nullable(),
+  children: z.object({ open: z.number(), total: z.number() }).strict().nullable(),
+  revision: z.number().nullable(),
+  updatedAt: z.string().nullable(),
+  close: closeSchema.nullable(),
+}).strict();
+export type Item = z.infer<typeof itemSchema>;
+
+export const coordinatorStatusSchema = z.enum(["running", "queued", "idle", "waiting", "failed", "offline", "archived", "missing", "unknown"]);
+export type CoordinatorStatus = z.infer<typeof coordinatorStatusSchema>;
+export const coordinatorSchema = z.object({ threadId: z.string(), title: z.string().nullable(), status: coordinatorStatusSchema }).strict();
+export type Coordinator = z.infer<typeof coordinatorSchema>;
+
+export const initiativeNodeSchema = z.object({
+  item: itemSchema,
+  lane: z.string(),
+  coordinator: coordinatorSchema.nullable(),
+  counts: z.object({ open: z.number(), closed: z.number() }).strict(),
+  children: z.array(z.object({ item: itemSchema, children: z.array(itemSchema) }).strict()),
+}).strict();
+export type InitiativeNode = z.infer<typeof initiativeNodeSchema>;
+
+/** Parts of a view that could not be read; the rest still shows. */
+export const unavailablePartSchema = z.enum(["open", "ready", "initiatives", "recent", "close-details", "coordinators"]);
+export type UnavailablePart = z.infer<typeof unavailablePartSchema>;
+
+const countSchema = z.object({ total: z.number(), someday: z.number() }).strict().nullable();
+
+export const viewSchema = z.object({
+  tab: tabSchema,
+  /** `setup`: settings are missing (listed). `stale`: Kata failed; the data is the last good copy. */
+  state: z.enum(["ok", "setup", "stale", "error"]),
+  missingSettings: z.array(z.string()),
+  error: errorSchema.nullable(),
+  /** When the oldest data shown was read from Kata (ms since epoch). */
+  fetchedAt: z.number().nullable(),
+  truncated: z.boolean(),
+  unavailable: z.array(unavailablePartSchema),
+  warnings: z.array(z.string()),
+  features: z.object({
+    attention: z.boolean(),
+    someday: z.boolean(),
+    initiatives: z.boolean(),
+    /** The actor writes run as; null when the page is read-only. */
+    writeActor: z.string().nullable(),
+    recentDays: z.number(),
+  }).strict(),
+  items: z.array(itemSchema),
+  initiatives: z.array(initiativeNodeSchema),
+  /** Row counts of the tabs whose data is cached; someday counts the parked rows within. */
+  counts: z.object({ ready: countSchema, "in-progress": countSchema, blocked: countSchema, initiatives: countSchema, recent: countSchema }).strict(),
+}).strict();
+export type TaskView = z.infer<typeof viewSchema>;
+
+export const detailSchema = z.object({
+  state: z.enum(["ok", "setup", "stale", "error"]),
+  error: errorSchema.nullable(),
+  fetchedAt: z.number().nullable(),
+  item: itemSchema.nullable(),
+  body: z.string().nullable(),
+  comments: z.array(z.object({ author: z.string(), body: z.string(), at: z.string().nullable() }).strict()),
+  commentsTruncated: z.boolean(),
+  links: z.array(z.object({ type: z.string(), direction: z.enum(["out", "in"]), ref: z.string(), title: z.string().nullable(), status: z.string().nullable() }).strict()),
+  activity: z.array(z.object({ actor: z.string(), actions: z.array(z.string()) }).strict()),
+  activityDays: z.number(),
+  /** Why activity could not be read; the rest still shows. */
+  activityError: z.string().nullable(),
+}).strict();
+export type TaskDetail = z.infer<typeof detailSchema>;
+
+/** `null` (what `bb plugin rpc call` sends without an input file) reads the cache. */
+const viewInput = z.object({
+  tab: tabSchema.default("ready"),
+  refresh: z.boolean().default(false),
+  /** By initiative only: also read children closed in the recent window. */
+  closed: z.boolean().default(false),
+}).strict().nullable().transform(value => value ?? { tab: "ready" as const, refresh: false, closed: false });
+
+export const rpcContract = defineRpcContract({
+  view: {
+    experimental_description: "One tab of the task view: ready, in-progress, blocked, initiatives or recent, from cached Kata reads.",
+    input: viewInput,
+    output: viewSchema,
+    tags: () => [tags.view],
+  },
+  detail: {
+    experimental_description: "One Kata item with its body, comments, links and recent activity.",
+    input: z.object({ ref: z.string().min(1).max(200), refresh: z.boolean().default(false) }).strict(),
+    output: detailSchema,
+    tags: input => [tags.detail, detailTag(input.ref)],
+  },
+});
