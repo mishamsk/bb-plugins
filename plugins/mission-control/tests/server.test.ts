@@ -26,7 +26,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   const { bb, harness } = createFakePluginHost({
     pluginId: "mission-control",
     settings: {
-      kataExecutable: join(fixtures, "fake-kata.mjs"),
+      kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example",
       kataEnv: `FAKE_KATA_LOG=${kataLog}\nFAKE_KATA_DNS=1`,
       project: "acme", initiativeLabel: "initiative", excludedLabels: "scratch",
       laneKey: "lane", laneNowValue: "now", laneNextValue: "next", rankKey: "rank",

@@ -10,6 +10,7 @@ const fail = message => {
   process.stderr.write(JSON.stringify({ error: { kind: "daemon_unavailable", code: "daemon_unavailable", message, exit_code: 7 } }));
   process.exit(7);
 };
+if (env.KATA_SERVER !== "https://kata.example" || env.KATA_DAEMON) fail("no explicit daemon");
 if (env.FAKE_KATA_DOWN) fail("selected daemon refused the connection");
 if (env.FAKE_KATA_DNS && !(env.GODEBUG ?? "").includes("netdns=go")) fail("selected daemon timed out while connecting");
 

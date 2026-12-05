@@ -16,13 +16,17 @@ const machinesSchema = z.string().refine(value => {
   try { return z.array(diskMachineSchema).safeParse(JSON.parse(value || "[]")).success; } catch { return false; }
 }, 'Use a JSON list such as [{"label":"Laptop","rexHost":"laptop"}]');
 
+/** KATA_SERVER forms kata accepts: an http(s) URL, `unix:///absolute/path`, or `host:port`. */
+const serverSchema = z.string().refine(value => !value.trim() || /^(https?:\/\/\S+|unix:\/\/\/\S+|[\w.-]+:\d+)$/.test(value.trim()),
+  "Use an http(s):// URL, unix:///absolute/path/to/socket or host:port");
+
 const seconds = (min: number, max: number) => z.number().int().min(min).max(max);
 const text = (label: string, description: string) => ({ type: "string" as const, label, description, default: "" });
 
 /** Setting descriptors. Every user-specific value defaults to empty; a feature without its settings hides itself. */
 export const settingsDescriptors = {
   kataExecutable: { type: "string", label: "Kata executable", description: "Path to kata. The bb server's PATH may not include your version manager.", default: "kata" },
-  kataServer: text("Kata server", "Sets KATA_SERVER for kata when not empty."),
+  kataServer: { ...text("Kata server", "Kata daemon address for KATA_SERVER: an https:// URL, or unix:///absolute/path for a local socket. Required, so kata never starts or picks a local daemon on its own."), experimental_schema: serverSchema },
   kataAuthToken: { type: "string", label: "Kata auth token", description: "Sets KATA_AUTH_TOKEN for kata when set.", secret: true },
   kataEnv: { ...text("Kata environment", "Extra KEY=VALUE lines for kata's environment."), experimental_multiline: true, experimental_schema: envSchema },
   kataTimeoutSeconds: { type: "number", label: "Kata timeout (seconds)", description: "Time limit for each kata call.", default: 20, experimental_schema: seconds(5, 120) },
@@ -117,6 +121,6 @@ export function parseConfig(raw: RawSettings): Config {
 
 /** Settings the Kata widgets cannot work without. */
 export function missingKataSettings(config: Config): string[] {
-  return ([["project", config.project], ["laneKey", config.laneKey], ["laneNowValue", config.laneNowValue]] as const)
+  return ([["kataServer", config.kata.server], ["project", config.project], ["laneKey", config.laneKey], ["laneNowValue", config.laneNowValue]] as const)
     .filter(([, value]) => !value).map(([key]) => key);
 }

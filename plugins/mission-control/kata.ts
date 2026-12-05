@@ -144,15 +144,21 @@ export class KataClient {
     return parseShow(await this.json(["show", ref, "--json"], signal), ref);
   }
 
+  /**
+   * kata's environment. KATA_SERVER is always the configured endpoint: kata never replaces an
+   * explicit target, while without one it may start or pick a local daemon. A `--daemon`
+   * default from the environment would outrank it, so KATA_DAEMON is dropped.
+   */
   private env(config: Config, dnsFallback: boolean): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = { ...process.env };
-    if (config.kata.server) env.KATA_SERVER = config.kata.server;
     if (config.kata.authToken) env.KATA_AUTH_TOKEN = config.kata.authToken;
     if (dnsFallback) env.GODEBUG = env.GODEBUG ? `${env.GODEBUG},${DNS_FALLBACK}` : DNS_FALLBACK;
     // kata's connect and request budget stays under the watchdog, so a connect timeout surfaces
     // as kata's own error (which triggers the DNS retry) instead of the watchdog killing it.
     env.KATA_HTTP_TIMEOUT = `${connectSeconds(config.kata.timeoutMs)}s`;
-    return { ...env, ...config.kata.env };
+    const merged: NodeJS.ProcessEnv = { ...env, ...config.kata.env, KATA_SERVER: config.kata.server };
+    delete merged.KATA_DAEMON;
+    return merged;
   }
 
   private async json(args: string[], signal?: AbortSignal): Promise<unknown> {
@@ -171,6 +177,7 @@ export class KataClient {
   }
 
   private async attempt(config: Config, args: string[], dnsFallback: boolean, signal?: AbortSignal): Promise<unknown> {
+    if (!config.kata.server) throw new KataError("failed", "Set kataServer so kata talks to an explicit daemon.");
     const env = this.env(config, dnsFallback);
     const executable = resolveExecutable(config.kata.executable, [], env.PATH);
     let result;

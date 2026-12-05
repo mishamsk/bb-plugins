@@ -55,13 +55,13 @@ the thread no longer exists.
 ## Settings
 
 Every value about your setup defaults to empty; a feature whose settings are
-empty hides itself. Without `project`, `laneKey` and `laneNowValue` the page
-shows a setup card; Usage and Disk still work.
+empty hides itself. Without `kataServer`, `project`, `laneKey` and
+`laneNowValue` the page shows a setup card; Usage and Disk still work.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `kataExecutable` | `kata` | Path to kata. The bb server's PATH may not include your version manager, so an absolute path is safest. |
-| `kataServer` | | Sets `KATA_SERVER` when not empty. |
+| `kataServer` | | Kata daemon address, set as `KATA_SERVER`: an `https://` URL, or `unix:///absolute/path` for a local daemon's socket. Required. |
 | `kataAuthToken` | | Secret. Sets `KATA_AUTH_TOKEN` when set. |
 | `kataEnv` | | Extra `KEY=VALUE` lines for kata. |
 | `kataTimeoutSeconds` | 20 | Time limit for each kata call (5–120). |
@@ -83,6 +83,7 @@ shows a setup card; Usage and Disk still work.
 
 ```sh
 P=mission-control
+bb plugin config $P set kataServer <https://kata-host or unix:///path/to/socket>
 bb plugin config $P set project <project>
 bb plugin config $P set initiativeLabel <label>
 bb plugin config $P set laneKey <key>
@@ -99,7 +100,15 @@ bb plugin config $P set diskMachines '[{"label":"Laptop","rexHost":"<rex-host>"}
 
 ### Kata connection
 
-Each call runs kata with the environment above. When kata fails with "timed out
+kata has no option to stop it from starting a daemon: with no explicit target it
+falls back to an active or local daemon and may start or replace one. An
+explicit `KATA_SERVER` is never replaced, so the plugin requires `kataServer`
+and always sets it, over `kataEnv` too, and drops `KATA_DAEMON`. For a local
+daemon, run `kata daemon locate` and use its `unix:///` address.
+
+Each call runs kata with the environment above. `KATA_HTTP_TIMEOUT` is set under
+the call's time limit (at most 5 seconds, kata's default) unless `kataEnv` sets
+it. When kata fails with "timed out
 while connecting", the call is retried once with `GODEBUG=netdns=go`, which
 makes Go resolve names itself; whichever variant works is kept until the plugin
 reloads. A `GODEBUG` in `kataEnv` always wins. The resolver is not forced by
