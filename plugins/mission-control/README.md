@@ -152,15 +152,16 @@ Per refresh, the `rex-dysk` collector:
 3. Waits for the command's block, captures its output, and parses the JSON
    only when rex finished in time with all of its output.
 4. Always kills the session, even after a failure. A kill that fails is
-   retried on the host's next collection, and unloading the plugin waits a few
-   seconds for running kills.
+   retried on the host's next collection, and unloading the plugin waits up to
+   5 seconds for running collections to finish and kill their sessions.
 
-Sessions are named `bb-mission-control-<installation>-<created>-<random>`. The
+Sessions are named `bb-mission-control-<installation>-<expires>-<random>`. The
 installation id is random and kept in the plugin's storage, so a second bb
-server using the same Rex hosts has its own namespace. Before collecting, a
-host's sessions in this installation's namespace that are older than
-`diskTimeoutSeconds` plus a minute are killed as leftovers of a crashed run;
-nothing else is touched.
+server using the same Rex hosts has its own namespace. The expiry is set when
+the session starts, from the time limit it runs with plus 30 seconds. Before
+collecting, a host's sessions in this installation's namespace that are more
+than a minute past their expiry are killed as leftovers of a crashed run;
+nothing else is touched. The collection's time limit starts after that cleanup.
 
 dysk sizes come from its block counts. Used is what is not available to you,
 as `df` reports it, so the percentage and the free space agree. Bound, remote
@@ -171,7 +172,8 @@ Bars turn amber at 80% and red at 90%.
 Results are cached per machine, keyed by its label, rex host and mounts. The
 page shows cached results at once and collects machines older than
 `diskCacheMinutes` in the background. Changing `rexExecutable`, `rexEnv` or
-`dyskCommand` drops the cache and any collection still running. An
+`dyskCommand` drops the cache; a collection still running finishes or times out,
+and its results are discarded. An
 unreachable machine keeps its last data, dimmed, with its age.
 
 A bare `rexExecutable` is looked up on PATH, then at `~/.local/bin/rex`, then

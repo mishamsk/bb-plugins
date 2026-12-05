@@ -9,8 +9,10 @@ export const SESSION_PREFIX = "bb-mission-control-";
 const HOST_CONCURRENCY = 2;
 const CHECK_TIMEOUT_MS = 30_000;
 const KILL_TIMEOUT_MS = 10_000;
-/** A session is a leftover only once it is older than the disk timeout plus this margin. */
+/** A session is a leftover only once this long past the expiry recorded in its name. */
 const LEFTOVER_MARGIN_MS = 60_000;
+/** Beyond the collection's own time limit, how long a session may take to wait, capture and be killed. */
+const SESSION_SLACK_MS = 30_000;
 const MAX_OUTPUT = 4 * 1024 * 1024;
 
 export type RexDyskOptions = { rexExecutable: string; env: Record<string, string>; dyskCommand: string; timeoutMs: number };
@@ -77,13 +79,16 @@ export class RexSessions {
     this.prefix = `${SESSION_PREFIX}${installationId}-`;
   }
 
-  /** A new session name that records when it was created. */
-  newName(now = Date.now()): string {
-    return `${this.prefix}${now.toString(36)}-${randomBytes(3).toString("hex")}`;
+  /**
+   * A new session name that records when the session expires, so a later sweep judges it by the
+   * time limit it was started with, not by the current one.
+   */
+  newName(expiresAt: number): string {
+    return `${this.prefix}${expiresAt.toString(36)}-${randomBytes(3).toString("hex")}`;
   }
 
-  /** When one of this installation's sessions was created, or null for any other session. */
-  createdAt(name: string): number | null {
+  /** When one of this installation's sessions expires, or null for any other session. */
+  expiresAt(name: string): number | null {
     if (!name.startsWith(this.prefix)) return null;
     const stamp = /^([0-9a-z]+)-[0-9a-f]+$/.exec(name.slice(this.prefix.length))?.[1];
     const value = stamp ? Number.parseInt(stamp, 36) : Number.NaN;
@@ -105,15 +110,21 @@ export class RexSessions {
     const done = (async () => {
       const result = await runner.run(["-S", host, "kill", session], KILL_TIMEOUT_MS).catch(() => null);
       const gone = result !== null && !result.timedOut
-        && (result.code === 0 || /not found/i.test(`${result.stderr}\n${result.stdout}`));
+        // rex reports a missing session as `session target "…" not found` (exit 3).
+        && (result.code === 0 || /not found|no such session/i.test(`${result.stderr}\n${result.stdout}`));
       const key = `${host}\u0000${session}`;
       if (gone) this.pendingKills.delete(key);
       else this.pendingKills.set(key, { host, session, runner });
       return gone;
     })();
-    this.cleanups.add(done);
-    void done.finally(() => this.cleanups.delete(done));
-    return done;
+    return this.track(done);
+  }
+
+  /** Keep `work` until it settles, so disposal can wait for it. */
+  track<T>(work: Promise<T>): Promise<T> {
+    this.cleanups.add(work);
+    void work.finally(() => this.cleanups.delete(work)).catch(() => {});
+    return work;
   }
 
   /** Retry this host's failed kills with the rex they were started with. */
@@ -123,7 +134,7 @@ export class RexSessions {
     }
   }
 
-  /** Wait for running cleanups, at most `timeoutMs`. */
+  /** Wait for running collections and their cleanup, at most `timeoutMs`. */
   async drain(timeoutMs: number): Promise<void> {
     if (this.cleanups.size === 0) return;
     let timer: NodeJS.Timeout | undefined;
@@ -196,7 +207,8 @@ export class RexDyskCollector implements DiskCollector {
         return result(target, "unreachable", `${host.status === "down" ? "Rex server down" : "Not reachable"}: ${why}`);
       }
       try {
-        const filesystems = await this.sessions.withHostLock(target.rexHost, () => this.collectHost(target, signal));
+        // Tracked until its session is killed, so disposal waits for the cleanup too.
+        const filesystems = await this.sessions.withHostLock(target.rexHost, () => this.sessions.track(this.collectHost(target, signal)));
         return result(target, "ok", null, filesystems);
       } catch (error) {
         if (error instanceof CollectorUnavailableError) throw error;
@@ -235,17 +247,18 @@ export class RexDyskCollector implements DiskCollector {
 
   private async collectHost(target: DiskMachine, signal: AbortSignal) {
     const { timeoutMs } = this.options;
+    const host = target.rexHost;
+    const on = (args: string[]) => ["-S", host, ...args];
+    await this.sessions.retryKills(host);
+    await this.killLeftovers(host);
+    // The time limit starts after cleanup, so cleanup never eats into dysk's time.
     const deadline = Date.now() + timeoutMs;
     const remaining = () => {
       const left = deadline - Date.now();
       if (left <= 0) throw new Error(`Collection took longer than ${Math.round(timeoutMs / 1000)}s`);
       return left;
     };
-    const host = target.rexHost;
-    const on = (args: string[]) => ["-S", host, ...args];
-    await this.sessions.retryKills(host);
-    await this.killLeftovers(host);
-    const session = this.sessions.newName();
+    const session = this.sessions.newName(deadline + SESSION_SLACK_MS);
     try {
       const created = complete(await this.rex(on(["new", session, "--json", "--keep-open", "--", ...this.dyskArgs()]), remaining(), signal), "new");
       const blockId = created.code === 0
@@ -274,16 +287,16 @@ export class RexDyskCollector implements DiskCollector {
 
   /**
    * Kill sessions an earlier run of this installation left behind on the host: only names in
-   * this installation's namespace, and only once they are older than any run could last.
+   * this installation's namespace, and only once they are past the expiry their name records.
    */
   private async killLeftovers(host: string) {
     const listed = await this.rex(["-S", host, "session", "ls", "--json"], KILL_TIMEOUT_MS).catch(() => null);
     if (!listed || listed.timedOut || listed.truncated || listed.code !== 0) return;
     const sessions = parseJson<{ sessions?: { label?: string }[] }>(listed.stdout)?.sessions ?? [];
-    const cutoff = Date.now() - this.options.timeoutMs - LEFTOVER_MARGIN_MS;
+    const cutoff = Date.now() - LEFTOVER_MARGIN_MS;
     for (const label of sessions.map(item => item.label ?? "")) {
-      const createdAt = this.sessions.createdAt(label);
-      if (createdAt !== null && createdAt < cutoff) await this.sessions.kill(host, label, this.runner);
+      const expiresAt = this.sessions.expiresAt(label);
+      if (expiresAt !== null && expiresAt < cutoff) await this.sessions.kill(host, label, this.runner);
     }
   }
 }

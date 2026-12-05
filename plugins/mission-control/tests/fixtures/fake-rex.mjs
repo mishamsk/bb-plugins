@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Fake rex for tests: answers the commands the rex-dysk collector runs. Fictional hosts only.
 // FAKE_REX_LOG appends each call; FAKE_REX_DOWN lists comma-separated hosts whose Rex server is down.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 
 let args = process.argv.slice(2);
 let host = null;
@@ -34,7 +34,7 @@ if (command === "hosts" && rest[0] === "check") {
 } else if (command === "hosts" && rest[0] === "list") {
   print({ hosts: known.map(label => ({ from: "home", held: false, host: { label } })) });
 } else if (command === "session" && rest[0] === "ls") {
-  // An old leftover of this installation, one still in its time limit, and another installation's.
+  // A long-expired leftover of this installation, one that has not expired, and another installation's.
   print({ sessions: [
     { session_id: "session:1", label: "notes" },
     { session_id: "session:2", label: "bb-mission-control-test0001-rs-aa" },
@@ -46,6 +46,8 @@ if (command === "hosts" && rest[0] === "check") {
 } else if (command === "wait") {
   print({ exit_code: 0 });
 } else if (command === "capture") {
+  // A slow capture lets a test unload the plugin while a collection is running.
+  if (process.env.FAKE_REX_SLOW_FILE && existsSync(process.env.FAKE_REX_SLOW_FILE)) await new Promise(resolve => setTimeout(resolve, 3000));
   print(`$ dysk --json\n${JSON.stringify(dysk(host === "alpha" ? 850 : 300), null, 2)}\n$`);
 } else if (command === "kill") {
   // Nothing to print.

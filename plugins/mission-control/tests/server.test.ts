@@ -176,5 +176,15 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.deepEqual([other.state, other.now.length], ["error", 0]);
   assert.equal((await harness.behavior.callRpc("badge", {}) as { count: number }).count, 0);
 
+  // Unloading during a collection waits until its session is killed.
+  writeFileSync(join(dir, "rex-slow"), "");
+  process.env.FAKE_REX_SLOW_FILE = join(dir, "rex-slow");
+  const collecting = harness.behavior.callRpc("diskUsage", { refresh: true, machine: "Alpha" }).catch(() => null);
+  await new Promise(resolve => setTimeout(resolve, 600));
   await harness.lifecycle.dispose();
+  delete process.env.FAKE_REX_SLOW_FILE;
+  const lastCalls = logLines(rexLog);
+  const lastSession = lastCalls.filter(call => call.args[0] === "new").at(-1)!.args[1];
+  assert.ok(lastCalls.some(call => call.args[0] === "kill" && call.args[1] === lastSession));
+  await collecting;
 });
