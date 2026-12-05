@@ -2,7 +2,7 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 /** Tags the page's reads depend on; the server marks them stale after a refresh. */
-export const tags = { snapshot: "snapshot", usage: "usage", disk: "disk" } as const;
+export const tags = { snapshot: "snapshot", badge: "badge", usage: "usage", disk: "disk" } as const;
 
 export const coordinatorStatusSchema = z.enum([
   "running", "idle", "waiting", "failed", "question", "offline", "archived", "missing",
@@ -177,6 +177,6 @@ export const rpcContract = defineRpcContract({
     experimental_description: "The blocked count from the cached snapshot; never contacts Kata.",
     input: z.object({}).strict(),
     output: z.object({ count: z.number() }).strict(),
-    tags: () => [tags.snapshot],
+    tags: () => [tags.badge],
   },
 });

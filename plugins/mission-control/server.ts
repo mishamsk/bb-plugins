@@ -109,7 +109,11 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
-  const snapshots = cachedLoader(() => fetchSnapshot(config));
+  const snapshots = cachedLoader(async () => {
+    const snapshot = await fetchSnapshot(config);
+    if (!lifetime.signal.aborted) bb.rpc.experimental_invalidate([tags.badge]);
+    return snapshot;
+  });
 
   async function missionSnapshot(refresh: boolean): Promise<MissionSnapshot> {
     await loadConfig();

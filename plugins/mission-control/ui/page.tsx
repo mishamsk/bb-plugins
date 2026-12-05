@@ -1,0 +1,150 @@
+import { experimental_useRpcQuery as useRpcQuery, useRpc } from "@get-bb/plugin-sdk/app";
+import { useCallback, useState } from "react";
+import { rpcContract, type MissionSnapshot } from "../contract.ts";
+import { BlockedList } from "./blocked.tsx";
+import { InitiativeRow, NextStrip } from "./board.tsx";
+import { DiskPanel } from "./disk.tsx";
+import { ago, cx, useNow } from "./format.ts";
+import { EmptyState, ErrorBanner, IconButton, Panel, SectionLabel, SetupCard, SkeletonRows, StatTile, StatusMark } from "./primitives.tsx";
+import { UsagePanel } from "./usage.tsx";
+
+const useSnapshot = () => useRpcQuery({ contract: rpcContract, method: "missionSnapshot", input: { refresh: false } });
+const useUsage = () => useRpcQuery({ contract: rpcContract, method: "providerUsage", input: { refresh: false } });
+const useDisk = () => useRpcQuery({ contract: rpcContract, method: "diskUsage", input: { refresh: false } });
+
+/** Header actions: freshness of the board and a refresh for every widget. */
+export function HeaderActions() {
+  const rpc = useRpc<typeof rpcContract>();
+  const snapshot = useSnapshot();
+  const now = useNow(15_000);
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await Promise.allSettled([
+        rpc.call("missionSnapshot", { refresh: true }),
+        rpc.call("providerUsage", { refresh: true }),
+        rpc.call("diskUsage", { refresh: true }),
+      ]);
+    } finally { setRefreshing(false); }
+  }, [rpc]);
+  const fetchedAt = snapshot.data?.fetchedAt ?? null;
+  const stale = snapshot.data?.state === "stale" || snapshot.data?.state === "error";
+  return <div className="flex items-center gap-2">
+    {fetchedAt ? <span className={cx("hidden text-xs sm:inline", stale ? "text-destructive-text" : "text-muted-foreground")}>
+      <span className={cx("mr-1.5 inline-block size-1.5 rounded-full align-middle", stale ? "bg-destructive" : "bg-success")} aria-hidden />
+      {stale ? "Kata data from " : "Updated "}{ago(fetchedAt, now)}
+    </span> : null}
+    <IconButton icon="refresh" label="Refresh everything" onClick={refresh} spinning={refreshing} disabled={refreshing} />
+  </div>;
+}
+
+function Chip({ status, count, label }: { status: Parameters<typeof StatusMark>[0]["status"]; count: number; label: string }) {
+  return <span className={cx("inline-flex items-center gap-1", count === 0 && "opacity-50")}>
+    <StatusMark status={status} still={count === 0} /><span className="font-mono tabular-nums text-foreground">{count}</span> {label}
+  </span>;
+}
+
+function Tiles({ snapshot }: { snapshot: MissionSnapshot }) {
+  const { summary, counters } = snapshot;
+  const showCounters = counters.triage !== null || counters.decay !== null;
+  return <div className={cx("grid gap-3", showCounters ? "@min-[36rem]:grid-cols-3" : "@min-[36rem]:grid-cols-2")}>
+    <StatTile label="In flight" value={summary.inFlight}>
+      <Chip status="running" count={summary.running} label="running" />
+      <Chip status="idle" count={summary.idle} label="idle" />
+      <Chip status="waiting" count={summary.waiting} label="waiting" />
+      <Chip status="unstaffed" count={summary.unstaffed} label="unstaffed" />
+    </StatTile>
+    {summary.blocked > 0
+      ? <StatTile label="Blocked" value={summary.blocked} tone="critical"><span className="text-destructive-text">Needs you — see the list</span></StatTile>
+      : <StatTile label="Blocked" value="All clear" tone="calm"><span>Nothing is waiting on you</span></StatTile>}
+    {showCounters ? <StatTile label="Counters" value={<span className="flex items-baseline gap-5 font-mono text-4xl tabular-nums">
+      {counters.triage !== null ? <span className="flex items-baseline gap-1.5">{counters.triage}<span className="font-sans text-xs font-normal tracking-normal text-muted-foreground">to triage</span></span> : null}
+      {counters.decay !== null ? <span className="flex items-baseline gap-1.5">{counters.decay}<span className="font-sans text-xs font-normal tracking-normal text-muted-foreground">decaying</span></span> : null}
+    </span>}>
+      <span>Ideas waiting for triage and decay candidates</span>
+    </StatTile> : null}
+  </div>;
+}
+
+function KataBanners({ snapshot, now }: { snapshot: MissionSnapshot; now: number }) {
+  const { error } = snapshot;
+  return <>
+    {error && snapshot.state === "stale" ? <ErrorBanner title={`Kata unreachable · showing data from ${ago(snapshot.fetchedAt, now)}`}>{error.message}</ErrorBanner> : null}
+    {error && snapshot.state === "error" ? <ErrorBanner title={error.kind === "daemon_unavailable" ? "Kata unreachable" : error.kind === "executable_missing" ? "kata not found" : "Kata could not be read"}>
+      {error.message}{error.kind === "daemon_unavailable" ? " Check kataServer, kataAuthToken and kataEnv." : null}
+    </ErrorBanner> : null}
+    {snapshot.warnings.map(warning => <ErrorBanner key={warning} tone="warning" title={warning} />)}
+  </>;
+}
+
+export function MissionControlPage() {
+  const rpc = useRpc<typeof rpcContract>();
+  const snapshot = useSnapshot();
+  const usage = useUsage();
+  const disk = useDisk();
+  const now = useNow();
+  const [refreshingMachines, setRefreshingMachines] = useState<ReadonlySet<string>>(new Set());
+  const refreshMachine = useCallback(async (label: string) => {
+    setRefreshingMachines(current => new Set(current).add(label));
+    try { await rpc.call("diskUsage", { refresh: true, machine: label }); } catch { /* the card shows the result */ } finally {
+      setRefreshingMachines(current => { const next = new Set(current); next.delete(label); return next; });
+    }
+  }, [rpc]);
+
+  const data = snapshot.data;
+  const setup = data?.state === "setup";
+  return <div className="@container h-full overflow-y-auto">
+    <div className="mx-auto w-full max-w-[96rem] space-y-6 p-4 md:p-6">
+      {snapshot.error && !data ? <ErrorBanner title="The board could not be loaded">{snapshot.error.message}</ErrorBanner> : null}
+      {data && !setup ? <KataBanners snapshot={data} now={now} /> : null}
+
+      {setup ? <SetupCard title="Connect Mission control to your Kata project" settings={data.missingSettings}>
+        Now, Next and Blocked need these settings. Usage and Disk below work without them.
+      </SetupCard> : null}
+
+      {!setup ? <>
+        {data ? <Tiles snapshot={data} /> : <div className="grid gap-3 @min-[36rem]:grid-cols-3">{[0, 1, 2].map(index => <Panel key={index}><SkeletonRows rows={2} /></Panel>)}</div>}
+
+        <div className="grid gap-6 @min-[900px]:grid-cols-3">
+          <section className="order-2 min-w-0 space-y-6 @min-[900px]:order-1 @min-[900px]:col-span-2" aria-label="Now">
+            <div>
+              <SectionLabel aside={data ? <span className="font-mono tabular-nums">{data.now.length}</span> : null}>Now</SectionLabel>
+              <Panel className="@container/now overflow-hidden">
+                {!data ? <SkeletonRows rows={4} />
+                  : data.now.length === 0 ? <EmptyState icon="inbox" title="Nothing in Now — pick from Next" />
+                  : <ul className="divide-y divide-border">{data.now.map((item, index) => <InitiativeRow key={item.ref} item={item} position={index + 1} now={now} />)}</ul>}
+              </Panel>
+            </div>
+            <div>
+              <SectionLabel aside={data ? <span className="font-mono tabular-nums">{data.next.length}</span> : null}>Next</SectionLabel>
+              {data ? <NextStrip items={data.next} /> : <SkeletonRows rows={1} />}
+            </div>
+          </section>
+          <section className="order-1 min-w-0 @min-[900px]:order-2" aria-label="Blocked">
+            <SectionLabel aside={data && data.summary.blocked > 0 ? <span className="font-mono tabular-nums text-destructive-text">{data.summary.blocked}</span> : null}>Blocked</SectionLabel>
+            {data ? <BlockedList blocked={data.blocked} other={data.other} /> : <Panel><SkeletonRows rows={3} /></Panel>}
+          </section>
+        </div>
+      </> : null}
+
+      <div className="grid gap-6 @min-[900px]:grid-cols-5">
+        <section className="min-w-0 @min-[900px]:col-span-3" aria-label="Usage">
+          <SectionLabel aside={usage.data ? `as of ${ago(usage.data.fetchedAt, now)}` : null}>Usage</SectionLabel>
+          <UsagePanel data={usage.data} isLoading={usage.isLoading} error={usage.error?.message ?? null} now={now} />
+        </section>
+        <section className="@container/disk min-w-0 @min-[900px]:col-span-2" aria-label="Disk">
+          <SectionLabel>Disk</SectionLabel>
+          <DiskPanel data={disk.data} isLoading={disk.isLoading} now={now} onRefreshMachine={refreshMachine} refreshingMachines={refreshingMachines} />
+        </section>
+      </div>
+    </div>
+  </div>;
+}
+
+/** The nav badge: the blocked count from the cached board, red when above zero. */
+export function useBlockedBadge() {
+  const { data } = useRpcQuery({ contract: rpcContract, method: "badge", input: {} });
+  const count = data?.count ?? 0;
+  return count > 0 ? { count, tone: "critical" as const, label: `${count} blocked` } : null;
+}

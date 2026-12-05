@@ -1,0 +1,59 @@
+import type { ProviderUsage, UsageAccount } from "../contract.ts";
+import { countdown, cx } from "./format.ts";
+import { Glyph } from "./icons.tsx";
+import { EmptyState, ErrorBanner, Panel, SkeletonRows } from "./primitives.tsx";
+
+type Window = UsageAccount["windows"][number];
+
+function meterTone(percent: number) {
+  return percent >= 90 ? "bg-destructive" : percent >= 75 ? "bg-warning" : "bg-primary";
+}
+
+export function UsageMeter({ window, now }: { window: Window; now: number }) {
+  const percent = window.usedPercent;
+  const resets = countdown(window.resetsAt, now);
+  return <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1">
+    <span className="truncate text-xs text-foreground">{window.label}</span>
+    <span className={cx("font-mono text-sm tabular-nums", percent === null ? "text-muted-foreground" : percent >= 90 ? "text-destructive" : "text-foreground")}>
+      {percent === null ? "—" : `${Math.round(percent)}%`}
+    </span>
+    <span className="col-span-2 h-1.5 overflow-hidden rounded-full bg-surface-recessed" role="meter" aria-label={window.label}
+      aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined}>
+      {percent !== null ? <span className={cx("block h-full rounded-full", meterTone(percent))} style={{ width: `${Math.min(100, Math.max(1.5, percent))}%` }} /> : null}
+    </span>
+    <span className="col-span-2 text-[11px] text-muted-foreground">{percent === null ? "No usage reported" : resets ? `resets in ${resets}` : "reset time unknown"}</span>
+  </div>;
+}
+
+function AccountCard({ account, now }: { account: UsageAccount; now: number }) {
+  const ok = account.status === "ok";
+  return <li className="space-y-3 px-4 py-3.5">
+    <div className="flex items-baseline justify-between gap-3">
+      <p className="min-w-0 truncate text-sm font-medium text-foreground">
+        {account.label}{account.planLabel ? <span className="ml-2 text-xs font-normal text-muted-foreground">{account.planLabel}</span> : null}
+      </p>
+      <p className="shrink-0 truncate text-[11px] text-muted-foreground" title={account.machines.join(", ")}>
+        {account.machines.length > 2 ? `${account.machines.length} machines` : account.machines.join(" · ")}
+      </p>
+    </div>
+    {ok && account.windows.length > 0
+      ? <div className="grid gap-x-6 gap-y-3 @min-[24rem]/usage:grid-cols-2 @min-[38rem]/usage:grid-cols-3">{account.windows.map(window => <UsageMeter key={window.id} window={window} now={now} />)}</div>
+      : <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <Glyph name={ok ? "info" : "slash"} className="size-3.5" />
+        {ok ? "This plan reports no usage limits." : account.message ?? "Usage could not be read."}
+      </p>}
+  </li>;
+}
+
+export function UsagePanel({ data, isLoading, error, now }: { data: ProviderUsage | undefined; isLoading: boolean; error: string | null; now: number }) {
+  if (isLoading && !data) return <Panel><SkeletonRows rows={4} /></Panel>;
+  if (!data) return error ? <ErrorBanner title="Provider usage could not be read">{error}</ErrorBanner> : null;
+  return <div className="space-y-2">
+    {data.errors.length > 0 ? <ErrorBanner tone="warning" title="Some usage sources failed">{data.errors.join("; ")}</ErrorBanner> : null}
+    <Panel className="@container/usage overflow-hidden">
+      {data.accounts.length === 0
+        ? <EmptyState icon="gauge" title="No provider accounts">No installed provider publishes usage limits.</EmptyState>
+        : <ul className="divide-y divide-border">{data.accounts.map(account => <AccountCard key={account.key} account={account} now={now} />)}</ul>}
+    </Panel>
+  </div>;
+}

@@ -22,7 +22,10 @@
     "name": "Mission control",
     "description": "One page for what is in flight: Kata initiatives in Now and Next, blocked work across Kata and bb threads, provider usage, and disk space on your machines.",
     "branding": {
-      "icon": "Radar"
+      "icon": "./assets/radar.svg",
+      "experimental_icons": {
+        "radar": "./assets/radar.svg"
+      }
     },
     "server": "./server.ts",
     "app": "./app.tsx",
