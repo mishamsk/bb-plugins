@@ -333,13 +333,18 @@ export default async function plugin(bb: BbPluginApi) {
     return { ...next, filesystems: previous.filesystems, collectedAt: previous.collectedAt };
   }
 
-  /** Ask the page to read again when the first configured machine's cached result expires. */
+  /**
+   * Ask the page to read again when the first configured machine's cached result expires.
+   * Machines being collected are left out: finishing their collection already asks for a read.
+   */
   function scheduleDiskExpiry(config: Config, cache: Record<string, MachineDisk>) {
-    const checked = config.disk.machines.map(machine => cache[machineKey(machine)]?.checkedAt).filter((at): at is number => typeof at === "number");
-    if (checked.length === 0) return;
-    const due = Math.max(0, Math.min(...checked) + config.disk.cacheMs - Date.now());
     clearTimeout(diskExpiry);
-    (diskExpiry = setTimeout(() => invalidate([tags.disk]), due)).unref?.();
+    const checked = config.disk.machines
+      .filter(machine => !diskInflight.has(machineKey(machine)))
+      .map(machine => cache[machineKey(machine)]?.checkedAt).filter((at): at is number => typeof at === "number");
+    if (checked.length === 0) return;
+    const due = Math.min(...checked) + config.disk.cacheMs - Date.now();
+    if (due > 0) (diskExpiry = setTimeout(() => invalidate([tags.disk]), due)).unref?.();
   }
 
   function collectDisk(run: Run, targets: readonly DiskMachine[]): Promise<void> {

@@ -176,9 +176,21 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.deepEqual([other.state, other.now.length], ["error", 0]);
   assert.equal((await harness.behavior.callRpc("badge", {}) as { count: number }).count, 0);
 
-  // Unloading during a collection waits until its session is killed.
+  // Once the disk cache expires, a read collects in the background and does not ask the page
+  // to read again until that collection finishes.
+  await harness.behavior.callRpc("diskUsage", { refresh: true });
   writeFileSync(join(dir, "rex-slow"), "");
   process.env.FAKE_REX_SLOW_FILE = join(dir, "rex-slow");
+  const realNow = Date.now;
+  Date.now = () => realNow() + 31 * 60_000;
+  const invalidations = harness.inspection.experimental_rpcInvalidations.length;
+  const expired = await harness.behavior.callRpc("diskUsage", { refresh: false }) as DiskUsage;
+  await new Promise(resolve => setTimeout(resolve, 200));
+  Date.now = realNow;
+  assert.ok(expired.machines.every(machine => machine.refreshing));
+  assert.ok(!harness.inspection.experimental_rpcInvalidations.slice(invalidations).some(list => list?.includes("disk")));
+
+  // Unloading during a collection waits until its session is killed.
   const collecting = harness.behavior.callRpc("diskUsage", { refresh: true, machine: "Alpha" }).catch(() => null);
   await new Promise(resolve => setTimeout(resolve, 600));
   await harness.lifecycle.dispose();
