@@ -22,6 +22,8 @@ export type ExecOptions = {
   signal?: AbortSignal;
   /** Output beyond this many bytes per stream stops the process and marks the result truncated. */
   maxBytes?: number;
+  /** Secret values removed from stdout and stderr before anything reads, shortens or shows them. */
+  secrets?: readonly string[];
 };
 
 /** The executable could not be started: missing, or not executable. */
@@ -64,7 +66,8 @@ export function runProcess(executable: string, args: readonly string[], options:
       child.stdout.destroy();
       child.stderr.destroy();
       if (options.signal?.aborted) return reject(options.signal.reason ?? new Error("aborted"));
-      resolve({ code: exitCode ?? null, timedOut, truncated, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") });
+      const text = (chunks: Buffer[]) => redact(Buffer.concat(chunks).toString("utf8"), options.secrets ?? []);
+      resolve({ code: exitCode ?? null, timedOut, truncated, stdout: text(out), stderr: text(err) });
     };
     function stop() {
       if (stopping) return;
@@ -161,6 +164,18 @@ export function parseEnv(text: string): Record<string, string> {
 }
 
 const REDACTED = "[redacted]";
+const SENSITIVE_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|AUTH|CREDENTIAL|PRIVATE/i;
+
+/**
+ * The secret values in a child's environment: every value set from a secret setting
+ * (`configured`), and every value under a credential-like name, including inherited ones such as
+ * KATA_AUTH_TOKEN.
+ */
+export function effectiveSecrets(env: NodeJS.ProcessEnv, configured: Record<string, string>): string[] {
+  const values = new Set(Object.values(configured));
+  for (const [name, value] of Object.entries(env)) if (value && SENSITIVE_NAME.test(name)) values.add(value);
+  return [...values];
+}
 
 /** Replace every secret value in `text`; values shorter than 4 characters are left, as they would mangle ordinary words. */
 export function redact(text: string, secrets: Iterable<string | null | undefined>): string {

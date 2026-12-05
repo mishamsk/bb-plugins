@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { MachineDisk } from "../contract.ts";
-import { ExecutableMissingError, mapLimit, redact, resolveExecutable, rexFallbacks, runProcess, type ExecResult } from "../exec.ts";
+import { effectiveSecrets, ExecutableMissingError, mapLimit, redact, resolveExecutable, rexFallbacks, runProcess, type ExecResult } from "../exec.ts";
 import type { DiskMachine } from "../settings.ts";
 import { CollectorUnavailableError, type DiskCollector } from "./collector.ts";
 import { parseDysk } from "./dysk.ts";
@@ -31,16 +31,19 @@ class RexRunner {
   private readonly executable: string;
   private readonly env: NodeJS.ProcessEnv;
   private readonly configured: string;
+  /** `rexEnv` values and credential-like values in the environment; removed from all output. */
+  readonly secrets: string[];
 
   constructor(options: RexDyskOptions) {
     this.env = { ...process.env, ...options.env };
+    this.secrets = effectiveSecrets(this.env, options.env);
     this.configured = options.rexExecutable;
     this.executable = resolveExecutable(options.rexExecutable, rexFallbacks(), this.env.PATH);
   }
 
   async run(args: string[], timeoutMs: number, signal?: AbortSignal): Promise<ExecResult> {
     try {
-      return await runProcess(this.executable, args, { env: this.env, timeoutMs, signal, maxBytes: MAX_OUTPUT });
+      return await runProcess(this.executable, args, { env: this.env, timeoutMs, signal, maxBytes: MAX_OUTPUT, secrets: this.secrets });
     } catch (error) {
       if (error instanceof ExecutableMissingError) {
         throw new CollectorUnavailableError(`rex was not found at "${this.configured}". Set rexExecutable to its absolute path.`);
@@ -149,7 +152,7 @@ export class RexDyskCollector implements DiskCollector {
     this.options = options;
     this.sessions = sessions;
     this.runner = new RexRunner(options);
-    this.secrets = Object.values(options.env);
+    this.secrets = this.runner.secrets;
   }
 
   private clean(text: string): string {

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { KataErrorKind } from "./contract.ts";
-import { ExecutableMissingError, redact, resolveExecutable, runProcess } from "./exec.ts";
+import { effectiveSecrets, ExecutableMissingError, redact, resolveExecutable, runProcess } from "./exec.ts";
 import type { Config } from "./settings.ts";
 
 const peerSchema = z.object({
@@ -194,14 +194,14 @@ export class KataClient {
     return merged;
   }
 
-  /** Run kata and parse its JSON. Error text never carries the token or `kataEnv` values. */
+  /** Run kata and parse its JSON. Error text never carries the token, `kataEnv` values or other credentials. */
   private async json(args: string[], signal?: AbortSignal): Promise<unknown> {
     const config = this.config;
     try {
       return await this.connections.serial(() => this.jsonWithRetry(config, args, signal));
     } catch (error) {
       if (!(error instanceof Error)) throw error;
-      const secrets = [config.kata.authToken, ...Object.values(config.kata.env)];
+      const secrets = effectiveSecrets(this.env(config, false), config.kata.env);
       if (error instanceof KataError) throw new KataError(error.kind, redact(error.message, secrets));
       if (error.name === "AbortError" || signal?.aborted) throw error;
       throw new KataError("failed", redact(error.message, secrets));
@@ -234,7 +234,8 @@ export class KataClient {
     const executable = resolveExecutable(config.kata.executable, [], env.PATH);
     let result;
     try {
-      result = await runProcess(executable, args, { env, timeoutMs: config.kata.timeoutMs, signal });
+      // Output is redacted before anything shortens it, so no part of a secret survives.
+      result = await runProcess(executable, args, { env, timeoutMs: config.kata.timeoutMs, signal, secrets: effectiveSecrets(env, config.kata.env) });
     } catch (error) {
       if (error instanceof ExecutableMissingError) {
         throw new KataError("executable_missing", `kata was not found at "${config.kata.executable}". Set kataExecutable to its absolute path.`);
