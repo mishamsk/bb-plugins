@@ -17,7 +17,7 @@ types plugin: (_each plugin "bb plugin types && npm install --include=dev")
 
 # Install a plugin from this checkout.
 install plugin: (build plugin)
-    bb plugin install path:. --plugin {{ quote(plugin) }}
+    bb plugin install path:. --plugin {{ quote(plugin) }} --yes
 
 # Validate public marketplace listings.
 publish-check plugin="": (_each plugin "bb plugin publish --check")
