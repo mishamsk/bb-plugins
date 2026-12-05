@@ -90,7 +90,7 @@ function KataBanners({ snapshot, now }: { snapshot: MissionSnapshot; now: number
   return <>
     {error && snapshot.state === "stale" ? <ErrorBanner title={`Kata unreachable · showing data from ${ago(snapshot.fetchedAt, now)}`}>{error.message}</ErrorBanner> : null}
     {error && snapshot.state === "error" ? <ErrorBanner title={error.kind === "daemon_unavailable" ? "Kata unreachable" : error.kind === "executable_missing" ? "kata not found" : "Kata could not be read"}>
-      {error.message}{error.kind === "daemon_unavailable" ? " Check kataServer, kataAuthToken and kataEnv." : null}
+      {error.message}{error.kind === "daemon_unavailable" ? `${/[.!?]$/.test(error.message) ? "" : "."} Check kataServer, kataAuthToken and kataEnv.` : null}
     </ErrorBanner> : null}
     {snapshot.warnings.map(warning => <ErrorBanner key={warning} tone="warning" title={warning} />)}
   </>;
