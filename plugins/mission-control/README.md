@@ -12,6 +12,7 @@ One page in BB's navigation for what is in flight and what needs you:
   badge shows the count.
 - **Counters**: ideas waiting for triage and decay candidates.
 - **Usage**: provider usage windows for each account, merged across machines.
+  Email addresses in provider labels and messages are masked.
 - **Disk**: free space on each of your machines, collected through Rex and dysk.
 
 Each widget loads on its own, so a slow Kata or Rex call never holds up the
@@ -19,7 +20,9 @@ rest. The refresh button in the header reloads everything; each disk card also
 has its own refresh.
 
 The plugin is read-only on Kata: it runs `kata list` and `kata show` and never
-writes.
+writes. `kataAuthToken`, `kataEnv` and `rexEnv` are secret settings: they stay on
+the bb server, and their values are removed from any error text the page shows
+or the plugin logs.
 
 ## Data contract
 
@@ -63,7 +66,7 @@ empty hides itself. Without `kataServer`, `project`, `laneKey` and
 | `kataExecutable` | `kata` | Path to kata. The bb server's PATH may not include your version manager, so an absolute path is safest. |
 | `kataServer` | | Kata daemon address, set as `KATA_SERVER`: an `https://` URL, or `unix:///absolute/path` for a local daemon's socket. Required. |
 | `kataAuthToken` | | Secret. Sets `KATA_AUTH_TOKEN` when set. |
-| `kataEnv` | | Extra `KEY=VALUE` lines for kata. |
+| `kataEnv` | | Secret. Extra `KEY=VALUE` entries for kata, separated by `;`. |
 | `kataTimeoutSeconds` | 20 | Time limit for each kata call (5–120). |
 | `project` | | Kata project. Required. |
 | `initiativeLabel`, `excludedLabels` | | Initiative label; comma-separated labels to drop. |
@@ -75,7 +78,7 @@ empty hides itself. Without `kataServer`, `project`, `laneKey` and
 | `ideaLabel`, `triageStageValue`, `decayKey` | | Optional counters. |
 | `cacheSeconds` | 60 | How long Kata, bb and usage data are cached. |
 | `rexExecutable` | `rex` | Path to rex. |
-| `rexEnv` | | Extra `KEY=VALUE` lines for rex, such as the `REX_HOME` your shell sets. |
+| `rexEnv` | | Secret. Extra `KEY=VALUE` entries for rex, separated by `;`, such as the `REX_HOME` your shell sets. |
 | `diskMachines` | `[]` | JSON list of `{"label", "rexHost", "mounts"?}`. |
 | `dyskCommand` | `dysk` | Command run on each host. |
 | `diskTimeoutSeconds` | 20 | Time limit for each machine (5–120). |

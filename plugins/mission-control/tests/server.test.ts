@@ -49,10 +49,11 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
           if (method.endsWith("listResources")) return { resources: [
             { id: "one-alpha", accountKey: "acct-1", providerId: "one", label: "One", scope: { kind: "host", hostName: "Alpha" } },
             { id: "one-beta", accountKey: "acct-1", providerId: "one", label: "One", scope: { kind: "host", hostName: "Beta" } },
-            { id: "one-gamma", accountKey: null, providerId: "one", label: "One", scope: { kind: "host", hostName: "Gamma" } },
+            { id: "one-gamma", accountKey: null, providerId: "one", label: "someone@example.com", scope: { kind: "host", hostName: "Gamma" } },
           ] };
           if (input.resourceId === "one-gamma") {
-            return { accountKey: null, observedAt: null, usage: { status: "unauthenticated", plan: null, accountEmail: "someone@example.com", planLabel: null } };
+            return { accountKey: null, observedAt: null, usage: { status: "unauthenticated", plan: null, accountEmail: "someone@example.com", planLabel: null,
+              message: "Sign in again as someone@example.com" } };
           }
           const observedAt = input.resourceId === "one-alpha" ? 2000 : 1000;
           return { accountKey: "acct-1", observedAt, usage: { status: "ok", plan: null, accountEmail: "someone@example.com", planLabel: "Team",
@@ -90,8 +91,8 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
     ["ok", ["Alpha", "Beta"], [20]],
     ["unauthenticated", ["Gamma"], []],
   ]);
-  assert.equal(usage.accounts[1]!.message, "Signed out");
-  assert.ok(!JSON.stringify(usage).includes("@"));
+  assert.deepEqual([usage.accounts[1]!.label, usage.accounts[1]!.message], ["one", "Sign in again as [email]"]);
+  assert.ok(!JSON.stringify(usage).includes("@") && !JSON.stringify(usage).includes("acct-1"));
   assert.ok(usageCalls.filter(call => call.method.endsWith("getResource")).every(call => (call.input as { refresh: boolean }).refresh));
 
   // Disk: the first read returns placeholders and collects in the background; a refresh waits.

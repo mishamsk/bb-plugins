@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { KataErrorKind } from "./contract.ts";
-import { ExecutableMissingError, resolveExecutable, runProcess } from "./exec.ts";
+import { ExecutableMissingError, redact, resolveExecutable, runProcess } from "./exec.ts";
 import type { Config } from "./settings.ts";
 
 const peerSchema = z.object({
@@ -132,7 +132,7 @@ export class KataClient {
     const issues: KataIssue[] = [];
     let cursor: string | null = null;
     for (let pages = 0; ; pages++) {
-      const page = listPageSchema.parse(await this.json(listArgs(filters, cursor), signal));
+      const page: z.infer<typeof listPageSchema> = parseOutput(listPageSchema, await this.json(listArgs(filters, cursor), signal), "list");
       issues.push(...page.issues);
       cursor = filters.limit === undefined ? page.next_cursor : null;
       if (!cursor) return { issues, truncated: page.truncated, total: page.total };
@@ -141,7 +141,8 @@ export class KataClient {
   }
 
   async show(ref: string, signal?: AbortSignal): Promise<KataShow> {
-    return parseShow(await this.json(["show", ref, "--json"], signal), ref);
+    const raw = await this.json(["show", ref, "--json"], signal);
+    try { return parseShow(raw, ref); } catch { throw new KataError("failed", "kata show printed JSON in an unexpected shape"); }
   }
 
   /**
@@ -161,8 +162,21 @@ export class KataClient {
     return merged;
   }
 
+  /** Run kata and parse its JSON. Error text never carries the token or `kataEnv` values. */
   private async json(args: string[], signal?: AbortSignal): Promise<unknown> {
     const config = this.getConfig();
+    try {
+      return await this.jsonWithRetry(config, args, signal);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      const secrets = [config.kata.authToken, ...Object.values(config.kata.env)];
+      if (error instanceof KataError) throw new KataError(error.kind, redact(error.message, secrets));
+      if (error.name === "AbortError" || signal?.aborted) throw error;
+      throw new KataError("failed", redact(error.message, secrets));
+    }
+  }
+
+  private async jsonWithRetry(config: Config, args: string[], signal?: AbortSignal): Promise<unknown> {
     const configuredGodebug = "GODEBUG" in config.kata.env;
     try {
       return await this.attempt(config, args, this.useDnsFallback && !configuredGodebug, signal);
@@ -198,6 +212,12 @@ export class KataClient {
       throw new KataError("failed", `kata ${args[0]} printed output that is not JSON`);
     }
   }
+}
+
+function parseOutput<T>(schema: z.ZodType<T>, raw: unknown, command: string): T {
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) throw new KataError("failed", `kata ${command} printed JSON in an unexpected shape`);
+  return parsed.data;
 }
 
 /** kata's own time limit: at most 5s (its default), and at most half the watchdog. */

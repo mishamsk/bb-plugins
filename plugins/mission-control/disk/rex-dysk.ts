@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { MachineDisk } from "../contract.ts";
-import { ExecutableMissingError, mapLimit, resolveExecutable, rexFallbacks, runProcess, type ExecResult } from "../exec.ts";
+import { ExecutableMissingError, mapLimit, redact, resolveExecutable, rexFallbacks, runProcess, type ExecResult } from "../exec.ts";
 import type { DiskMachine } from "../settings.ts";
 import { CollectorUnavailableError, type DiskCollector } from "./collector.ts";
 import { parseDysk } from "./dysk.ts";
@@ -55,10 +55,21 @@ export class RexDyskCollector implements DiskCollector {
     return (parsed?.hosts ?? []).map(entry => entry.host?.label ?? entry.label).filter((label): label is string => Boolean(label));
   }
 
-  async collect(targets: readonly DiskMachine[], { signal }: { signal: AbortSignal }): Promise<MachineDisk[]> {
+  /** Error text never carries `rexEnv` values. */
+  async collect(targets: readonly DiskMachine[], options: { signal: AbortSignal }): Promise<MachineDisk[]> {
+    const secrets = Object.values(this.getOptions().env);
+    try {
+      return await this.collectAll(targets, options, (text: string) => redact(text, secrets));
+    } catch (error) {
+      if (error instanceof CollectorUnavailableError) throw new CollectorUnavailableError(redact(error.message, secrets));
+      throw new Error(redact(error instanceof Error ? error.message : String(error), secrets));
+    }
+  }
+
+  private async collectAll(targets: readonly DiskMachine[], { signal }: { signal: AbortSignal }, clean: (text: string) => string): Promise<MachineDisk[]> {
     if (targets.length === 0) return [];
     const result = (target: DiskMachine, status: MachineDisk["status"], message: string | null, filesystems: MachineDisk["filesystems"] = []): MachineDisk => ({
-      label: target.label, status, message, filesystems, collectedAt: status === "ok" ? Date.now() : null, checkedAt: Date.now(), refreshing: false,
+      label: target.label, status, message: message === null ? null : clean(message), filesystems, collectedAt: status === "ok" ? Date.now() : null, checkedAt: Date.now(), refreshing: false,
     });
     const hosts = await this.checkHosts([...new Set(targets.map(target => target.rexHost))], signal);
     if (typeof hosts === "string") return targets.map(target => result(target, "error", hosts));

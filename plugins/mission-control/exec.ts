@@ -142,17 +142,28 @@ export function rexFallbacks(home = homedir()): string[] {
   return found;
 }
 
-/** Parse multi-line `KEY=VALUE` text; blank lines and `#` comments are skipped. Throws on a bad line. */
-export function parseEnvLines(text: string): Record<string, string> {
+/** Parse `KEY=VALUE` entries separated by `;` or newlines; blank entries are skipped. Throws on a bad entry. */
+export function parseEnv(text: string): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [index, raw] of text.split(/\r?\n/).entries()) {
-    const line = raw.trim();
-    if (!line || line.startsWith("#")) continue;
-    const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
-    if (!match) throw new Error(`Line ${index + 1} is not KEY=VALUE`);
-    env[match[1]!] = match[2]!;
+  for (const [index, raw] of text.split(/;|\r?\n/).entries()) {
+    const entry = raw.trim();
+    if (!entry) continue;
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(entry);
+    if (!match) throw new Error(`Entry ${index + 1} is not KEY=VALUE`);
+    env[match[1]!] = match[2]!.trim();
   }
   return env;
+}
+
+const REDACTED = "[redacted]";
+
+/** Replace every secret value in `text`; values shorter than 4 characters are left, as they would mangle ordinary words. */
+export function redact(text: string, secrets: Iterable<string | null | undefined>): string {
+  let out = text;
+  const values = [...secrets].filter((value): value is string => typeof value === "string" && value.length >= 4)
+    .sort((a, b) => b.length - a.length);
+  for (const value of values) out = out.split(value).join(REDACTED);
+  return out;
 }
 
 /** Run `fn` over `items` with at most `limit` in flight, keeping order. */

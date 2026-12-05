@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { ProviderUsage, UsageAccount } from "./contract.ts";
@@ -40,6 +41,17 @@ const STATUS_MESSAGE: Record<string, string> = {
   not_installed: "Not installed",
 };
 
+const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(\.[\p{L}\p{N}-]+)+/gu;
+const EMAIL_MASK = "[email]";
+
+/** Providers may put an account's email in labels and messages; the page never shows one. */
+export function maskEmails(text: string): string {
+  return text.replace(EMAIL, EMAIL_MASK);
+}
+
+/** A stable key for the page that does not expose the provider's account key. */
+const opaqueKey = (key: string) => createHash("sha256").update(key).digest("hex").slice(0, 16);
+
 const machineOf = (resource: Resource) => resource.scope?.hostName ?? resource.scope?.label ?? null;
 
 /** Merge readings of the same account: the freshest reading wins and every machine is listed. */
@@ -54,16 +66,18 @@ export function mergeReadings(readings: readonly Reading[]): UsageAccount[] {
     const ranked = [...group].sort((a, b) => score(b) - score(a));
     const best = ranked[0]!;
     const usage = best.result?.usage;
-    const machines = [...new Set(group.map(reading => machineOf(reading.resource)).filter((name): name is string => Boolean(name)))];
+    const machines = [...new Set(group.map(reading => machineOf(reading.resource)).filter((name): name is string => Boolean(name)).map(maskEmails))];
+    const label = maskEmails(best.resource.label);
+    const message = best.error ?? usage?.message ?? (usage ? STATUS_MESSAGE[usage.status] ?? null : null);
     return {
-      key,
+      key: opaqueKey(key),
       providerId: best.resource.providerId,
-      label: best.resource.label,
-      planLabel: usage?.planLabel ?? null,
+      label: label === EMAIL_MASK ? best.resource.providerId : label,
+      planLabel: usage?.planLabel ? maskEmails(usage.planLabel) : null,
       status: usage?.status ?? "error",
-      message: best.error ?? usage?.message ?? (usage ? STATUS_MESSAGE[usage.status] ?? null : null),
+      message: message === null ? null : maskEmails(message),
       windows: usage?.status === "ok" ? (usage.windows ?? []).map(window => ({
-        id: window.id, label: window.label, kind: window.kind,
+        id: window.id, label: maskEmails(window.label), kind: window.kind,
         usedPercent: window.usedPercent ?? null, resetsAt: window.resetsAt ?? null,
       })) : [],
       machines,
@@ -88,7 +102,7 @@ export async function readProviderUsage(sdk: Sdk, refresh: boolean, signal: Abor
       const { resources } = await sdk.plugins.callRpc({ pluginId, method: LIST, input: {}, outputSchema: listSchema, signal });
       return resources.map(resource => ({ pluginId, resource }));
     } catch (error) {
-      errors.push(`${pluginId}: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(maskEmails(`${pluginId}: ${error instanceof Error ? error.message : String(error)}`));
       return [];
     }
   });

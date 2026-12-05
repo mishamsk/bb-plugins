@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { parseEnvLines } from "./exec.ts";
+import { parseEnv } from "./exec.ts";
 
 export const diskMachineSchema = z.object({
   label: z.string().trim().min(1),
@@ -9,8 +9,8 @@ export const diskMachineSchema = z.object({
 export type DiskMachine = z.infer<typeof diskMachineSchema>;
 
 const envSchema = z.string().refine(value => {
-  try { parseEnvLines(value); return true; } catch { return false; }
-}, "Use one KEY=VALUE per line");
+  try { parseEnv(value); return true; } catch { return false; }
+}, "Use KEY=VALUE entries separated by ;");
 
 const machinesSchema = z.string().refine(value => {
   try { return z.array(diskMachineSchema).safeParse(JSON.parse(value || "[]")).success; } catch { return false; }
@@ -28,7 +28,7 @@ export const settingsDescriptors = {
   kataExecutable: { type: "string", label: "Kata executable", description: "Path to kata. The bb server's PATH may not include your version manager.", default: "kata" },
   kataServer: { ...text("Kata server", "Kata daemon address for KATA_SERVER: an https:// URL, or unix:///absolute/path for a local socket. Required, so kata never starts or picks a local daemon on its own."), experimental_schema: serverSchema },
   kataAuthToken: { type: "string", label: "Kata auth token", description: "Sets KATA_AUTH_TOKEN for kata when set.", secret: true },
-  kataEnv: { ...text("Kata environment", "Extra KEY=VALUE lines for kata's environment."), experimental_multiline: true, experimental_schema: envSchema },
+  kataEnv: { type: "string", label: "Kata environment", description: "Extra KEY=VALUE entries for kata's environment, separated by ;. Secret: it can hold credentials.", secret: true, experimental_schema: envSchema },
   kataTimeoutSeconds: { type: "number", label: "Kata timeout (seconds)", description: "Time limit for each kata call.", default: 20, experimental_schema: seconds(5, 120) },
 
   project: text("Kata project", "Project that holds your initiatives. Required."),
@@ -53,7 +53,7 @@ export const settingsDescriptors = {
 
   cacheSeconds: { type: "number", label: "Cache (seconds)", description: "How long Kata, bb and usage data are cached.", default: 60, experimental_schema: seconds(5, 3600) },
   rexExecutable: { type: "string", label: "Rex executable", description: "Path to rex. A bare name is looked up on PATH, then in Rex's usual install locations.", default: "rex" },
-  rexEnv: { ...text("Rex environment", "Extra KEY=VALUE lines for rex's environment, such as the REX_HOME your shell sets."), experimental_multiline: true, experimental_schema: envSchema },
+  rexEnv: { type: "string", label: "Rex environment", description: "Extra KEY=VALUE entries for rex's environment, separated by ;, such as the REX_HOME your shell sets. Secret: it can hold credentials.", secret: true, experimental_schema: envSchema },
   diskMachines: { type: "string", label: "Disk machines", description: 'JSON list of {"label", "rexHost", "mounts"?}. The label is shown; rexHost is the rex host label.', default: "[]", experimental_multiline: true, experimental_schema: machinesSchema },
   dyskCommand: { type: "string", label: "dysk command", description: "Command run on each host through rex; the login-shell PATH applies.", default: "dysk" },
   diskTimeoutSeconds: { type: "number", label: "Disk timeout (seconds)", description: "Time limit for each machine's collection.", default: 20, experimental_schema: seconds(5, 120) },
@@ -86,7 +86,7 @@ export const commaList = (value: unknown) => str(value).split(",").map(item => i
 
 /** Parse stored settings into typed config. Invalid multi-line values fall back to empty. */
 export function parseConfig(raw: RawSettings): Config {
-  const envLines = (value: unknown) => { try { return parseEnvLines(str(value)); } catch { return {}; } };
+  const envLines = (value: unknown) => { try { return parseEnv(str(value)); } catch { return {}; } };
   const env = envLines(raw.kataEnv);
   let machines: DiskMachine[] = [];
   try { machines = z.array(diskMachineSchema).parse(JSON.parse(str(raw.diskMachines) || "[]")); } catch { machines = []; }
