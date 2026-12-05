@@ -61,7 +61,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
           }
           const observedAt = input.resourceId === "one-alpha" ? 2000 : 1000;
           return { accountKey: "acct-1", observedAt, usage: { status: "ok", plan: null, accountEmail: "someone@example.com", planLabel: "Team",
-            windows: [{ kind: "weekly", id: "w", label: "Weekly", usedPercent: observedAt / 100, resetsAt: "2026-01-09T00:00:00Z", model: null, cost: null }] } };
+            windows: [{ kind: "weekly", id: "weekly:someone@example.com", label: "Weekly", usedPercent: observedAt / 100, resetsAt: "2026-01-09T00:00:00Z", model: null, cost: null }] } };
         },
       },
     },

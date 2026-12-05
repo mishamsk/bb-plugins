@@ -71,13 +71,14 @@ export function mergeReadings(readings: readonly Reading[]): UsageAccount[] {
     const message = best.error ?? usage?.message ?? (usage ? STATUS_MESSAGE[usage.status] ?? null : null);
     return {
       key: opaqueKey(key),
-      providerId: best.resource.providerId,
-      label: label === EMAIL_MASK ? best.resource.providerId : label,
+      providerId: maskEmails(best.resource.providerId),
+      label: label === EMAIL_MASK ? maskEmails(best.resource.providerId) : label,
       planLabel: usage?.planLabel ? maskEmails(usage.planLabel) : null,
       status: usage?.status ?? "error",
       message: message === null ? null : maskEmails(message),
       windows: usage?.status === "ok" ? (usage.windows ?? []).map(window => ({
-        id: window.id, label: maskEmails(window.label), kind: window.kind,
+        // Provider-supplied ids are hashed and other strings masked: none may carry an email.
+        id: opaqueKey(window.id), label: maskEmails(window.label), kind: maskEmails(window.kind),
         usedPercent: window.usedPercent ?? null, resetsAt: window.resetsAt ?? null,
       })) : [],
       machines,
