@@ -1,4 +1,230 @@
-/** The Tasks page. */
-export function TaskViewPage() {
-  return <div className="p-6 text-sm text-muted-foreground">Kata task view is being set up.</div>;
+import { experimental_useRpcQuery as useRpcQuery, useBbNavigate, useRpc, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { rpcContract, TABS, type Item, type Tab, type TaskView } from "../contract.ts";
+import { DetailPane } from "./detail.tsx";
+import { ago, cx, useNow } from "./format.ts";
+import { Glyph } from "./icons.tsx";
+import { InitiativeTree } from "./initiatives.tsx";
+import { EmptyState, ErrorBanner, IconButton, Panel, SetupCard, SkeletonRows } from "./primitives.tsx";
+import { GroupHeader, groupItems, ItemRow, useRowKeys } from "./rows.tsx";
+import { groupingFor, parseRoute, routePath, TAB_LABEL, usePrefs, type Grouping, type Prefs, type Route } from "./state.ts";
+
+export const PANEL_PATH = "tasks";
+
+const viewInput = (tab: Tab, prefs: Prefs) => ({ tab, refresh: false, closed: tab === "initiatives" && prefs.closed });
+const useView = (tab: Tab, prefs: Prefs) => useRpcQuery({ contract: rpcContract, method: "view", input: viewInput(tab, prefs) });
+
+/** Header actions: how fresh the tab's data is, and a refresh. */
+export function HeaderActions({ subPath }: PluginNavPanelProps) {
+  const route = parseRoute(subPath);
+  const [prefs] = usePrefs();
+  const rpc = useRpc<typeof rpcContract>();
+  const view = useView(route.tab, prefs);
+  const now = useNow(15_000);
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await Promise.allSettled([
+        rpc.call("view", { ...viewInput(route.tab, prefs), refresh: true }),
+        route.open ? rpc.call("detail", { ref: route.open, refresh: true }) : Promise.resolve(),
+      ]);
+    } finally { setRefreshing(false); }
+  }, [rpc, route.tab, route.open, prefs]);
+  const fetchedAt = view.data?.fetchedAt ?? null;
+  const stale = view.data?.state === "stale" || view.data?.state === "error";
+  return <div className="flex items-center gap-2">
+    {fetchedAt ? <span className={cx("hidden text-xs sm:inline", stale ? "text-destructive-text" : "text-muted-foreground")}>
+      <span className={cx("mr-1.5 inline-block size-1.5 rounded-full align-middle", stale ? "bg-destructive" : "bg-success")} aria-hidden />
+      {stale ? "Kata data from " : "Updated "}{ago(fetchedAt, now)}
+    </span> : null}
+    <IconButton icon="refresh" label="Refresh" onClick={refresh} spinning={refreshing} disabled={refreshing} />
+  </div>;
+}
+
+function TabStrip({ active, counts, onSelect }: { active: Tab; counts: Partial<Record<Tab, number | null>>; onSelect: (tab: Tab) => void }) {
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const onKeyDown = (event: KeyboardEvent, index: number) => {
+    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    const target = event.key === "Home" ? 0 : event.key === "End" ? TABS.length - 1 : step ? (index + step + TABS.length) % TABS.length : -1;
+    if (target < 0) return;
+    event.preventDefault();
+    refs.current[target]?.focus();
+    onSelect(TABS[target]!);
+  };
+  return <div role="tablist" aria-label="Task views" className="flex gap-1 overflow-x-auto border-b border-border px-3 [scrollbar-width:none]">
+    {TABS.map((tab, index) => {
+      const selected = tab === active;
+      const count = counts[tab];
+      return <button key={tab} ref={element => { refs.current[index] = element; }} type="button" role="tab" aria-selected={selected} tabIndex={selected ? 0 : -1}
+        onClick={() => onSelect(tab)} onKeyDown={event => onKeyDown(event, index)}
+        className={cx("relative flex shrink-0 items-baseline gap-1.5 px-2.5 pb-2.5 pt-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          selected ? "font-medium text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full after:bg-foreground" : "text-muted-foreground hover:text-foreground")}>
+        {TAB_LABEL[tab]}
+        {count !== null && count !== undefined ? <span className={cx("font-mono text-[11px] tabular-nums", tab === "blocked" && count > 0 ? "text-destructive-text" : "text-muted-foreground")}>{count}</span> : null}
+      </button>;
+    })}
+  </div>;
+}
+
+function Segmented<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { value: T; label: string }[]; onChange: (value: T) => void }) {
+  return <div role="radiogroup" aria-label={label} className="inline-flex rounded-md border border-border p-0.5">
+    {options.map(option => <button key={option.value} type="button" role="radio" aria-checked={value === option.value} onClick={() => onChange(option.value)}
+      className={cx("rounded px-2 py-0.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        value === option.value ? "bg-surface-raised font-medium text-foreground" : "text-muted-foreground hover:text-foreground")}>{option.label}</button>)}
+  </div>;
+}
+
+function Toggle({ label, checked, onChange }: { label: ReactNode; checked: boolean; onChange: (checked: boolean) => void }) {
+  return <button type="button" role="switch" aria-checked={checked} onClick={() => onChange(!checked)}
+    className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    <span aria-hidden className={cx("relative inline-block h-3.5 w-6 rounded-full transition-colors", checked ? "bg-primary" : "bg-surface-recessed ring-1 ring-inset ring-border")}>
+      <span className={cx("absolute top-0.5 size-2.5 rounded-full bg-background shadow-sm transition-[left] motion-reduce:transition-none", checked ? "left-3" : "left-0.5")} />
+    </span>
+    {label}
+  </button>;
+}
+
+function Toolbar({ tab, prefs, setPrefs, features }: { tab: Tab; prefs: Prefs; setPrefs: (change: Partial<Prefs>) => void; features: TaskView["features"] | null }) {
+  const grouping = groupingFor(prefs, tab);
+  const options: { value: Grouping; label: string }[] = [{ value: "project", label: "Project" }, { value: "initiative", label: "Initiative" }];
+  if (tab === "in-progress") options.unshift({ value: "owner", label: "Owner" });
+  return <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-2">
+    {tab !== "initiatives" ? <span className="flex items-center gap-2 text-xs text-muted-foreground">Group
+      <Segmented label="Group by" value={grouping} options={options} onChange={value => setPrefs({ grouping: { ...prefs.grouping, [tab]: value } })} />
+    </span> : null}
+    {features?.someday && tab !== "ready" ? <Toggle label="Someday" checked={prefs.someday} onChange={someday => setPrefs({ someday })} /> : null}
+    {tab === "initiatives" ? <Toggle label={`Closed in last ${features?.recentDays ?? 7} days`} checked={prefs.closed} onChange={closed => setPrefs({ closed })} /> : null}
+    <span className="ml-auto"><Segmented label="Density" value={prefs.density} options={[{ value: "comfortable", label: "Comfortable" }, { value: "compact", label: "Compact" }]} onChange={density => setPrefs({ density })} /></span>
+  </div>;
+}
+
+const PART_LABEL: Record<string, string> = {
+  open: "open items", ready: "the ready list", initiatives: "initiatives", recent: "recent closes", "close-details": "close details", coordinators: "coordinator threads",
+};
+
+function Banners({ view, now }: { view: TaskView; now: number }) {
+  const { error } = view;
+  return <div className="space-y-2 px-4 pt-3 empty:hidden">
+    {error && view.state === "stale" ? <ErrorBanner title={`Kata unreachable · showing data from ${ago(view.fetchedAt, now)}`}>{error.message}</ErrorBanner> : null}
+    {error && view.state === "error" ? <ErrorBanner title={error.kind === "daemon_unavailable" ? "Kata unreachable" : error.kind === "executable_missing" ? "kata not found" : "Kata could not be read"}>
+      {error.message}{error.kind === "daemon_unavailable" ? `${/[.!?]$/.test(error.message) ? "" : "."} Check kataServer, kataAuthToken and kataEnv.` : null}
+    </ErrorBanner> : null}
+    {view.state !== "error" && view.unavailable.filter(part => part !== "close-details").length > 0
+      ? <ErrorBanner tone="warning" title={`Could not read ${view.unavailable.filter(part => part !== "close-details").map(part => PART_LABEL[part]).join(", ")}; some details are missing.`} /> : null}
+    {view.warnings.map(warning => <ErrorBanner key={warning} tone="warning" title={warning} />)}
+  </div>;
+}
+
+const EMPTY: Record<Tab, { title: string; hint: string }> = {
+  ready: { title: "Nothing is ready", hint: "No open, unblocked, unowned work in the shown projects." },
+  "in-progress": { title: "Nobody has claimed anything", hint: "No open items with an owner." },
+  blocked: { title: "Nothing is blocked", hint: "No attention flags and no open blockers." },
+  initiatives: { title: "No initiatives in these lanes", hint: "Check initiativeLaneValues and laneKey." },
+  recent: { title: "Nothing closed recently", hint: "No items closed in the recent window." },
+};
+
+function ItemList({ items, tab, grouping, selected, compact, now, onOpen }: {
+  items: Item[]; tab: Tab; grouping: Grouping; selected: string | null; compact: boolean; now: number; onOpen: (ref: string) => void;
+}) {
+  const groups = useMemo(() => groupItems(items, grouping), [items, grouping]);
+  return <>{groups.map(group => <section key={group.key} aria-label={group.label}>
+    <GroupHeader label={group.label} hint={group.hint} count={group.items.length} />
+    <ul className="divide-y divide-border/60">{group.items.map(item =>
+      <ItemRow key={item.ref} item={item} tab={tab} selected={selected === item.ref} compact={compact} now={now} onOpen={onOpen} />)}</ul>
+  </section>)}</>;
+}
+
+export function TaskViewPage({ subPath }: PluginNavPanelProps) {
+  const route = parseRoute(subPath);
+  const navigate = useBbNavigate();
+  const [prefs, setPrefs] = usePrefs();
+  const view = useView(route.tab, prefs);
+  const now = useNow();
+  const keys = useRowKeys();
+  const go = useCallback((next: Route, replace = false) => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath(next), replace }), [navigate]);
+  const open = (ref: string) => go({ ...route, open: ref });
+  const close = useCallback(() => {
+    go({ ...route, open: null });
+    // Back on the row that was open, for keyboard users.
+    const ref = route.open;
+    if (ref) requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`button[data-row="${CSS.escape(ref)}"]`)?.focus());
+  }, [go, route]);
+
+  useEffect(() => {
+    if (!route.open) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if ((event.target as HTMLElement | null)?.closest("textarea, input")) return;
+      close();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [route.open, close]);
+
+  const data = view.data?.tab === route.tab ? view.data : undefined;
+  const hideSomeday = Boolean(data?.features.someday) && !prefs.someday;
+  const items = useMemo(() => (data?.items ?? []).filter(item => !(hideSomeday && item.someday)), [data, hideSomeday]);
+  const nodes = useMemo(() => {
+    const all = data?.initiatives ?? [];
+    const shown = route.filter ? all.filter(node => node.item.ref === route.filter) : all;
+    if (!hideSomeday) return shown;
+    return shown.map(node => ({ ...node, children: node.children.filter(child => !child.item.someday).map(child => ({ ...child, children: child.children.filter(item => !item.someday) })) }));
+  }, [data, route.filter, hideSomeday]);
+  const counts = useMemo(() => {
+    const out: Partial<Record<Tab, number | null>> = {};
+    for (const tab of TABS) {
+      const count = data?.counts[tab];
+      out[tab] = count ? count.total - (hideSomeday && tab !== "ready" ? count.someday : 0) : null;
+    }
+    if (data && route.tab !== "initiatives") out[route.tab] = items.length;
+    return out;
+  }, [data, items, hideSomeday, route.tab]);
+  const filterTitle = route.filter ? data?.initiatives.find(node => node.item.ref === route.filter)?.item.title ?? route.filter : null;
+  const compact = prefs.density === "compact";
+  const setup = data?.state === "setup";
+
+  let body: ReactNode;
+  if (view.error && !data) body = <div className="p-4"><ErrorBanner title="The tasks could not be loaded">{view.error.message}</ErrorBanner></div>;
+  else if (!data) body = <SkeletonRows rows={8} />;
+  else if (setup) {
+    body = <div className="p-4"><SetupCard title={route.tab === "initiatives" && data.missingSettings[0] !== "kataServer" ? "Tell By initiative where your initiatives live" : "Connect the task view to Kata"} settings={data.missingSettings}>
+      {route.tab === "initiatives" ? "By initiative needs the project, lane key and lanes of your initiatives. The other tabs work without them." : "Every tab needs an explicit Kata server."}
+    </SetupCard></div>;
+  } else if (route.tab === "initiatives") {
+    body = nodes.length === 0
+      ? <EmptyState icon={data.state === "error" ? "warning" : "inbox"} title={data.state === "error" ? "Initiatives are unavailable" : route.filter ? "This initiative is not in the lanes" : EMPTY.initiatives.title}>{data.state === "error" ? "Kata could not be read." : route.filter ? "It may have moved lanes or closed." : EMPTY.initiatives.hint}</EmptyState>
+      : <InitiativeTree nodes={nodes} selected={route.open} compact={compact} now={now} onOpen={open} onFilter={ref => go({ tab: "initiatives", filter: ref, open: null })} missionControlHref={null} />;
+  } else {
+    body = items.length === 0
+      ? <EmptyState icon={data.state === "error" ? "warning" : route.tab === "blocked" ? "shield" : "inbox"} title={data.state === "error" ? "Unavailable" : EMPTY[route.tab].title}>
+        {data.state === "error" ? "Kata could not be read, so this list is not known." : hideSomeday && (data.items.length > 0) ? "Only someday items match; turn on Someday to see them." : EMPTY[route.tab].hint}
+      </EmptyState>
+      : <ItemList items={items} tab={route.tab} grouping={groupingFor(prefs, route.tab)} selected={route.open} compact={compact} now={now} onOpen={open} />;
+  }
+
+  return <div className="@container/page flex h-full min-h-0 flex-col">
+    <TabStrip active={route.tab} counts={counts} onSelect={tab => go({ tab, filter: null, open: null })} />
+    <div className="flex min-h-0 flex-1">
+      <div className={cx("@container/list flex min-w-0 flex-1 flex-col", route.open && "hidden @min-[900px]/page:flex")}>
+        {!setup ? <Toolbar tab={route.tab} prefs={prefs} setPrefs={setPrefs} features={data?.features ?? null} /> : null}
+        {route.tab === "initiatives" && route.filter ? <div className="flex items-center gap-2 border-b border-border bg-surface-recessed/40 px-4 py-1.5 text-xs text-muted-foreground">
+          <Glyph name="tree" className="size-3.5" />Showing <span className="truncate font-medium text-foreground">{filterTitle}</span>
+          <button type="button" onClick={() => go({ tab: "initiatives", filter: null, open: null })} className="ml-auto rounded px-1.5 py-0.5 hover:bg-surface-raised hover:text-foreground">Show all</button>
+        </div> : null}
+        <div ref={keys.ref} onKeyDown={keys.onKeyDown} className="min-h-0 flex-1 overflow-y-auto">
+          {data && !setup ? <Banners view={data} now={now} /> : null}
+          <div className={cx(data && !setup && (data.warnings.length || data.error || data.unavailable.length) ? "pt-3" : "")}>
+            <Panel className="m-3 overflow-hidden md:m-4">{body}</Panel>
+          </div>
+          <p className="px-5 pb-4 text-[11px] text-muted-foreground/70">
+            <kbd className="font-mono">j</kbd>/<kbd className="font-mono">k</kbd> move · <kbd className="font-mono">Enter</kbd> opens · <kbd className="font-mono">Esc</kbd> closes
+          </p>
+        </div>
+      </div>
+      {route.open ? <aside className="flex min-h-0 w-full flex-col border-border bg-card @min-[900px]/page:w-[28rem] @min-[900px]/page:shrink-0 @min-[900px]/page:border-l">
+        <DetailPane key={route.open} itemRef={route.open} features={data?.features ?? null} onClose={close} onOpen={open} now={now} />
+      </aside> : null}
+    </div>
+  </div>;
 }

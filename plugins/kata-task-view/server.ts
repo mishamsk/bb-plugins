@@ -260,6 +260,8 @@ export default async function plugin(bb: BbPluginApi) {
       someday: Boolean(config?.somedayKey),
       initiatives: config ? missingInitiativeSettings(config).length === 0 : false,
       writeActor: config && writesEnabled(config) ? config.writeActor : null,
+      attentionKey: config?.attentionKey || null,
+      attentionMessageKey: config?.attentionMessageKey || null,
       recentDays: config?.recentDays ?? 7,
     },
     items: [], initiatives: [],

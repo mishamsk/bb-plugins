@@ -1,0 +1,186 @@
+import { experimental_useRpcQuery as useRpcQuery, Markdown, UrlLink, useRpc } from "@get-bb/plugin-sdk/app";
+import { useEffect, useId, useState } from "react";
+import { rpcContract, type Item, type TaskView, type WriteResult } from "../contract.ts";
+import { ago, cx } from "./format.ts";
+import { Glyph } from "./icons.tsx";
+import { ErrorBanner, IconButton, SkeletonRows } from "./primitives.tsx";
+import { AttentionBadge, PriorityMark } from "./rows.tsx";
+
+const newRequestId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9-]/g, "").slice(0, 64);
+
+function Section({ title, aside, children }: { title: string; aside?: React.ReactNode; children: React.ReactNode }) {
+  return <section className="border-t border-border px-5 py-4">
+    <div className="mb-2 flex items-baseline justify-between gap-3">
+      <h3 className="text-[11px] font-medium uppercase tracking-[0.16em] text-muted-foreground">{title}</h3>
+      {aside ? <span className="text-[11px] text-muted-foreground">{aside}</span> : null}
+    </div>
+    {children}
+  </section>;
+}
+
+/**
+ * Answer an item that needs attention. Comment posts as the write actor. Resolve first lists
+ * exactly what it will write, then posts the comment and clears the attention value and message,
+ * only if the item is still at the revision shown.
+ */
+function Composer({ item, features }: { item: Item; features: TaskView["features"] }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [body, setBody] = useState("");
+  const [requestId, setRequestId] = useState(newRequestId);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState<"comment" | "resolve" | null>(null);
+  const [result, setResult] = useState<WriteResult | null>(null);
+  const fieldId = useId();
+  useEffect(() => { setBody(""); setConfirming(false); setResult(null); setRequestId(newRequestId()); }, [item.ref]);
+  const actor = features.writeActor!;
+  const ready = body.trim().length > 0 && busy === null;
+
+  const send = async (kind: "comment" | "resolve") => {
+    setBusy(kind);
+    try {
+      const outcome = kind === "comment"
+        ? await rpc.call("comment", { ref: item.ref, body, requestId })
+        : await rpc.call("resolve", { ref: item.ref, body, requestId, revision: item.revision ?? 0, attention: item.attention!, message: item.attentionMessage });
+      setResult(outcome);
+      // The draft stays unless it was posted, so a conflict can be reviewed and sent again. A retry
+      // after an unknown outcome reuses the request id, so Kata posts the comment once.
+      if (outcome.status === "ok") setBody("");
+      if (outcome.status === "ok" || outcome.status === "partial") setRequestId(newRequestId());
+    } catch (error) {
+      setResult({ status: "error", step: null, message: error instanceof Error ? error.message : String(error), fresh: null });
+    } finally {
+      setBusy(null);
+      setConfirming(false);
+    }
+  };
+
+  const tone = !result ? "" : result.status === "ok" ? "border-success/40 text-success" : result.status === "partial" || result.status === "unknown" ? "border-warning/40 text-warning-text" : "border-destructive/40 text-destructive-text";
+  return <div className="mt-3 space-y-2">
+    <label htmlFor={fieldId} className="flex items-center justify-between text-xs text-muted-foreground">
+      <span>Reply</span><span>Post as <code className="rounded bg-surface-recessed px-1 font-mono text-[11px] text-foreground">{actor}</code></span>
+    </label>
+    <textarea id={fieldId} value={body} onChange={event => { setBody(event.target.value); setConfirming(false); }} rows={3} maxLength={20_000}
+      placeholder="What should happen next?" disabled={busy !== null}
+      className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" />
+    {confirming ? <div className="rounded-lg border border-border bg-surface-recessed p-3 text-xs" role="group" aria-label="Confirm resolve">
+      <p className="mb-2 font-medium text-foreground">Resolve writes this to Kata:</p>
+      <ol className="list-decimal space-y-1 pl-4 text-muted-foreground">
+        <li>A comment on <code className="font-mono text-foreground">{item.ref}</code> as <code className="font-mono text-foreground">{actor}</code>.</li>
+        <li>Clear <code className="font-mono text-foreground">{features.attentionKey}</code> (now <code className="font-mono text-foreground">{item.attention}</code>), only if the item is still at revision {item.revision ?? "?"}.</li>
+        {item.attentionMessage && features.attentionMessageKey ? <li>Clear <code className="font-mono text-foreground">{features.attentionMessageKey}</code>.</li> : null}
+      </ol>
+      <p className="mt-2 text-muted-foreground">If the item changed since you opened it, nothing is written.</p>
+      <div className="mt-3 flex gap-2">
+        <button type="button" onClick={() => void send("resolve")} disabled={!ready}
+          className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
+          {busy === "resolve" ? "Resolving…" : "Resolve"}
+        </button>
+        <button type="button" onClick={() => setConfirming(false)} className="rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-surface-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Cancel</button>
+      </div>
+    </div> : <div className="flex flex-wrap gap-2">
+      <button type="button" onClick={() => void send("comment")} disabled={!ready}
+        className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
+        {busy === "comment" ? "Posting…" : "Comment"}
+      </button>
+      <button type="button" onClick={() => setConfirming(true)} disabled={!ready}
+        className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
+        Resolve…
+      </button>
+    </div>}
+    <div aria-live="polite" role="status">
+      {result ? <p className={cx("rounded-lg border px-3 py-2 text-xs", tone)}>
+        <span className="font-medium">{result.status === "ok" ? "Done" : result.status === "conflict" ? "Item changed" : result.status === "partial" ? "Partly written" : result.status === "unknown" ? "Outcome unknown" : "Not written"}: </span>
+        {result.message}
+        {result.status === "conflict" && result.fresh ? <span className="block opacity-80">Kata now has revision {result.fresh.revision}{result.fresh.attention ? `, ${result.fresh.attention}` : ", no attention flag"}.</span> : null}
+      </p> : null}
+    </div>
+  </div>;
+}
+
+/** One item: header, attention with the composer, body, comments, links and recent activity. */
+export function DetailPane({ itemRef, features, onClose, onOpen, now }: {
+  itemRef: string; features: TaskView["features"] | null; onClose: () => void; onOpen: (ref: string) => void; now: number;
+}) {
+  const query = useRpcQuery({ contract: rpcContract, method: "detail", input: { ref: itemRef, refresh: false } });
+  const detail = query.data;
+  const item = detail?.item ?? null;
+  return <article className="flex h-full min-h-0 flex-col" aria-label={`Item ${itemRef}`}>
+    <header className="flex items-start gap-2 border-b border-border px-5 py-3">
+      <button type="button" onClick={onClose} className="-ml-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-surface-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring @min-[900px]/page:hidden">
+        <Glyph name="back" className="size-3.5" />Back
+      </button>
+      <div className="min-w-0 flex-1">
+        <p className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
+          {itemRef}{item ? <span>· {item.status}</span> : null}
+          {detail?.state === "stale" ? <span className="text-warning-text">· stale</span> : null}
+        </p>
+        <h2 className="mt-0.5 text-base font-semibold leading-snug text-foreground">{item?.title ?? (query.isLoading ? "Loading…" : itemRef)}</h2>
+      </div>
+      {item?.url ? <UrlLink href={item.url} className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-surface-raised hover:text-foreground">
+        Open in Kata<Glyph name="external" className="size-3" />
+      </UrlLink> : null}
+      <span className="hidden @min-[900px]/page:inline-flex"><IconButton icon="close" label="Close (Esc)" onClick={onClose} /></span>
+    </header>
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      {query.error && !detail ? <div className="p-5"><ErrorBanner title="The item could not be loaded">{query.error.message}</ErrorBanner></div> : null}
+      {!detail && !query.error ? <SkeletonRows rows={6} /> : null}
+      {detail?.state === "error" ? <div className="p-5"><ErrorBanner title="Kata could not be read">{detail.error?.message}</ErrorBanner></div> : null}
+      {item ? <>
+        <dl className="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-5 py-4 text-xs">
+          <dt className="text-muted-foreground">Priority</dt><dd><PriorityMark priority={item.priority} /></dd>
+          <dt className="text-muted-foreground">Owner</dt><dd className="text-foreground">{item.owner ?? "—"}</dd>
+          <dt className="text-muted-foreground">Project</dt><dd className="font-mono text-foreground">{item.project}</dd>
+          {item.parent ? <><dt className="text-muted-foreground">Parent</dt><dd><RefButton refText={item.parent.ref} title={item.parent.title} onOpen={onOpen} /></dd></> : null}
+          {item.initiative && item.initiative.ref !== item.parent?.ref ? <><dt className="text-muted-foreground">Initiative</dt><dd><RefButton refText={item.initiative.ref} title={item.initiative.title} onOpen={onOpen} /></dd></> : null}
+          {item.labels.length > 0 ? <><dt className="text-muted-foreground">Labels</dt><dd className="flex flex-wrap gap-1">{item.labels.map(label => <span key={label} className="rounded-full border border-border px-1.5 text-[10.5px] text-muted-foreground">{label}</span>)}</dd></> : null}
+          <dt className="text-muted-foreground">Updated</dt><dd className="text-foreground" title={item.updatedAt ?? undefined}>{ago(item.updatedAt, now)}</dd>
+          {item.close ? <><dt className="text-muted-foreground">Closed</dt><dd className="text-foreground">{item.close.reason ?? "closed"}{item.close.actor ? ` by ${item.close.actor}` : ""}{item.close.evidence.length ? ` · ${item.close.evidence.join(", ")}` : ""}{item.close.message ? <span className="mt-0.5 block text-muted-foreground">{item.close.message}</span> : null}</dd></> : null}
+        </dl>
+        {item.attention ? <section className="mx-5 mb-4 rounded-xl border border-destructive/40 bg-surface-destructive/60 p-4">
+          <div className="flex flex-wrap items-center gap-2"><AttentionBadge value={item.attention} /><span className="text-[11px] text-muted-foreground">revision {item.revision ?? "?"}</span></div>
+          <p className="mt-2 text-sm font-medium leading-snug text-foreground">{item.attentionMessage ?? "Flagged without a message."}</p>
+          {features?.writeActor && item.status !== "closed" ? <Composer item={item} features={features} />
+            : <p className="mt-2 text-xs text-muted-foreground">Read-only: set <code className="font-mono">writeActor</code> to answer from here.</p>}
+        </section> : null}
+        {item.blockedBy.length > 0 ? <Section title="Blocked by">
+          <ul className="space-y-1">{item.blockedBy.map(peer => <li key={peer.ref}><RefButton refText={peer.ref} title={peer.title} onOpen={onOpen} /></li>)}</ul>
+        </Section> : null}
+        <Section title="Description">
+          {detail?.body?.trim() ? <Markdown content={detail.body} className="text-sm" /> : <p className="text-xs text-muted-foreground">No description.</p>}
+        </Section>
+        <Section title="Comments" aside={detail?.comments.length ? `${detail.comments.length}${detail.commentsTruncated ? "+" : ""}` : null}>
+          {detail && detail.comments.length > 0 ? <ol className="space-y-3">{detail.comments.map((comment, index) => <li key={index} className="rounded-lg bg-surface-recessed/60 px-3 py-2">
+            <p className="mb-1 flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground"><span className="font-medium text-foreground">{comment.author || "unknown"}</span><span title={comment.at ?? undefined}>{ago(comment.at, now)}</span></p>
+            <Markdown content={comment.body} className="text-sm" />
+          </li>)}</ol> : <p className="text-xs text-muted-foreground">No comments.</p>}
+        </Section>
+        {detail && detail.links.length > 0 ? <Section title="Links">
+          <ul className="space-y-1">{detail.links.map(link => <li key={`${link.type}:${link.direction}:${link.ref}`} className="flex items-baseline gap-2 text-xs">
+            <span className="w-20 shrink-0 text-muted-foreground">{linkLabel(link.type, link.direction)}</span>
+            <RefButton refText={link.ref} title={link.title} onOpen={onOpen} closed={link.status === "closed"} />
+          </li>)}</ul>
+        </Section> : null}
+        <Section title={`Activity · last ${detail?.activityDays ?? 7} days`}>
+          {detail?.activityError ? <p className="text-xs text-warning-text">Activity could not be read: {detail.activityError}</p>
+            : detail && detail.activity.length > 0 ? <ul className="space-y-1.5">{detail.activity.map(entry => <li key={entry.actor} className="text-xs">
+              <span className="font-medium text-foreground">{entry.actor}</span>{" "}
+              <span className="font-mono text-[11px] text-muted-foreground">{entry.actions.join(" · ")}</span>
+            </li>)}</ul> : <p className="text-xs text-muted-foreground">No activity in this window.</p>}
+        </Section>
+      </> : null}
+    </div>
+  </article>;
+}
+
+function linkLabel(type: string, direction: "out" | "in") {
+  if (type === "parent") return direction === "out" ? "Parent" : "Child";
+  if (type === "blocks") return direction === "out" ? "Blocks" : "Blocked by";
+  return type;
+}
+
+function RefButton({ refText, title, onOpen, closed }: { refText: string; title: string | null; onOpen: (ref: string) => void; closed?: boolean }) {
+  return <button type="button" onClick={() => onOpen(refText)} className="inline-flex min-w-0 max-w-full items-baseline gap-1.5 text-left text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{refText}</span>
+    {title ? <span className={cx("truncate text-foreground", closed && "line-through opacity-70")}>{title}</span> : closed ? <span className="text-muted-foreground">(closed)</span> : null}
+  </button>;
+}

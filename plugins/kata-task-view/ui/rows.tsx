@@ -1,0 +1,144 @@
+import { useRef, type KeyboardEvent, type ReactNode } from "react";
+import type { Item, Tab } from "../contract.ts";
+import { ago, cx } from "./format.ts";
+import { Glyph } from "./icons.tsx";
+import type { Grouping } from "./state.ts";
+
+/** Priority as text plus four bars; 0 is the highest and fills all four. */
+export function PriorityMark({ priority }: { priority: number | null }) {
+  if (priority === null) return <span className="inline-flex w-11 items-center font-mono text-[11px] text-muted-foreground/50" title="No priority">—</span>;
+  const filled = Math.max(0, 4 - priority);
+  return <span className="inline-flex w-11 items-center gap-1.5" title={`Priority ${priority} (0 is highest)`}>
+    <span className={cx("font-mono text-[11px] tabular-nums", priority <= 1 ? "font-semibold text-foreground" : "text-muted-foreground")}>P{priority}</span>
+    <span aria-hidden className="flex h-2.5 items-end gap-[2px]">
+      {[0, 1, 2, 3].map(index => <span key={index} className={cx("w-[3px] rounded-[1px]", index < filled ? priority <= 1 ? "bg-foreground" : "bg-muted-foreground" : "bg-border")}
+        style={{ height: `${40 + index * 20}%` }} />)}
+    </span>
+  </span>;
+}
+
+/** The attention value as a labelled badge, never colour alone. */
+export function AttentionBadge({ value }: { value: string }) {
+  return <span className="inline-flex shrink-0 items-center gap-1 rounded bg-surface-destructive px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-destructive-text">
+    <Glyph name="warning" className="size-3" />{value}
+  </span>;
+}
+
+function Chip({ children, title, mono }: { children: ReactNode; title?: string; mono?: boolean }) {
+  return <span title={title} className={cx("inline-flex max-w-40 shrink-0 items-center gap-1 truncate rounded-full border border-border px-1.5 py-px text-[10.5px] leading-4 text-muted-foreground", mono && "font-mono")}>{children}</span>;
+}
+
+function Labels({ labels }: { labels: string[] }) {
+  if (labels.length === 0) return null;
+  return <>{labels.slice(0, 2).map(label => <Chip key={label}>{label}</Chip>)}
+    {labels.length > 2 ? <Chip title={labels.slice(2).join(", ")}>+{labels.length - 2}</Chip> : null}</>;
+}
+
+/** What makes the row matter on this tab: the reason it is blocked, or how it closed. */
+function Context({ item, tab }: { item: Item; tab: Tab }) {
+  if (item.close && (tab === "recent" || item.status === "closed")) {
+    const { close } = item;
+    return <p className="mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+      <span className="font-mono text-[10.5px] uppercase tracking-wider text-foreground/80">{close.reason ?? "closed"}</span>
+      {close.evidence.length > 0 ? <span className="font-mono text-[10.5px]">[{close.evidence.join(" · ")}]</span> : null}
+      {close.message ? <span className="min-w-0 basis-full truncate @min-[560px]/list:basis-auto" title={close.message}>{close.message}</span> : null}
+      {close.actor ? <span>by {close.actor}</span> : null}
+    </p>;
+  }
+  if (tab === "blocked" || item.attention || item.blockedBy.length > 0) {
+    const parts: ReactNode[] = [];
+    if (item.attention && item.attentionMessage) parts.push(<span key="msg" className="min-w-0 truncate text-foreground/90" title={item.attentionMessage}>{item.attentionMessage}</span>);
+    if (item.blockedBy.length > 0 && tab === "blocked") {
+      parts.push(<span key="by" className="min-w-0 truncate">Blocked by {item.blockedBy.map((peer, index) =>
+        <span key={peer.ref}>{index > 0 ? ", " : ""}<span className="font-mono text-[11px] text-foreground/80">{peer.ref}</span>{peer.title ? ` ${peer.title}` : ""}</span>)}</span>);
+    }
+    if (parts.length === 0) return null;
+    return <p className="mt-1 flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground">{parts}</p>;
+  }
+  return null;
+}
+
+/** One item: priority, ref, title with its signals, owner and age. A button that opens the detail. */
+export function ItemRow({ item, tab, selected, compact, now, onOpen, depth = 0 }: {
+  item: Item; tab: Tab; selected: boolean; compact: boolean; now: number; onOpen: (ref: string) => void; depth?: number;
+}) {
+  const flagged = item.attention !== null;
+  return <li className="relative">
+    <button type="button" data-row={item.ref} onClick={() => onOpen(item.ref)} aria-current={selected ? "true" : undefined}
+      className={cx("group grid w-full grid-cols-[auto_minmax(0,1fr)] gap-x-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        "@min-[560px]/list:grid-cols-[2.75rem_8rem_minmax(0,1fr)_4rem] @min-[560px]/list:items-start @min-[800px]/list:grid-cols-[2.75rem_9.5rem_minmax(0,1fr)_minmax(0,7rem)_4rem]",
+        compact ? "py-1.5" : "py-2.5", depth === 0 ? "px-4" : depth === 1 ? "pl-9 pr-4" : "pl-14 pr-4",
+        selected ? "bg-surface-raised" : "hover:bg-surface-raised/60",
+        flagged && "before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-r-full before:bg-destructive",
+        item.status === "closed" && "opacity-75")}>
+      <span className="pt-px"><PriorityMark priority={item.priority} /></span>
+      <span className="flex min-w-0 items-baseline justify-between gap-2 pt-px @min-[560px]/list:contents">
+        <span className="truncate font-mono text-[11px] text-muted-foreground group-hover:text-foreground @min-[560px]/list:pt-px" title={item.ref}>{item.ref}</span>
+        <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/80 @min-[560px]/list:hidden">{ago(item.updatedAt, now)}</span>
+      </span>
+      <span className="col-span-2 min-w-0 @min-[560px]/list:col-span-1">
+        <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {item.status === "closed" ? <span className="sr-only">Closed: </span> : null}
+          <span className={cx("min-w-0 text-sm text-foreground", compact ? "truncate" : "line-clamp-2", item.status === "closed" && "line-through decoration-muted-foreground/40")}>{item.title}</span>
+          {flagged ? <AttentionBadge value={item.attention!} /> : null}
+          {item.blockedBy.length > 0 ? <Chip title={`Blocked by ${item.blockedBy.map(peer => peer.ref).join(", ")}`}><Glyph name="lock" className="size-2.5" />{item.blockedBy.length}</Chip> : null}
+          {item.someday ? <Chip>someday</Chip> : null}
+          {compact ? null : <Labels labels={item.labels} />}
+          <span className={cx("text-xs text-muted-foreground @min-[800px]/list:hidden", !item.owner && "text-muted-foreground/50")}>{item.owner ? `· ${item.owner}` : "· unowned"}</span>
+          {!compact && item.parent && depth === 0 ? <Chip mono={!item.parent.title} title={`Parent: ${item.parent.ref}`}>↑ {item.parent.title ?? item.parent.ref}</Chip> : null}
+        </span>
+        {compact ? null : <Context item={item} tab={tab} />}
+      </span>
+      <span className="hidden truncate pt-0.5 text-xs text-muted-foreground @min-[800px]/list:block">
+        {item.owner ? <span title={`Owner: ${item.owner}`}>{item.owner}</span> : <span className="text-muted-foreground/50">unowned</span>}
+      </span>
+      <span className="hidden pt-0.5 text-right text-[11px] tabular-nums text-muted-foreground/80 @min-[560px]/list:block" title={item.updatedAt ?? undefined}>
+        {ago(item.status === "closed" ? item.close?.at ?? item.updatedAt : item.updatedAt, now)}
+      </span>
+    </button>
+  </li>;
+}
+
+/** Move focus between rows with j/k or the arrow keys; Enter opens the focused row. */
+export function useRowKeys() {
+  const ref = useRef<HTMLDivElement>(null);
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const target = event.target as HTMLElement;
+    if (target.closest("input, textarea, select")) return;
+    const step = event.key === "j" || event.key === "ArrowDown" ? 1 : event.key === "k" || event.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    const rows = Array.from(ref.current?.querySelectorAll<HTMLButtonElement>("button[data-row]") ?? []);
+    if (rows.length === 0) return;
+    event.preventDefault();
+    const index = rows.indexOf(target as HTMLButtonElement);
+    const next = index < 0 ? (step > 0 ? 0 : rows.length - 1) : Math.min(rows.length - 1, Math.max(0, index + step));
+    rows[next]!.focus();
+    rows[next]!.scrollIntoView({ block: "nearest" });
+  };
+  return { ref, onKeyDown };
+}
+
+export type Group = { key: string; label: string; hint: string | null; items: Item[] };
+
+/** Group rows, keeping their order inside each group; groups by size, the catch-all last. */
+export function groupItems(items: Item[], grouping: Grouping): Group[] {
+  const groups = new Map<string, Group>();
+  for (const item of items) {
+    const [key, label, hint] = grouping === "owner" ? [item.owner ?? "", item.owner ?? "Unowned", null]
+      : grouping === "initiative" ? [item.initiative?.ref ?? "", item.initiative?.title ?? item.initiative?.ref ?? "No initiative", item.initiative?.ref ?? null]
+      : [item.project, item.project, null];
+    const group = groups.get(key) ?? { key, label, hint, items: [] };
+    group.items.push(item);
+    groups.set(key, group);
+  }
+  return [...groups.values()].sort((a, b) => (a.key === "" ? 1 : 0) - (b.key === "" ? 1 : 0) || b.items.length - a.items.length || a.label.localeCompare(b.label));
+}
+
+export function GroupHeader({ label, hint, count }: { label: string; hint?: string | null; count: number }) {
+  return <div className="sticky top-0 z-[1] flex items-baseline gap-2 border-b border-border bg-card/95 px-4 py-1.5 backdrop-blur-sm">
+    <h3 className="truncate text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">{label}</h3>
+    {hint ? <span className="truncate font-mono text-[10.5px] text-muted-foreground/60">{hint}</span> : null}
+    <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">{count}</span>
+  </div>;
+}

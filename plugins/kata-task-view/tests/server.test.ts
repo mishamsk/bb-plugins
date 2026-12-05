@@ -36,7 +36,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   const ready = await view("ready");
   assert.equal(ready.state, "ok");
   assert.deepEqual(ready.items.map(item => [item.ref, item.blockedBy.length]), [["acme#a4", 0]]);
-  assert.deepEqual(ready.features, { attention: true, someday: true, initiatives: true, writeActor: "tester", recentDays: 7 });
+  assert.deepEqual(ready.features, { attention: true, someday: true, initiatives: true, writeActor: "tester", attentionKey: "attention", attentionMessageKey: "attention_msg", recentDays: 7 });
 
   const progress = await view("in-progress");
   assert.deepEqual(progress.items.map(item => [item.ref, item.owner, item.initiative?.title]), [["tools#t1", "bo", "Faster onboarding"], ["acme#a1", "ana", "Faster onboarding"]]);

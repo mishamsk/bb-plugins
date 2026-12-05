@@ -89,6 +89,9 @@ export const viewSchema = z.object({
     initiatives: z.boolean(),
     /** The actor writes run as; null when the page is read-only. */
     writeActor: z.string().nullable(),
+    /** The metadata keys Resolve clears, to show what it will write. */
+    attentionKey: z.string().nullable(),
+    attentionMessageKey: z.string().nullable(),
     recentDays: z.number(),
   }).strict(),
   items: z.array(itemSchema),

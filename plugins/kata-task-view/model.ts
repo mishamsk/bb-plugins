@@ -154,7 +154,8 @@ export function tabCounts(config: Config, data: ViewData): TaskView["counts"] {
     ready: count(tabItems("ready", config, data)),
     "in-progress": count(tabItems("in-progress", config, data)),
     blocked: count(tabItems("blocked", config, data)),
-    initiatives: count(initiatives?.map(node => node.item) ?? null),
+    // Initiatives are never hidden as someday; only their tasks are.
+    initiatives: initiatives ? { total: initiatives.length, someday: 0 } : null,
     recent: count(tabItems("recent", config, data)),
   };
 }
