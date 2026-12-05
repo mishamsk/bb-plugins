@@ -67,7 +67,9 @@ above, `meta get`, and these writes. Nothing else can run.
 
 1. `kata meta get <ref> --json`. If the revision, attention value or message
    differs from what the page showed, nothing is written.
-2. The comment, as above. Kata returns the item's revision R1.
+2. The comment, as above. R1 is the item's revision after it, from kata's
+   output or, when kata prints none, read again with `meta get` (stopping if
+   the attention changed). A comment does not change the revision.
 3. `kata meta unset <ref> <attentionKey> --if-match <R1> --if-value=<value> --as <writeActor> --json`
    returns R2.
 4. `kata meta unset <ref> <attentionMessageKey> --if-match <R2> --as <writeActor> --json`,
