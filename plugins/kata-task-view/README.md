@@ -1,0 +1,156 @@
+# Kata task view for BB
+
+Author: [mishamsk](https://github.com/mishamsk)
+
+A **Tasks** page in BB's navigation for task-level Kata work across your
+projects:
+
+- **Ready**: what `kata ready` offers, minus hidden projects and labels.
+- **In progress**: open items with an owner, grouped by owner.
+- **Blocked**: items flagged for attention and items with an open blocker, with
+  the reason and the blocking items.
+- **By initiative**: each initiative in your chosen lanes, its children and
+  grandchildren, open and closed counts, and the bb thread coordinating it.
+- **Recent**: items closed in the last few days, with the close reason,
+  message, evidence kinds and who closed them.
+
+Every row shows priority, ref, title, owner, labels, the attention flag,
+open blockers, the parent and when it last changed. Selecting a row opens its
+detail: body, comments, links and recent activity. Rows group by project or by
+initiative, someday items stay hidden unless you show them, and the page keeps
+your grouping, toggles and density per browser. `j`/`k` or the arrow keys move
+between rows, Enter opens one, and Esc closes the detail.
+
+The page is read-only on Kata except for two writes on items that need you:
+**Comment** and **Resolve** (see [Writes](#writes)). Without `writeActor` it
+writes nothing at all.
+
+## Data contract
+
+Your Kata conventions are plugin settings; nothing about your projects is built
+in.
+
+| Requirement | Settings and Kata reads |
+| --- | --- |
+| Projects shown | Every active project except `excludedProjects`. Items there are never rows, but still name a row's parent or initiative. |
+| Hidden items | Items with any of `excludedLabels`. Items whose `somedayKey` is set (to anything but `false`) are hidden until you turn on Someday. |
+| Sorting | Priority ascending (0 first, unset last), then most recently updated. |
+| Ready | `kata ready --all`. Kata already leaves someday items out. |
+| In progress | Open items (`kata list --all --status open`) with an owner. |
+| Blocked | Open items whose `attentionKey` is one of `attentionValues`, with the reason from `attentionMessageKey`, plus open items with a blocker Kata does not report closed. |
+| By initiative | Open items in `initiativeProject` (with `initiativeLabel`, when set) whose `laneKey` is one of `initiativeLaneValues`, in that order. Children and grandchildren come from parent links in the open list; counts from Kata's child counts. `threadKey` names the coordinating bb thread. |
+| Initiative of an item | Its nearest ancestor in `initiativeProject`; without that setting, its topmost known ancestor. |
+| Recent | Per shown project, `kata list --status closed` (newest updated first, 200 rows) cut at `recentDays`, joined with `kata audit closes` for the reason, message, evidence kinds and actor. Kata reports evidence kinds (commit, pr, test), not their values. |
+| Detail | `kata show <ref>`, plus `kata digest --project-id <id> --since <recentDays>d` filtered to the item for Activity. The kata CLI cannot list one item's events, so Activity covers only the recent window. |
+
+Each tab reads only what it needs when you open it. When part of a tab cannot
+be read, the page says so instead of showing it as empty.
+
+## Writes
+
+Comment and Resolve show only on items flagged with one of `attentionValues`,
+and only when `writeActor`, `attentionKey` and `attentionValues` are set. The
+plugin checks every kata call against a fixed table before it starts: the reads
+above, `meta get`, and these writes. Nothing else can run.
+
+**Comment**
+
+1. `kata meta get <ref> --json`. If the item is no longer flagged, nothing is
+   written.
+2. `kata comment <ref> --body=<text> --as <writeActor> --idempotency-key bb-ktv-<id> --json`
+
+**Resolve** first lists exactly what it will write and asks you to confirm.
+
+1. `kata meta get <ref> --json`. If the revision, attention value or message
+   differs from what the page showed, nothing is written.
+2. The comment, as above. Kata returns the item's revision R1.
+3. `kata meta unset <ref> <attentionKey> --if-match <R1> --if-value=<value> --as <writeActor> --json`
+   returns R2.
+4. `kata meta unset <ref> <attentionMessageKey> --if-match <R2> --as <writeActor> --json`,
+   when there was a message.
+
+A Kata conflict (exit 5) means the item changed. Before the comment, nothing is
+written; after it, the page says the comment was posted and the attention was
+not cleared. A retry after Kata did not answer reuses the idempotency key, so
+the comment is posted once. Writes run one at a time and are never cancelled
+once started. Logs name the command, the item and the outcome, never the text.
+
+## Settings
+
+Every value about your setup defaults to empty; a feature whose settings are
+empty hides itself. Without `kataServer` the page shows a setup card; By
+initiative shows its own until its settings are set.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `kataExecutable` | `kata` | Path to kata. The bb server's PATH may not include your version manager, so an absolute path is safest. |
+| `kataServer` | | Kata daemon address, set as `KATA_SERVER`: an `https://` URL, or `unix:///absolute/path` for a local daemon's socket. Required. |
+| `kataAuthToken` | | Secret. Sets `KATA_AUTH_TOKEN` when set. |
+| `kataEnv` | | Secret. Extra `KEY=VALUE` entries for kata, separated by `;`. |
+| `kataTimeoutSeconds` | 20 | Time limit for each kata call (5–120). |
+| `cacheSeconds` | 60 | How long Kata data is cached (5–3600). Projects are cached for 10 minutes. |
+| `excludedProjects` | | Comma-separated projects never shown as rows. |
+| `excludedLabels` | | Comma-separated labels; items with any of them are always hidden. |
+| `initiativeProject` | | Project that holds initiatives. By initiative needs it. |
+| `initiativeLabel` | | Label that marks initiatives; empty takes every item in the lanes. |
+| `laneKey`, `initiativeLaneValues` | | Lane key, and the comma-separated lanes By initiative shows, in order. Both needed for By initiative. |
+| `threadKey` | | Key holding the coordinator's bb thread id. |
+| `attentionKey`, `attentionValues`, `attentionMessageKey` | | Attention key, comma-separated values that count as blocked, and the reason key. The only keys Resolve clears. |
+| `somedayKey` | | Key that parks an item. |
+| `recentDays` | 7 | Window for Recent, the closed toggle and Activity (1–30). |
+| `writeActor` | | Kata actor that writes run as (`--as`). Empty keeps the page read-only. |
+
+```sh
+P=kata-task-view
+bb plugin config $P set kataServer <https://kata-host or unix:///path/to/socket>
+bb plugin config $P set kataExecutable /absolute/path/to/kata
+bb plugin config $P set excludedProjects <project>
+bb plugin config $P set excludedLabels <label>
+bb plugin config $P set initiativeProject <project>
+bb plugin config $P set initiativeLabel <label>
+bb plugin config $P set laneKey <key>
+bb plugin config $P set initiativeLaneValues <value>,<value>
+bb plugin config $P set threadKey <key>
+bb plugin config $P set attentionKey <key>
+bb plugin config $P set attentionValues <value>,<value>
+bb plugin config $P set attentionMessageKey <key>
+bb plugin config $P set somedayKey <key>
+bb plugin config $P set writeActor <actor>
+```
+
+The Kata connection settings are this plugin's own: set them again even when
+Mission control already has them.
+
+### Kata connection
+
+The connection follows the same rules as Mission control. kata has no option
+to stop it from starting a daemon, so the plugin requires `kataServer`, always
+sets it as `KATA_SERVER` (over `kataEnv` too) and drops `KATA_DAEMON`. For a
+local daemon, run `kata daemon locate` and use its `unix:///` address.
+
+Kata calls run one at a time. Once a call finds Kata unavailable, the rest of
+that read stops waiting for it; a whole read also stops after three kata time
+limits (at least 30 seconds). `KATA_HTTP_TIMEOUT` is set under the call's time
+limit unless `kataEnv` sets it. When kata fails with "timed out while
+connecting", the call is retried once with `GODEBUG=netdns=go`, and that
+fallback is kept for the connection until the plugin reloads; a `GODEBUG` in
+`kataEnv` always wins. The retry is safe for writes: kata had not reached the
+daemon. `kataAuthToken`, `kataEnv` and other credentials in kata's environment
+are removed from any error text the page shows or the plugin logs.
+
+When Kata is unreachable, each list keeps its last complete copy and the page
+says how old it is. Copies are tied to the settings they were read with.
+
+## Agents
+
+Agents get the `kata-task-view` skill. They read a tab with:
+
+```sh
+echo '{"tab":"blocked"}' > /tmp/tab.json
+bb plugin rpc call kata-task-view view --input-file /tmp/tab.json --json
+```
+
+## Requirements
+
+- BB 0.51 or later.
+- kata 0.24 or later on the bb server machine.
