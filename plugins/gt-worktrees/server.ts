@@ -77,7 +77,30 @@ export default function plugin(bb: BbPluginApi) {
     for (const id of ids) await kv.delete(pendingPrefix + id);
     if (ids.length > 0) notifyPending();
   }
-  bb.background.schedule("expire-pending", "17 * * * *", async () => { await listPending(); });
+  /**
+   * Unpublished branches are usually merged by pushing them straight to the default branch, so re-check each one:
+   * a branch origin's default now contains is deleted (tip unchanged, checked out nowhere), and a gone branch drops its item.
+   */
+  async function settleMergedPending() {
+    for (const item of await listPending()) {
+      if (item.kind !== "unpublished-branch") continue;
+      try {
+        const options: HostOptions = { hostId: item.hostId, timeoutMs: 120000 };
+        const state = await client.call("branchState", { repoPath: item.repoPath, branch: item.branch, checkMerged: true }, options);
+        if (!state.local) { await dropPending([item.id]); await kv.delete(provenancePrefix + item.environmentId); continue; }
+        if (!state.oid || !state.merged || state.checkedOut) continue;
+        const deleted = await client.call("deleteBranch", { repoPath: item.repoPath, branch: item.branch, oid: state.oid, remote: "any" }, options);
+        if (!deleted.deleted) continue;
+        await dropPending([item.id]);
+        await kv.delete(provenancePrefix + item.environmentId);
+        bb.log.info(`${deleted.message} Reason: origin's default branch contains its tip.`);
+      } catch (error) {
+        bb.log.warn(`Could not re-check pending branch ${item.branch}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+  // Listing stays cheap for the plugins that poll it; the hourly sweep does the remote checks.
+  bb.background.schedule("expire-pending", "17 * * * *", settleMergedPending);
 
   /** PR state from bb's pull request plugin while the workspace exists; head commit and fallback from gh. */
   async function pullRequestInfo(environment: PluginEnvironmentProviderRemoveContext["environment"], resource: Resource, options: HostOptions, log: Log): Promise<PullRequest> {
@@ -106,8 +129,8 @@ export default function plugin(bb: BbPluginApi) {
   async function settleBranch(target: Target, pullRequest: PullRequest, options: HostOptions, log: Log): Promise<PendingItem | null> {
     const { resource } = target;
     const provenanceKey = provenancePrefix + target.environmentId;
-    const state = await client.call("branchState", { repoPath: resource.repoPath, branch: resource.branch }, options);
     const origin = branchOrigin(resource);
+    const state = await client.call("branchState", { repoPath: resource.repoPath, branch: resource.branch, checkMerged: origin !== "existing" }, options);
     const decision = decideBranch(origin, pullRequest, state, (await settings.get()).githubLogin);
     if (decision.action === "delete" && state.oid) {
       const deleted = await client.call("deleteBranch", { repoPath: resource.repoPath, branch: resource.branch, oid: state.oid, remote: decision.remote }, options);

@@ -204,7 +204,7 @@ const resource: Resource = { version: 1, createdWorktree: true, createdBranch: t
   path: "/repo/.worktrees/bb-topic", repoPath: "/repo", hostId: "host-test", threadId: "thr_test" };
 const tip = "a".repeat(40), prHead = "b".repeat(40), remoteTip = "c".repeat(40);
 const cleanWorktree: WorktreeState = { registered: true, exists: true, isMain: false, dirtyCount: 0, dirty: [] };
-const goneRemote: BranchState = { local: true, oid: tip, checkedOut: false, remote: "absent", remoteOids: [] };
+const goneRemote: BranchState = { local: true, oid: tip, checkedOut: false, remote: "absent", remoteOids: [], merged: false };
 const pr = (state: PullRequest["state"], headOid: string | null = null, author: string | null = null): PullRequest =>
   ({ state, headOid, number: state === "none" || state === "unknown" ? null : 7, url: null, author });
 
@@ -250,6 +250,11 @@ test("remove decision table", () => {
     ["created", pr("merged", prHead), {}, "pending:branch-differs-from-pull-request"],
     ["fetched", pr("merged", prHead), {}, "pending:branch-differs-from-pull-request"],
     ["created", pr("closed"), {}, "pending:branch-differs-from-pull-request"],
+    // Fast-forwarded or rebased onto origin's default branch: nothing is lost, except an open PR is still kept.
+    ["created", pr("none"), { merged: true }, "delete:any"],
+    ["fetched", pr("closed", prHead), { merged: true, remote: "unknown" }, "delete:any"],
+    ["created", pr("open", null, "developer"), { merged: true }, "keep"],
+    ["existing", pr("none"), { merged: true }, "keep"],
     ["created", pr("none"), {}, "pending:unpublished-branch"],
     ["fetched", pr("none"), {}, "pending:unpublished-branch"],
   ];
@@ -277,7 +282,9 @@ test("remove decision table", () => {
 });
 
 type Answer = unknown | ((input: Record<string, unknown>) => unknown);
-function fakeProvider(answers: Record<string, Answer> = {}, options: { plan?: Partial<Plan>; created?: object; pullRequestRow?: unknown; githubLogin?: string } = {}) {
+function fakeProvider(answers: Record<string, Answer> = {}, options: { plan?: Partial<Plan>; created?: object; pullRequestRow?: unknown; githubLogin?: string;
+  /** Answers every host call, such as the real host entry against a throwaway repository. */
+  host?: (method: string, input: unknown) => Promise<unknown> } = {}) {
   const calls: string[] = [];
   const inputs: { method: string; input: Record<string, unknown> }[] = [];
   const { bb, harness } = createFakePluginHost({
@@ -291,6 +298,7 @@ function fakeProvider(answers: Record<string, Answer> = {}, options: { plan?: Pa
     experimental_callHostRpc: async ({ method, input }) => {
       calls.push(method);
       inputs.push({ method, input: input as Record<string, unknown> });
+      if (options.host) return options.host(method, input);
       if (method === "locate") return { cwd: options.plan?.cwd ?? "/repo", path: options.plan?.existing ? options.plan.path ?? "/repo/.worktrees/topic" : null };
       if (method === "plan") return { ...(input as object), cwd: "/repo", path: options.plan?.existing ? "/repo/.worktrees/topic" : null, existing: false, reuseBranch: false, remoteBranch: "absent", ...options.plan };
       if (method === "create") return { path: "/repo/.worktrees/topic", branch: (input as { plan: { branch: string } }).plan.branch, output: "", repoPath: "/repo", createdWorktree: true, branchOrigin: "created", ...options.created };
@@ -572,4 +580,46 @@ test("\"Must already exist\" needs a branch name and a refused plan creates noth
     assert.match(result.status === "failed" ? result.message : "", /does not exist locally or on any remote; nothing was created/);
     assert.deepEqual(claims, []);
   } finally { await missing.harness.lifecycle.dispose(); }
+});
+
+/** The plugin against the real host entry and a repository with an origin, with a commit on a branch bb created. */
+async function mergedBranchSetup() {
+  const { root, repo, other } = await repositoryWithOrigin();
+  const host = experimental_createHostEntryHarness(hostEntry);
+  const fake = fakeProvider({}, { host: (method, input) => host.experimental_call(method as never, input as never) });
+  const plan = await host.experimental_call("plan", { sourcePath: repo, executable: "gt", branch: "bb/topic", baseBranch: "" });
+  const created = await host.experimental_call("create", { plan, operationId: "topic" });
+  await git(created.path, "commit", "-q", "--allow-empty", "-m", "topic work");
+  const retire = () => fake.provider.remove(removeContext({ ...resource, branchOrigin: "created", path: created.path, repoPath: created.repoPath }));
+  const localBranch = async () => (await git(repo, "branch", "--list", "bb/topic")).trim();
+  const dispose = async () => { await fake.harness.lifecycle.dispose(); await host.experimental_dispose(); await rm(root, { recursive: true, force: true }); };
+  return { repo, other, created, fake, retire, localBranch, dispose };
+}
+
+test("a branch fast-forwarded into origin's default branch is deleted on retire", async () => {
+  const { other, created, fake, retire, localBranch, dispose } = await mergedBranchSetup();
+  try {
+    // Merged by pushing straight to main, which then moves on in another clone, so the plugin fetches the new tip.
+    await git(created.path, "push", "-q", "origin", "bb/topic:main");
+    await git(other, "pull", "-q", "--ff-only", "origin", "main");
+    await git(other, "commit", "-q", "--allow-empty", "-m", "later work");
+    await git(other, "push", "-q", "origin", "main");
+    assert.deepEqual(await retire(), { status: "removed" });
+    assert.equal(await localBranch(), "");
+    assert.deepEqual(await fake.pending(), []);
+  } finally { await dispose(); }
+});
+
+test("the hourly sweep deletes an unpublished branch once origin's default branch contains it", async () => {
+  const { repo, fake, retire, localBranch, dispose } = await mergedBranchSetup();
+  try {
+    await retire();
+    assert.deepEqual((await fake.pending()).map(item => item.kind), ["unpublished-branch"]);
+    await fake.harness.runSchedule("expire-pending");
+    assert.deepEqual((await fake.pending()).map(item => item.kind), ["unpublished-branch"]);
+    await git(repo, "push", "-q", "origin", "bb/topic:main");
+    await fake.harness.runSchedule("expire-pending");
+    assert.deepEqual(await fake.pending(), []);
+    assert.equal(await localBranch(), "");
+  } finally { await dispose(); }
 });

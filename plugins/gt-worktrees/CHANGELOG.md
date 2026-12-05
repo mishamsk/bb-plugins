@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 Author: @mishamsk
 
@@ -20,6 +20,7 @@ Author: @mishamsk
 - Record whether a branch was created, fetched by gt from a remote, or already local; fetched branches follow the same safe-delete rules as created ones, and local branches stay untouched.
 - Keep local branches with open pull requests by default. With a GitHub login configured, branches eligible for cleanup with open PRs by other authors follow the remote tip check.
 - Add a "Must already exist" option (`requireExisting` input) that checks out an existing local or remote branch and fails instead of creating a new one.
+- Delete a created or fetched local branch whose tip origin's default branch already contains, such as one merged by pushing it straight to the default branch, instead of listing it as unpublished. The hourly pending sweep re-checks unpublished-branch items the same way and drops items whose branch is already gone.
 
 ## 0.1.0
 

@@ -42,12 +42,16 @@ deleted, bb retires it (unarchiving first cancels that). Remotes are never chang
 - A local branch that existed before the create is never touched. One the
   create made new, or that gt made from a remote branch, is deleted
   automatically when a remote has the same tip, or when its PR is merged or
-  closed, the remote branch is gone and the tip is the PR head. Keep branches
+  closed, the remote branch is gone and the tip is the PR head, or when it has
+  no open PR and origin's default branch already contains its tip (merged by a
+  fast-forward or rebase push). Keep branches
   with open PRs when no GitHub login is configured, the author matches the
   configured login, or the author is unknown. An unknown PR state also keeps
   the branch. Other open PRs follow the same-tip rule.
 - A differing remote or PR tip, or no PR and no remote branch, keeps the branch
   and adds a pending item. Items expire after seven days, keeping everything.
+  Hourly, an unpublished-branch item whose tip has since landed on origin's
+  default branch is deleted and dropped, as is one whose branch is gone.
 - Pending items: `bb plugin rpc call gt-worktrees pendingItems` lists them;
   `resolvePendingItem` with `{"id":"…","action":"keep|delete|force-delete|dismiss"}`
   resolves one (each item lists its allowed actions). Only resolve when the user

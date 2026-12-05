@@ -54,7 +54,7 @@ export function decideWorktree(resource: Resource | null, state: WorktreeState |
 
 export type BranchDecision =
   | { action: "keep"; reason: string }
-  | { action: "delete"; remote: "absent" | "matches"; reason: string }
+  | { action: "delete"; remote: "absent" | "matches" | "any"; reason: string }
   | { action: "pending"; kind: Exclude<PendingKind, "uncommitted-worktree">; reason: string };
 
 /**
@@ -65,6 +65,8 @@ export function decideBranch(origin: BranchOrigin, pullRequest: PullRequest, sta
   if (origin === "existing") return { action: "keep", reason: "it existed locally before bb created the worktree" };
   if (!state.local || !state.oid) return { action: "keep", reason: "it no longer exists locally" };
   if (state.checkedOut) return { action: "keep", reason: "it is checked out in another worktree" };
+  // Merged by a fast-forward or rebase push to the default branch: the tip is on origin, so deleting loses nothing.
+  if (state.merged && pullRequest.state !== "open") return { action: "delete", remote: "any", reason: "origin's default branch contains its tip" };
   if (pullRequest.state === "unknown") return { action: "keep", reason: "its pull request state could not be determined" };
   if (pullRequest.state === "open") {
     if (!pullRequest.author) return { action: "keep", reason: "its pull request is open and its author is unknown" };
