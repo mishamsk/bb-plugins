@@ -51,8 +51,8 @@ function AccountCard({ account, now }: { account: UsageAccount; now: number }) {
 }
 
 export function UsagePanel({ data, isLoading, error, now }: { data: ProviderUsage | undefined; isLoading: boolean; error: string | null; now: number }) {
-  if (isLoading && !data) return <Panel><SkeletonRows rows={4} /></Panel>;
-  if (!data) return error ? <ErrorBanner title="Provider usage could not be read">{error}</ErrorBanner> : null;
+  if (!data && error && !isLoading) return <ErrorBanner title="Provider usage could not be read">{error}</ErrorBanner>;
+  if (!data) return <Panel><SkeletonRows rows={4} /></Panel>;
   return <div className="space-y-2">
     {data.errors.length > 0 ? <ErrorBanner tone="warning" title="Some usage sources failed">{data.errors.join("; ")}</ErrorBanner> : null}
     <Panel className="@container/usage overflow-hidden">

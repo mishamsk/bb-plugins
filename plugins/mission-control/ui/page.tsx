@@ -155,7 +155,8 @@ export function MissionControlPage() {
         </section>
         <section className="@container/disk min-w-0 @min-[900px]:col-span-2" aria-label="Disk">
           <SectionLabel>Disk</SectionLabel>
-          <DiskPanel data={disk.data} isLoading={disk.isLoading} now={now} onRefreshMachine={refreshMachine} refreshingMachines={refreshingMachines} />
+          <DiskPanel data={disk.data} error={disk.error?.message ?? null} now={now} onRefreshMachine={refreshMachine}
+            onRetry={() => void disk.refetch()} refreshingMachines={refreshingMachines} />
         </section>
       </div>
     </div>

@@ -51,12 +51,18 @@ export function DiskCard({ machine, now, onRefresh, refreshing }: { machine: Mac
   </Panel>;
 }
 
-export function DiskPanel({ data, isLoading, now, onRefreshMachine, refreshingMachines }: {
-  data: DiskUsage | undefined; isLoading: boolean; now: number;
-  onRefreshMachine: (label: string) => void; refreshingMachines: ReadonlySet<string>;
+export function DiskPanel({ data, error, now, onRefreshMachine, onRetry, refreshingMachines }: {
+  data: DiskUsage | undefined; error: string | null; now: number;
+  onRefreshMachine: (label: string) => void; onRetry: () => void; refreshingMachines: ReadonlySet<string>;
 }) {
-  if (isLoading && !data) return <div className="grid gap-3 @min-[34rem]/disk:grid-cols-2"><Panel className="p-4"><Skeleton className="h-24" /></Panel><Panel className="p-4"><Skeleton className="h-24" /></Panel></div>;
-  if (!data) return null;
+  // Without data the read either failed or has not finished (a hidden page cancels it), never "nothing".
+  if (!data && error) {
+    return <div className="space-y-2">
+      <ErrorBanner title="Disk usage could not be read">{error}</ErrorBanner>
+      <button type="button" onClick={onRetry} className="text-xs font-medium text-foreground underline underline-offset-2">Retry</button>
+    </div>;
+  }
+  if (!data) return <div className="grid gap-3 @min-[30rem]/disk:grid-cols-2"><Panel className="p-4"><Skeleton className="h-24" /></Panel><Panel className="p-4"><Skeleton className="h-24" /></Panel></div>;
   if (data.machines.length === 0) {
     return <SetupCard title="Add machines to watch disk space" settings={[]}>
       <p>Set <code className="font-mono text-foreground">diskMachines</code> to a JSON list of machines and their rex host labels.</p>
