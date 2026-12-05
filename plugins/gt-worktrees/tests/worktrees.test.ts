@@ -251,9 +251,12 @@ test("remove decision table", () => {
     ["fetched", pr("merged", prHead), {}, "pending:branch-differs-from-pull-request"],
     ["created", pr("closed"), {}, "pending:branch-differs-from-pull-request"],
     // Fast-forwarded or rebased onto origin's default branch: nothing is lost, except an open PR is still kept.
-    ["created", pr("none"), { merged: true }, "delete:any"],
-    ["fetched", pr("closed", prHead), { merged: true, remote: "unknown" }, "delete:any"],
+    ["created", pr("none"), { merged: true }, "delete:merged"],
+    ["fetched", pr("closed", prHead), { merged: true, remote: "unknown" }, "delete:merged"],
     ["created", pr("open", null, "developer"), { merged: true }, "keep"],
+    ["created", pr("unknown"), { merged: true }, "keep"],
+    // Origin unreachable: still unpublished.
+    ["created", pr("none"), { merged: null }, "pending:unpublished-branch"],
     ["existing", pr("none"), { merged: true }, "keep"],
     ["created", pr("none"), {}, "pending:unpublished-branch"],
     ["fetched", pr("none"), {}, "pending:unpublished-branch"],
@@ -586,14 +589,19 @@ test("\"Must already exist\" needs a branch name and a refused plan creates noth
 async function mergedBranchSetup() {
   const { root, repo, other } = await repositoryWithOrigin();
   const host = experimental_createHostEntryHarness(hostEntry);
-  const fake = fakeProvider({}, { host: (method, input) => host.experimental_call(method as never, input as never) });
+  const hooks: { beforeHost?: (method: string) => Promise<void> } = {};
+  const fake = fakeProvider({}, { host: async (method, input) => {
+    await hooks.beforeHost?.(method);
+    // gh cannot read a throwaway repository: report no pull request.
+    return method === "githubPullRequest" ? noPullRequest : host.experimental_call(method as never, input as never);
+  } });
   const plan = await host.experimental_call("plan", { sourcePath: repo, executable: "gt", branch: "bb/topic", baseBranch: "" });
   const created = await host.experimental_call("create", { plan, operationId: "topic" });
   await git(created.path, "commit", "-q", "--allow-empty", "-m", "topic work");
   const retire = () => fake.provider.remove(removeContext({ ...resource, branchOrigin: "created", path: created.path, repoPath: created.repoPath }));
   const localBranch = async () => (await git(repo, "branch", "--list", "bb/topic")).trim();
   const dispose = async () => { await fake.harness.lifecycle.dispose(); await host.experimental_dispose(); await rm(root, { recursive: true, force: true }); };
-  return { repo, other, created, fake, retire, localBranch, dispose };
+  return { repo, other, created, fake, hooks, retire, localBranch, dispose };
 }
 
 test("a branch fast-forwarded into origin's default branch is deleted on retire", async () => {
@@ -611,13 +619,29 @@ test("a branch fast-forwarded into origin's default branch is deleted on retire"
 });
 
 test("the hourly sweep deletes an unpublished branch once origin's default branch contains it", async () => {
-  const { repo, fake, retire, localBranch, dispose } = await mergedBranchSetup();
+  const { repo, fake, hooks, retire, localBranch, dispose } = await mergedBranchSetup();
   try {
     await retire();
-    assert.deepEqual((await fake.pending()).map(item => item.kind), ["unpublished-branch"]);
+    const [item] = await fake.pending();
+    assert.equal(item!.kind, "unpublished-branch");
     await fake.harness.runSchedule("expire-pending");
-    assert.deepEqual((await fake.pending()).map(item => item.kind), ["unpublished-branch"]);
+    assert.deepEqual((await fake.pending()).map(entry => entry.id), [item!.id]);
     await git(repo, "push", "-q", "origin", "bb/topic:main");
+
+    // A branch moved away from the recorded tip is kept, even onto a merged commit.
+    await git(repo, "branch", "-f", "bb/topic", "main");
+    await fake.harness.runSchedule("expire-pending");
+    assert.deepEqual((await fake.pending()).map(entry => entry.id), [item!.id]);
+    await git(repo, "branch", "-f", "bb/topic", item!.branchOid!);
+
+    // Keep chosen while the sweep is checking: the branch stays.
+    hooks.beforeHost = async method => { if (method === "mergedBranches") await fake.resolve(item!.id, "keep"); };
+    await fake.harness.runSchedule("expire-pending");
+    hooks.beforeHost = undefined;
+    assert.deepEqual(await fake.pending(), []);
+    assert.equal(await localBranch(), "bb/topic");
+
+    await fake.bb.storage.kv.set(`pending/${item!.id}`, item);
     await fake.harness.runSchedule("expire-pending");
     assert.deepEqual(await fake.pending(), []);
     assert.equal(await localBranch(), "");

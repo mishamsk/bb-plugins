@@ -88,8 +88,13 @@ export const hostContract = defineRpcContract({
   },
   branchState: { input: repoBranch.extend({ checkMerged: z.boolean().optional() }).strict(), output: branchStateSchema },
   deleteBranch: {
-    input: repoBranch.extend({ oid: z.string().min(1), remote: z.enum(["absent", "matches", "any"]) }).strict(),
+    input: repoBranch.extend({ oid: z.string().min(1), remote: z.enum(["absent", "matches", "merged", "any"]) }).strict(),
     output: z.object({ deleted: z.boolean(), message: z.string() }).strict(),
+  },
+  /** Branches still at their `oid`, checked out nowhere, whose tip origin's default branch contains; and branches gone locally. */
+  mergedBranches: {
+    input: z.object({ repoPath: z.string().min(1), branches: z.array(z.object({ branch: z.string().min(1), oid: z.string().min(1) }).strict()) }).strict(),
+    output: z.object({ merged: z.array(z.string()), gone: z.array(z.string()) }).strict(),
   },
   githubPullRequest: {
     input: repoBranch,

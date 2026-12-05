@@ -51,7 +51,7 @@ is pushed and no remote branch is deleted.
 | Branch existed locally before bb | — | never touched |
 | PR state or remote unknown, or branch checked out elsewhere | — | kept |
 | Open PR by your configured GitHub login, by an unknown author, or with no login configured | — | kept |
-| No open PR, tip already on origin's default branch (merged by fast-forward or rebase push) | — | deleted |
+| PR state known and not open, tip already on origin's default branch (merged by fast-forward or rebase push) | — | deleted |
 | Open PR by someone else, remote branch not found | — | kept |
 | On a remote with the same tip (`git ls-remote`), including someone else's open PR | — | deleted |
 | On a remote with a different tip | — | kept, pending: keep / force delete |
@@ -62,8 +62,11 @@ is pushed and no remote branch is deleted.
 PR state comes from bb's GitHub pull request plugin, read before the worktree
 is removed; the PR head commit, author (and the fallback state) come from the
 machine's `gh`. Whether origin's default branch contains the tip comes from
-`git ls-remote --symref origin HEAD`; if that commit is missing locally, the
-plugin fetches only that branch into its remote-tracking ref. Environments created before branch origins were recorded treat
+`git ls-remote --symref origin HEAD`, checked again right before deleting; if
+that commit is missing locally, the plugin fetches its objects without changing
+any local ref. An unreachable origin keeps the branch. Commits are recoverable
+only while origin's default branch keeps them: a later force-push that drops
+them is yours to undo. Environments created before branch origins were recorded treat
 their branch as created only if they recorded it as created.
 
 By default, branches with open PRs are kept. Set your GitHub login to let the
@@ -90,10 +93,14 @@ the shapes; `bb plugin rpc inspect gt-worktrees` prints them. Each item lists
 the actions it accepts. Every change publishes a realtime `plugin-signal` on
 channel `pending-items`.
 
-Every hour the plugin re-checks unpublished-branch items: once origin's
-default branch contains the branch's tip, it deletes the branch (if it is
-checked out nowhere) and drops the item; an item whose branch is already gone
-is dropped too. Listing items never contacts a remote.
+Every hour the plugin re-checks unpublished-branch items of created or
+fetched branches. It deletes the branch and drops the item only while the
+branch is still at the item's recorded tip, is checked out nowhere, origin's
+default branch contains that tip, its PR follows the rules in the table (an
+unknown or protected open PR keeps it), and the item is still pending right
+before the delete. An item whose branch is already gone is dropped. Local
+checks come first, only origin is asked, and a run that hits its time limit
+leaves the rest for the next hour. Listing items never contacts a remote.
 
 - `keep` and `dismiss` leave everything and drop the item.
 - `delete` on an unpublished branch deletes it if its tip is unchanged, it is

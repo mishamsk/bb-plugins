@@ -11,6 +11,8 @@ type Context = CreateContext | PluginEnvironmentProviderRestoreContext<{ gitChec
 const launchPrefix = "launch/";
 const provenancePrefix = "provenance/";
 const pendingPrefix = "pending/";
+/** How long one hourly sweep may spend re-checking pending branches. */
+const sweepBudgetMs = 10 * 60 * 1000;
 /** A create that is about to run gt: what it will make, so a retry or a removal finds the worktree gt places for `branch`. */
 const launchSchema = z.object({
   createdWorktree: z.boolean(), branchOrigin: branchOriginSchema,
@@ -78,26 +80,56 @@ export default function plugin(bb: BbPluginApi) {
     if (ids.length > 0) notifyPending();
   }
   /**
-   * Unpublished branches are usually merged by pushing them straight to the default branch, so re-check each one:
-   * a branch origin's default now contains is deleted (tip unchanged, checked out nowhere), and a gone branch drops its item.
+   * Unpublished branches are usually merged by pushing them straight to the default branch, so the hourly sweep
+   * re-checks them. A branch is deleted only while it is still at the item's recorded tip, checked out nowhere,
+   * contained in origin's default branch, and its pull request allows it by the retire rules; a gone branch drops its item.
+   * Each run is time-bounded; items it does not reach wait for the next run.
    */
+  let sweeping = false;
   async function settleMergedPending() {
-    for (const item of await listPending()) {
-      if (item.kind !== "unpublished-branch") continue;
-      try {
-        const options: HostOptions = { hostId: item.hostId, timeoutMs: 120000 };
-        const state = await client.call("branchState", { repoPath: item.repoPath, branch: item.branch, checkMerged: true }, options);
-        if (!state.local) { await dropPending([item.id]); await kv.delete(provenancePrefix + item.environmentId); continue; }
-        if (!state.oid || !state.merged || state.checkedOut) continue;
-        const deleted = await client.call("deleteBranch", { repoPath: item.repoPath, branch: item.branch, oid: state.oid, remote: "any" }, options);
-        if (!deleted.deleted) continue;
-        await dropPending([item.id]);
-        await kv.delete(provenancePrefix + item.environmentId);
-        bb.log.info(`${deleted.message} Reason: origin's default branch contains its tip.`);
-      } catch (error) {
-        bb.log.warn(`Could not re-check pending branch ${item.branch}: ${error instanceof Error ? error.message : String(error)}`);
+    if (sweeping) return;
+    sweeping = true;
+    try {
+      const deadline = Date.now() + sweepBudgetMs;
+      const groups = new Map<string, PendingItem[]>();
+      for (const item of await listPending()) {
+        if (item.kind !== "unpublished-branch" || !item.branchOid || item.branchOrigin === "existing") continue;
+        const key = JSON.stringify([item.hostId, item.repoPath]);
+        groups.set(key, [...groups.get(key) ?? [], item]);
       }
-    }
+      const { githubLogin } = await settings.get();
+      for (const items of groups.values()) {
+        if (Date.now() > deadline) break;
+        const { hostId, repoPath } = items[0]!;
+        const options: HostOptions = { hostId, timeoutMs: 120000 };
+        try {
+          const { merged, gone } = await client.call("mergedBranches", { repoPath, branches: items.map(item => ({ branch: item.branch, oid: item.branchOid! })) }, options);
+          for (const item of items.filter(entry => gone.includes(entry.branch))) {
+            await dropPending([item.id]);
+            await kv.delete(provenancePrefix + item.environmentId);
+          }
+          for (const item of items.filter(entry => merged.includes(entry.branch))) {
+            if (Date.now() > deadline) break;
+            const resource: Resource = { version: 1, createdWorktree: true, ...originFields(item.branchOrigin), branch: item.branch,
+              path: item.worktreePath, repoPath, hostId, threadId: item.threadId };
+            const pullRequest = await pullRequestInfo(null, resource, options, text => bb.log.info(text));
+            const decision = decideBranch(item.branchOrigin, pullRequest,
+              { local: true, oid: item.branchOid, checkedOut: false, remote: "absent", remoteOids: [], merged: true }, githubLogin);
+            if (decision.action !== "delete" || decision.remote !== "merged") continue;
+            // The user may have kept, restored or let the item expire meanwhile.
+            const current = await readRecord(pendingPrefix + item.id, pendingItemSchema);
+            if (!current || current.expiresAt <= Date.now() || current.branchOid !== item.branchOid) continue;
+            const deleted = await client.call("deleteBranch", { repoPath, branch: item.branch, oid: item.branchOid!, remote: "merged" }, options);
+            bb.log.info(deleted.message);
+            if (!deleted.deleted) continue;
+            await dropPending([item.id]);
+            await kv.delete(provenancePrefix + item.environmentId);
+          }
+        } catch (error) {
+          bb.log.warn(`Could not re-check pending branches in ${repoPath}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    } finally { sweeping = false; }
   }
   // Listing stays cheap for the plugins that poll it; the hourly sweep does the remote checks.
   bb.background.schedule("expire-pending", "17 * * * *", settleMergedPending);
