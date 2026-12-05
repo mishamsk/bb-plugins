@@ -114,6 +114,26 @@ export const detailSchema = z.object({
 }).strict();
 export type TaskDetail = z.infer<typeof detailSchema>;
 
+export const writeResultSchema = z.object({
+  /**
+   * `ok`: everything was written. `conflict`: the item changed first, so nothing was written.
+   * `partial`: the comment was posted but the attention was not (fully) cleared. `unknown`: Kata
+   * did not answer during a write, so whether it landed is not known. `error`: nothing was written.
+   */
+  status: z.enum(["ok", "conflict", "partial", "unknown", "error"]),
+  /** The step that stopped the write. */
+  step: z.enum(["preflight", "comment", "attention", "message"]).nullable(),
+  message: z.string(),
+  /** The item's attention as last read from Kata, when it was read. */
+  fresh: z.object({ revision: z.number(), attention: z.string().nullable(), attentionMessage: z.string().nullable() }).strict().nullable(),
+}).strict();
+export type WriteResult = z.infer<typeof writeResultSchema>;
+
+const refInput = z.string().regex(/^[A-Za-z0-9][\w.-]*#[A-Za-z0-9]+$/, "Use a Kata ref such as project#abc4");
+const bodyInput = z.string().max(20_000).refine(value => value.trim().length > 0, "Write a comment");
+/** Reused when retrying the same write, so Kata posts the comment once. */
+const requestIdInput = z.string().regex(/^[A-Za-z0-9-]{8,64}$/);
+
 /** `null` (what `bb plugin rpc call` sends without an input file) reads the cache. */
 const viewInput = z.object({
   tab: tabSchema.default("ready"),
@@ -134,5 +154,19 @@ export const rpcContract = defineRpcContract({
     input: z.object({ ref: z.string().min(1).max(200), refresh: z.boolean().default(false) }).strict(),
     output: detailSchema,
     tags: input => [tags.detail, detailTag(input.ref)],
+  },
+  comment: {
+    experimental_description: "Post a comment as the configured write actor on an item flagged for attention.",
+    input: z.object({ ref: refInput, body: bodyInput, requestId: requestIdInput }).strict(),
+    output: writeResultSchema,
+  },
+  resolve: {
+    experimental_description: "Post a comment and clear the item's attention flag and message, only if the item has not changed since it was read.",
+    input: z.object({
+      ref: refInput, body: bodyInput, requestId: requestIdInput,
+      /** The revision, attention value and message the user saw. */
+      revision: z.number().int().nonnegative(), attention: z.string().min(1), message: z.string().nullable(),
+    }).strict(),
+    output: writeResultSchema,
   },
 });

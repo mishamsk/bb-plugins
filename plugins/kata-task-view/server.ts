@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart } from "./contract.ts";
+import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
 import { KataClient, KataConnections, KataError, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
 import { buildInitiatives, classifyThread, detailLinks, issueActivity, ItemBuilder, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
 import { missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
@@ -409,6 +409,105 @@ export default async function plugin(bb: BbPluginApi) {
     });
   }
 
+  // Writes: a comment, and Resolve (the comment, then clearing the attention value and message
+  // with --if-match). They run one at a time, are never aborted once started, and check the
+  // settings generation between steps instead.
+  type WriteRequest = { kind: "comment"; ref: string; body: string; requestId: string }
+    | { kind: "resolve"; ref: string; body: string; requestId: string; revision: number; attention: string; message: string | null };
+  let writeQueue: Promise<unknown> = Promise.resolve();
+  function write(request: WriteRequest): Promise<WriteResult> {
+    const job = writeQueue.then(() => runWrite(request));
+    writeQueue = job.catch(() => {});
+    return job;
+  }
+
+  async function runWrite(request: WriteRequest): Promise<WriteResult> {
+    const run = await startRun();
+    const { config } = run;
+    const { ref } = request;
+    if (!writesEnabled(config)) {
+      return { status: "error", step: null, message: "Writes are off: set writeActor, attentionKey and attentionValues.", fresh: null };
+    }
+    const kata = new KataClient(config, kataConnections);
+    const freshOf = (meta: { revision: number; metadata: Record<string, string> }) => ({
+      revision: meta.revision,
+      attention: meta.metadata[config.attentionKey]?.trim() || null,
+      attentionMessage: config.attentionMessageKey ? meta.metadata[config.attentionMessageKey]?.trim() || null : null,
+    });
+    let posted = false;
+    let fresh: WriteResult["fresh"] = null;
+    const log = (step: string, outcome: string) => bb.log.info(`kata ${request.kind} ${ref}: ${step} ${outcome}`);
+    const stop = (step: NonNullable<WriteResult["step"]>, error: unknown): WriteResult => {
+      const failure = failureOf(error);
+      log(step, failure.kind);
+      const timedOut = failure.kind === "daemon_unavailable" && /did not answer/i.test(failure.message);
+      if (timedOut && step !== "preflight") {
+        return { status: "unknown", step, message: `Kata did not answer, so whether the ${step === "comment" ? "comment was posted" : "attention was cleared"} is not known. Reload to check.`, fresh };
+      }
+      if (!posted) {
+        return failure.kind === "conflict"
+          ? { status: "conflict", step, message: "The item changed; nothing was written.", fresh }
+          : { status: "error", step, message: `Nothing was written: ${failure.message}`, fresh };
+      }
+      return {
+        status: "partial", step, fresh,
+        message: failure.kind === "conflict"
+          ? "Comment posted; attention not cleared because the item changed."
+          : `Comment posted; attention not cleared: ${failure.message}`,
+      };
+    };
+    const settingsChanged = (step: NonNullable<WriteResult["step"]>) => stop(step, new KataError("failed", "the settings changed during the write"));
+    try {
+      let meta;
+      try { meta = await kata.meta(ref); } catch (error) { return stop("preflight", error); }
+      fresh = freshOf(meta);
+      const value = fresh.attention;
+      if (!value || !config.attentionValues.includes(value)) {
+        log("preflight", "not flagged");
+        return { status: "conflict", step: "preflight", message: "The item changed: it no longer needs attention. Nothing was written.", fresh };
+      }
+      if (request.kind === "resolve" && (meta.revision !== request.revision || value !== request.attention || fresh.attentionMessage !== (request.message?.trim() || null))) {
+        log("preflight", "changed");
+        return { status: "conflict", step: "preflight", message: "The item changed since it was read. Nothing was written; review it and try again.", fresh };
+      }
+      if (!isCurrent(run)) return settingsChanged("preflight");
+
+      let revision;
+      try { revision = await kata.comment(ref, request.body, request.requestId); } catch (error) { return stop("comment", error); }
+      posted = true;
+      log("comment", "posted");
+      if (request.kind === "comment") return { status: "ok", step: null, message: `Comment posted as ${config.writeActor}.`, fresh };
+
+      if (!isCurrent(run)) return settingsChanged("attention");
+      if (revision === null) {
+        // kata printed no revision: read it, and stop if the attention changed meanwhile.
+        try { meta = await kata.meta(ref); } catch (error) { return stop("attention", error); }
+        fresh = freshOf(meta);
+        if (fresh.attention !== value) return stop("attention", new KataError("conflict", "attention changed"));
+        revision = meta.revision;
+      }
+      const hadMessage = Boolean(config.attentionMessageKey && fresh.attentionMessage);
+      try { revision = await kata.unset(ref, config.attentionKey, revision, value); } catch (error) { return stop("attention", error); }
+      log("attention", "cleared");
+      fresh = { revision: revision ?? fresh.revision, attention: null, attentionMessage: fresh.attentionMessage };
+      if (hadMessage) {
+        if (!isCurrent(run)) return settingsChanged("message");
+        if (revision === null) {
+          try { revision = (await kata.meta(ref)).revision; } catch (error) { return stop("message", error); }
+        }
+        try { revision = await kata.unset(ref, config.attentionMessageKey, revision); } catch (error) { return stop("message", error); }
+        log("message", "cleared");
+        fresh = { revision: revision ?? fresh.revision, attention: null, attentionMessage: null };
+      }
+      return { status: "ok", step: null, message: `Resolved: comment posted as ${config.writeActor} and attention cleared.`, fresh };
+    } finally {
+      // Whatever happened, the item and the lists it appears in are read again.
+      details.get(ref)?.clear();
+      for (const set of [open, ready, lanes, recent]) set.clear();
+      invalidate([tags.view, detailTag(ref)]);
+    }
+  }
+
   settings.onChange(async () => {
     settingsGeneration++;
     generationAbort.abort(new Superseded());
@@ -428,6 +527,8 @@ export default async function plugin(bb: BbPluginApi) {
   bb.rpc.register(rpcContract, {
     view: ({ tab, refresh, closed }) => view(tab, refresh, closed),
     detail: ({ ref, refresh }) => detail(ref, refresh),
+    comment: ({ ref, body, requestId }) => write({ kind: "comment", ref, body, requestId }),
+    resolve: input => write({ kind: "resolve", ...input }),
   }, { experimental_discoverable: true });
 
 }
