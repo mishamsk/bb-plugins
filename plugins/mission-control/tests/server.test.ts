@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import type { MissionSnapshot } from "../contract.ts";
+import type { MissionSnapshot, ProviderUsage } from "../contract.ts";
 import plugin from "../server.ts";
 
 const fixtures = fileURLToPath(new URL("./fixtures/", import.meta.url));
@@ -19,6 +19,7 @@ const threadRow = (id: string, fields: Record<string, unknown>) => ({
 test("serves the board, usage and disk through the plugin's RPC methods", async () => {
   const dir = mkdtempSync(join(tmpdir(), "mission-control-"));
   const kataLog = join(dir, "kata.log");
+  const usageCalls: { method: string; input: unknown }[] = [];
   const { bb, harness } = createFakePluginHost({
     pluginId: "mission-control",
     settings: {
@@ -34,6 +35,24 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
       threads: {
         list: async () => [threadRow("thr_alpha", { hasPendingInteraction: true, status: "active", runtime: { displayStatus: "active", failure: null } })],
         interactions: { list: async () => [{ id: "int_1", payload: { kind: "question", questions: [{ question: "Ship on Friday?" }] } }] },
+      },
+      plugins: {
+        experimental_discoverRpc: async () => [{ pluginId: "provider-one", method: "provider-usage.v1.listResources" }],
+        callRpc: async ({ method, input: raw }: { method: string; input?: unknown }) => {
+          const input = (raw ?? {}) as { resourceId?: string };
+          usageCalls.push({ method, input });
+          if (method.endsWith("listResources")) return { resources: [
+            { id: "one-alpha", accountKey: "acct-1", providerId: "one", label: "One", scope: { kind: "host", hostName: "Alpha" } },
+            { id: "one-beta", accountKey: "acct-1", providerId: "one", label: "One", scope: { kind: "host", hostName: "Beta" } },
+            { id: "one-gamma", accountKey: null, providerId: "one", label: "One", scope: { kind: "host", hostName: "Gamma" } },
+          ] };
+          if (input.resourceId === "one-gamma") {
+            return { accountKey: null, observedAt: null, usage: { status: "unauthenticated", plan: null, accountEmail: "someone@example.com", planLabel: null } };
+          }
+          const observedAt = input.resourceId === "one-alpha" ? 2000 : 1000;
+          return { accountKey: "acct-1", observedAt, usage: { status: "ok", plan: null, accountEmail: "someone@example.com", planLabel: "Team",
+            windows: [{ kind: "weekly", id: "w", label: "Weekly", usedPercent: observedAt / 100, resetsAt: "2026-01-09T00:00:00Z", model: null, cost: null }] } };
+        },
       },
     },
   });
@@ -60,6 +79,15 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.deepEqual(calls.slice(0, 2).map(call => call.godebug), [null, "netdns=go"]);
   assert.ok(calls.slice(1).every(call => call.godebug === "netdns=go"));
   assert.ok(calls.every(call => call.args[0] === "list" || call.args[0] === "show"));
+
+  const usage = await harness.behavior.callRpc("providerUsage", { refresh: true }) as ProviderUsage;
+  assert.deepEqual(usage.accounts.map(account => [account.status, account.machines, account.windows.map(window => window.usedPercent)]), [
+    ["ok", ["Alpha", "Beta"], [20]],
+    ["unauthenticated", ["Gamma"], []],
+  ]);
+  assert.equal(usage.accounts[1]!.message, "Signed out");
+  assert.ok(!JSON.stringify(usage).includes("@"));
+  assert.ok(usageCalls.filter(call => call.method.endsWith("getResource")).every(call => (call.input as { refresh: boolean }).refresh));
 
   // Kata going down keeps the last good board, marked stale.
   await harness.behavior.setSettings({ kataEnv: `FAKE_KATA_LOG=${kataLog}\nFAKE_KATA_DOWN=1` });

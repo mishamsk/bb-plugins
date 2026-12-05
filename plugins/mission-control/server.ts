@@ -5,6 +5,7 @@ import { KataClient, KataError, type KataList, type KataShow } from "./kata.ts";
 import { buildBoard, type AttentionHits } from "./model.ts";
 import { missingKataSettings, parseConfig, settingsDescriptors, type Config } from "./settings.ts";
 import { readCoordinators } from "./threads.ts";
+import { readProviderUsage } from "./usage.ts";
 
 const LAST_SNAPSHOT_KEY = "last-snapshot";
 const KATA_CONCURRENCY = 4;
@@ -21,7 +22,7 @@ function emptySnapshot(state: MissionSnapshot["state"], extra: Partial<MissionSn
 }
 
 /** Share one in-flight load between concurrent callers and keep its result for `ttl` ms. */
-function cachedLoader<T>(load: () => Promise<T>) {
+function cachedLoader<T>(load: (force: boolean) => Promise<T>) {
   let cached: Cached<T> | null = null;
   let inflight: Promise<T> | null = null;
   return {
@@ -29,7 +30,7 @@ function cachedLoader<T>(load: () => Promise<T>) {
     clear() { cached = null; },
     async get(ttl: number, force: boolean): Promise<T> {
       if (!force && cached && Date.now() - cached.at < ttl) return cached.value;
-      inflight ??= load().then(value => { cached = { value, at: Date.now() }; return value; }).finally(() => { inflight = null; });
+      inflight ??= load(force).then(value => { cached = { value, at: Date.now() }; return value; }).finally(() => { inflight = null; });
       return inflight;
     },
   };
@@ -115,8 +116,11 @@ export default async function plugin(bb: BbPluginApi) {
     return snapshot;
   }
 
+  const usage = cachedLoader(force => readProviderUsage(bb.sdk, force, lifetime.signal));
+
   settings.onChange(() => {
     snapshots.clear();
+    usage.clear();
     bb.rpc.experimental_invalidateAll();
   });
 
@@ -126,7 +130,12 @@ export default async function plugin(bb: BbPluginApi) {
       const snapshot = snapshots.current?.value ?? await bb.storage.kv.get<MissionSnapshot>(LAST_SNAPSHOT_KEY);
       return { count: snapshot?.summary.blocked ?? 0 };
     },
-    providerUsage: async () => ({ accounts: [], errors: [], fetchedAt: Date.now() }),
+    providerUsage: async ({ refresh }) => {
+      await loadConfig();
+      const value = await usage.get(config.cacheMs, refresh);
+      if (refresh) bb.rpc.experimental_invalidate([tags.usage]);
+      return value;
+    },
     diskUsage: async () => ({ machines: [], error: null, suggestions: [] }),
   }, { experimental_discoverable: true });
 }
