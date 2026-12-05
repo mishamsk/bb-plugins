@@ -9,7 +9,7 @@ const config = parseConfig({
   project: "acme", initiativeLabel: "initiative", excludedLabels: "scratch",
   laneKey: "lane", laneNowValue: "now", laneNextValue: "next", rankKey: "rank",
   stageKey: "stage", appetiteKey: "appetite", hillKey: "hill", hillUphillValue: "up", hillDownhillValue: "down",
-  threadKey: "thread", attentionKey: "attention", attentionValues: "needs-human,stuck", attentionMessageKey: "attention_msg",
+  threadKey: "thread", attentionKey: "attention", attentionValues: "help-wanted,on-hold", attentionMessageKey: "attention_msg",
 });
 
 const issue = (ref: string, fields: Record<string, unknown> = {}): KataIssue => issueSchema.parse({
@@ -45,12 +45,12 @@ test("maps children, attention and open blockers to their initiative", () => {
     issue("acme#one", { metadata: { rank: "1", thread: "thr_one", hill: "up", stage: "building", appetite: "M" } }),
     issue("acme#two", { metadata: { rank: "2" }, blocked_by: [{ qualified_id: "acme#done", status: "closed" }] }),
   ], truncated: false });
-  const attention = [{ value: "needs-human", issues: [
+  const attention = [{ value: "help-wanted", issues: [
     issue("acme#two", { metadata: { attention_msg: "Pick a vendor" } }),
     issue("acme#grandkid", { labels: [], parent: { qualified_id: "acme#kid" } }),
     issue("acme#stray", { labels: [] }),
     issue("acme#hidden", { labels: ["scratch"] }),
-  ] }, { value: "stuck", issues: [issue("acme#nextone", { labels: [] })] }];
+  ] }, { value: "on-hold", issues: [issue("acme#nextone", { labels: [] })] }];
   const threads = new Map([["thr_one", { threadId: "thr_one", title: "Coordinator", status: "running" as const, detail: null }]]);
 
   const board = buildBoard({
@@ -64,10 +64,10 @@ test("maps children, attention and open blockers to their initiative", () => {
   assert.equal(one!.coordinator?.status, "running");
   assert.equal(two!.coordinator, null);
   assert.deepEqual(board.blocked.map(entry => [entry.initiativeRef, entry.signal, entry.itemRef]), [
-    ["acme#one", "needs-human", "acme#grandkid"],
+    ["acme#one", "help-wanted", "acme#grandkid"],
     ["acme#one", "blocked by", "acme#kid"],
-    ["acme#two", "needs-human", "acme#two"],
-    ["acme#nextone", "stuck", "acme#nextone"],
+    ["acme#two", "help-wanted", "acme#two"],
+    ["acme#nextone", "on-hold", "acme#nextone"],
   ]);
   assert.equal(board.blocked.find(entry => entry.itemRef === "acme#two")!.reason, "Pick a vendor");
   assert.equal(board.blocked.find(entry => entry.itemRef === "acme#nextone")!.lane, "next");

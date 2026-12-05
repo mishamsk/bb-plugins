@@ -1,0 +1,12 @@
+# Changelog
+
+## Unreleased
+
+Author: @mishamsk
+
+- Add the Mission control page: Kata initiatives in Now and Next with their coordinating threads, a Blocked list from Kata attention flags, open blockers and coordinator thread state, and triage and decay counters.
+- Show a blocked count on the navigation badge, read from the cached board.
+- Show provider usage windows per account, merged across machines.
+- Collect disk usage per machine through Rex and dysk, keeping the last data for machines that are offline.
+- Retry kata once with Go's own DNS resolver when it times out while connecting, and keep the last good board when Kata is unreachable.
+- Add a skill that tells coordinator agents how to get onto the board and read it.

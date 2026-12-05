@@ -31,7 +31,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
       project: "acme", initiativeLabel: "initiative", excludedLabels: "scratch",
       laneKey: "lane", laneNowValue: "now", laneNextValue: "next", rankKey: "rank",
       stageKey: "stage", appetiteKey: "appetite", hillKey: "hill", hillUphillValue: "uphill", hillDownhillValue: "downhill",
-      threadKey: "thread", attentionKey: "attention", attentionValues: "needs-human", attentionMessageKey: "attention_msg",
+      threadKey: "thread", attentionKey: "attention", attentionValues: "help-wanted", attentionMessageKey: "attention_msg",
       ideaLabel: "idea", triageStageValue: "triage", decayKey: "decay_warned",
       rexExecutable: join(fixtures, "fake-rex.mjs"),
       diskMachines: JSON.stringify([{ label: "Alpha", rexHost: "alpha" }, { label: "Beta", rexHost: "beta" }, { label: "Gamma", rexHost: "gamma" }]),
@@ -73,7 +73,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.equal(beta!.coordinator, null);
   assert.deepEqual(snapshot.next.map(item => item.ref), ["acme#gamma"]);
   assert.deepEqual(snapshot.blocked.map(entry => [entry.source, entry.signal, entry.reason]), [
-    ["kata", "needs-human", "Choose the rollout date"],
+    ["kata", "help-wanted", "Choose the rollout date"],
     ["bb", "waiting for input", "Ship on Friday?"],
   ]);
   assert.deepEqual(snapshot.counters, { triage: 3, decay: 1 });

@@ -152,7 +152,8 @@ export const diskUsageSchema = z.object({
 }).strict();
 export type DiskUsage = z.infer<typeof diskUsageSchema>;
 
-const refreshInput = z.object({ refresh: z.boolean().default(false) }).strict();
+/** `null` (what `bb plugin rpc call` sends without an input file) reads the cache. */
+const refreshInput = z.object({ refresh: z.boolean().default(false) }).strict().nullable().transform(value => value ?? { refresh: false });
 
 export const rpcContract = defineRpcContract({
   missionSnapshot: {
@@ -169,13 +170,14 @@ export const rpcContract = defineRpcContract({
   },
   diskUsage: {
     experimental_description: "Free disk space per configured machine, collected through rex and dysk.",
-    input: refreshInput.extend({ machine: z.string().optional() }).strict(),
+    input: z.object({ refresh: z.boolean().default(false), machine: z.string().optional() }).strict().nullable()
+      .transform(value => value ?? { refresh: false, machine: undefined }),
     output: diskUsageSchema,
     tags: () => [tags.disk],
   },
   badge: {
     experimental_description: "The blocked count from the cached snapshot; never contacts Kata.",
-    input: z.object({}).strict(),
+    input: z.object({}).strict().nullable(),
     output: z.object({ count: z.number() }).strict(),
     tags: () => [tags.badge],
   },

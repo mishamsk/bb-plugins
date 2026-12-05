@@ -1,0 +1,50 @@
+---
+name: mission-control
+description: Put a Kata initiative you coordinate on the Mission control board, flag it as needing the user, and read the board (Now, Next, Blocked, counters) from the CLI.
+---
+
+Mission control is a page in bb that shows the Kata initiatives in Now and
+Next, what is blocked, provider usage and disk space. It reads Kata and bb; it
+never writes to Kata. The metadata keys and values below come from the plugin's
+settings. Read them first instead of guessing:
+
+```sh
+bb plugin config mission-control --json
+```
+
+The keys are `values.threadKey`, `values.attentionKey`, `values.attentionValues`
+(comma-separated) and `values.attentionMessageKey`. Use them with your normal
+Kata workflow (see the `kata-tasks` skill); an empty value means the user has
+not set up that part.
+
+## Get onto the board as the coordinator
+
+Set the initiative's `threadKey` metadata to your bb thread id (`$BB_THREAD_ID`,
+or the id in `bb status`). The board then shows your thread on the
+initiative's row with its live state, and a click opens it. An initiative in
+Now without this key shows as unstaffed.
+
+## Flag that you need the user
+
+Set the item's `attentionKey` to one of `attentionValues` and its
+`attentionMessageKey` to one short sentence saying what you need. The item can
+be the initiative itself, a child or a grandchild; the board files it under its
+initiative. Clear both keys once it is resolved.
+
+You do not need to flag a pending question or approval in your own thread: the
+board already shows coordinator threads that wait for input, failed, or end
+their last reply with a question.
+
+## Read the board
+
+```sh
+bb plugin rpc call mission-control missionSnapshot --json
+```
+
+The result has `now` (initiatives with `coordinator`, `children`, `blocked`),
+`next`, `blocked` and `other` (entries with `source`, `signal`, `reason`,
+`initiativeRef`, `threadId`), `counters` and `summary`. `state` is `ok`,
+`setup` (settings missing, listed in `missingSettings`), `stale` (Kata was
+unreachable; the data is the last good board, from `fetchedAt`) or `error`.
+Results are cached briefly; pass an input file containing `{"refresh":true}`
+with `--input-file` to read Kata again.

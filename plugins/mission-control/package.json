@@ -34,7 +34,7 @@
     ]
   },
   "bbMarketplace": {
-    "category": "productivity"
+    "category": "tasks-and-workflows"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

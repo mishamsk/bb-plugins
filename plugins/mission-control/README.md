@@ -1,0 +1,155 @@
+# Mission control for BB
+
+Author: [mishamsk](https://github.com/mishamsk)
+
+One page in BB's navigation for what is in flight and what needs you:
+
+- **Now**: the Kata initiatives in your Now lane, by rank, with stage, appetite,
+  hill position, child-task progress and the bb thread coordinating each one.
+- **Next**: a compact strip of what comes after.
+- **Blocked**: items Kata flags for attention, open blockers, and coordinator
+  threads that wait for your input, failed, or asked a question. The navigation
+  badge shows the count.
+- **Counters**: ideas waiting for triage and decay candidates.
+- **Usage**: provider usage windows for each account, merged across machines.
+- **Disk**: free space on each of your machines, collected through Rex and dysk.
+
+Each widget loads on its own, so a slow Kata or Rex call never holds up the
+rest. The refresh button in the header reloads everything; each disk card also
+has its own refresh.
+
+The plugin is read-only on Kata: it runs `kata list` and `kata show` and never
+writes.
+
+## Data contract
+
+The page reads your Kata conventions from settings. Nothing about your project
+is built in.
+
+- Initiatives are open items in `project` with the `initiativeLabel` label.
+  Items with any of `excludedLabels` are always dropped.
+- The lane is metadata `laneKey`: `laneNowValue` puts an item in Now and
+  `laneNextValue` in Next. Now is sorted by `rankKey` read as a number,
+  ascending; unranked items go last.
+- `stageKey` and `appetiteKey` (S, M or L) are shown as is. `hillKey` shows a
+  hill: `hillUphillValue` puts the dot uphill and `hillDownhillValue` downhill;
+  any other value is shown as text.
+- Children are the items linked to an initiative as its children, including
+  ones in other projects. The bar shows closed out of total.
+- `threadKey` holds the id of the bb thread coordinating an initiative. A Now
+  initiative without one is unstaffed.
+- An item whose `attentionKey` is one of `attentionValues` is blocked, with the
+  reason from `attentionMessageKey`. It is shown under its initiative when it is
+  the initiative, its child or a grandchild, and under **Other** otherwise.
+  Items with an open blocker are blocked too.
+- Counters: open `ideaLabel` items whose `stageKey` is `triageStageValue`, and
+  open items that have `decayKey` set to any value.
+
+The coordinator's state comes from bb: **waiting** (a pending question or
+approval), **failed**, and **question** count as blocked. **Question** is a
+guess: the thread is idle, has unread activity, and its last reply ends its
+final paragraph with a question mark. It can be wrong in either direction.
+Other states are running, idle, host offline, archived, and a broken link when
+the thread no longer exists.
+
+## Settings
+
+Every value about your setup defaults to empty; a feature whose settings are
+empty hides itself. Without `project`, `laneKey` and `laneNowValue` the page
+shows a setup card; Usage and Disk still work.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `kataExecutable` | `kata` | Path to kata. The bb server's PATH may not include your version manager, so an absolute path is safest. |
+| `kataServer` | | Sets `KATA_SERVER` when not empty. |
+| `kataAuthToken` | | Secret. Sets `KATA_AUTH_TOKEN` when set. |
+| `kataEnv` | | Extra `KEY=VALUE` lines for kata. |
+| `kataTimeoutSeconds` | 20 | Time limit for each kata call (5–120). |
+| `project` | | Kata project. Required. |
+| `initiativeLabel`, `excludedLabels` | | Initiative label; comma-separated labels to drop. |
+| `laneKey`, `laneNowValue`, `laneNextValue` | | Lane key and its Now and Next values. The first two are required. |
+| `rankKey`, `stageKey`, `appetiteKey` | | Field keys. |
+| `hillKey`, `hillUphillValue`, `hillDownhillValue` | | Hill key and values. |
+| `threadKey` | | Key holding the coordinator's bb thread id. |
+| `attentionKey`, `attentionValues`, `attentionMessageKey` | | Attention key, comma-separated values that count as blocked, and the reason key. |
+| `ideaLabel`, `triageStageValue`, `decayKey` | | Optional counters. |
+| `cacheSeconds` | 60 | How long Kata, bb and usage data are cached. |
+| `rexExecutable` | `rex` | Path to rex. |
+| `rexEnv` | | Extra `KEY=VALUE` lines for rex, such as the `REX_HOME` your shell sets. |
+| `diskMachines` | `[]` | JSON list of `{"label", "rexHost", "mounts"?}`. |
+| `dyskCommand` | `dysk` | Command run on each host. |
+| `diskTimeoutSeconds` | 20 | Time limit for each machine (5–120). |
+| `diskCacheMinutes` | 30 | How long disk results are cached. |
+
+```sh
+P=mission-control
+bb plugin config $P set project <project>
+bb plugin config $P set initiativeLabel <label>
+bb plugin config $P set laneKey <key>
+bb plugin config $P set laneNowValue <value>
+bb plugin config $P set laneNextValue <value>
+bb plugin config $P set rankKey <key>
+bb plugin config $P set threadKey <key>
+bb plugin config $P set attentionKey <key>
+bb plugin config $P set attentionValues <value>,<value>
+bb plugin config $P set attentionMessageKey <key>
+bb plugin config $P set kataExecutable /absolute/path/to/kata
+bb plugin config $P set diskMachines '[{"label":"Laptop","rexHost":"<rex-host>"}]'
+```
+
+### Kata connection
+
+Each call runs kata with the environment above. When kata fails with "timed out
+while connecting", the call is retried once with `GODEBUG=netdns=go`, which
+makes Go resolve names itself; whichever variant works is kept until the plugin
+reloads. A `GODEBUG` in `kataEnv` always wins. The resolver is not forced by
+default because it bypasses macOS split DNS.
+
+When Kata is unreachable the page keeps the last good board and says how old it
+is. A missing kata asks you to set `kataExecutable`.
+
+## Disk collection
+
+Per refresh, the `rex-dysk` collector:
+
+1. Runs `rex hosts check --json` once for all hosts. Hosts rex reports as
+   unreachable or down, and labels rex does not know, are shown as unreachable
+   with rex's reason and are not tried further.
+2. For each reachable host, two at a time: kills `bb-mission-control-*`
+   sessions a crashed run left behind, then runs
+   `rex -S <host> new bb-mission-control-<random> --json --keep-open -- <dyskCommand> --json`.
+3. Waits for the command's block, captures its output, and parses the JSON.
+4. Always kills the session, even after a failure.
+
+dysk sizes come from its block counts. Bound, remote and unreachable mounts are
+dropped, and mounts of the same device are merged. `mounts` keeps only the
+listed mount points. Bars turn amber at 80% and red at 90%.
+
+Results are cached per machine. The page shows cached results at once and
+collects machines older than `diskCacheMinutes` in the background. An
+unreachable machine keeps its last data, dimmed, with its age.
+
+A bare `rexExecutable` is looked up on PATH, then at `~/.local/bin/rex`, then
+inside `Rex*.app` in `/Applications` and `~/Applications`. The bb server may not
+have the `REX_HOME` your login shell sets; without it rex reads another home and
+may not know your hosts, so copy it into `rexEnv`.
+
+Collection sits behind a small interface (`disk/collector.ts`): a collector
+takes the configured machines and returns one result per machine. Another way
+to collect is a new collector and a server wiring change; the page and the RPC
+contract stay the same.
+
+## Agents
+
+Coordinator agents get the `mission-control` skill. They read the board with:
+
+```sh
+bb plugin rpc call mission-control missionSnapshot --json
+```
+
+## Requirements
+
+- BB 0.51 or later.
+- kata on the bb server machine, for Now, Next, Blocked and the counters.
+- rex on the bb server machine and [dysk](https://dystroy.org/dysk/) on each
+  rex host, for Disk.
