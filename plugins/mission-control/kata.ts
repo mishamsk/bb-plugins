@@ -149,6 +149,9 @@ export class KataClient {
     if (config.kata.server) env.KATA_SERVER = config.kata.server;
     if (config.kata.authToken) env.KATA_AUTH_TOKEN = config.kata.authToken;
     if (dnsFallback) env.GODEBUG = env.GODEBUG ? `${env.GODEBUG},${DNS_FALLBACK}` : DNS_FALLBACK;
+    // kata's connect and request budget stays under the watchdog, so a connect timeout surfaces
+    // as kata's own error (which triggers the DNS retry) instead of the watchdog killing it.
+    env.KATA_HTTP_TIMEOUT = `${connectSeconds(config.kata.timeoutMs)}s`;
     return { ...env, ...config.kata.env };
   }
 
@@ -168,16 +171,18 @@ export class KataClient {
   }
 
   private async attempt(config: Config, args: string[], dnsFallback: boolean, signal?: AbortSignal): Promise<unknown> {
-    const executable = resolveExecutable(config.kata.executable);
+    const env = this.env(config, dnsFallback);
+    const executable = resolveExecutable(config.kata.executable, [], env.PATH);
     let result;
     try {
-      result = await runProcess(executable, args, { env: this.env(config, dnsFallback), timeoutMs: config.kata.timeoutMs, signal });
+      result = await runProcess(executable, args, { env, timeoutMs: config.kata.timeoutMs, signal });
     } catch (error) {
       if (error instanceof ExecutableMissingError) {
         throw new KataError("executable_missing", `kata was not found at "${config.kata.executable}". Set kataExecutable to its absolute path.`);
       }
       throw error;
     }
+    if (result.truncated) throw new KataError("failed", `kata ${args[0]} output too large`);
     if (result.timedOut) throw new KataError("daemon_unavailable", `kata did not answer within ${Math.round(config.kata.timeoutMs / 1000)}s`);
     if (result.code !== 0) throw kataFailure(result.code, result.stderr || result.stdout);
     try {
@@ -186,6 +191,11 @@ export class KataClient {
       throw new KataError("failed", `kata ${args[0]} printed output that is not JSON`);
     }
   }
+}
+
+/** kata's own time limit: at most 5s (its default), and at most half the watchdog. */
+export function connectSeconds(timeoutMs: number): number {
+  return Math.max(1, Math.min(5, Math.floor(timeoutMs / 2000)));
 }
 
 /** Map kata's error envelope (`{"error":{code,message,exit_code}}` on stderr) to a KataError. */

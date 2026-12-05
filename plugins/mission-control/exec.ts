@@ -3,13 +3,21 @@ import { accessSync, constants, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 
-export type ExecResult = { code: number | null; stdout: string; stderr: string; timedOut: boolean; truncated: boolean };
+export type ExecResult = {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  /** The time limit stopped the process. */
+  timedOut: boolean;
+  /** Output went past `maxBytes` on stdout or stderr, so it is cut off and the process was stopped. */
+  truncated: boolean;
+};
 
 export type ExecOptions = {
   env?: NodeJS.ProcessEnv;
   timeoutMs: number;
   signal?: AbortSignal;
-  /** Output beyond this many bytes per stream is dropped and the process stopped. */
+  /** Output beyond this many bytes per stream stops the process and marks the result truncated. */
   maxBytes?: number;
 };
 
@@ -25,52 +33,69 @@ export class ExecutableMissingError extends Error {
 
 const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
 const KILL_GRACE_MS = 2000;
+/** How long to wait for the pipes after the process exits; a descendant may still hold them. */
+const EXIT_DRAIN_MS = 500;
 
-/** Run a child process without a shell, collecting bounded output. Rejects only when it cannot start. */
+/**
+ * Run a child process without a shell, collecting bounded output. Rejects only when it cannot
+ * start or `signal` aborts. Always settles: on close, shortly after exit when a descendant keeps
+ * the pipes open, or at a hard deadline after the process was told to stop.
+ */
 export function runProcess(executable: string, args: readonly string[], options: ExecOptions): Promise<ExecResult> {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   return new Promise((resolve, reject) => {
     if (options.signal?.aborted) return reject(options.signal.reason ?? new Error("aborted"));
     const child = spawn(executable, [...args], { env: options.env ?? process.env, stdio: ["ignore", "pipe", "pipe"] });
     const out: Buffer[] = [], err: Buffer[] = [];
-    let outBytes = 0, errBytes = 0, timedOut = false, truncated = false, settled = false;
-    let killTimer: NodeJS.Timeout | undefined;
-    const stop = () => {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      child.kill("SIGTERM");
-      killTimer ??= setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
+    let outBytes = 0, errBytes = 0, timedOut = false, truncated = false, settled = false, stopping = false;
+    let exitCode: number | null | undefined;
+    const timers: NodeJS.Timeout[] = [];
+    const later = (ms: number, fn: () => void) => { timers.push(setTimeout(fn, ms)); };
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      for (const timer of timers) clearTimeout(timer);
+      options.signal?.removeEventListener("abort", stop);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      if (options.signal?.aborted) return reject(options.signal.reason ?? new Error("aborted"));
+      resolve({ code: exitCode ?? null, timedOut, truncated, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") });
     };
-    const timer = setTimeout(() => { timedOut = true; stop(); }, options.timeoutMs);
-    const onAbort = () => stop();
-    options.signal?.addEventListener("abort", onAbort, { once: true });
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (outBytes + chunk.length > maxBytes) { truncated = true; stop(); return; }
-      outBytes += chunk.length; out.push(chunk);
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      if (errBytes + chunk.length > maxBytes) return;
-      errBytes += chunk.length; err.push(chunk);
-    });
-    const finish = () => {
-      clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
-      options.signal?.removeEventListener("abort", onAbort);
+    function stop() {
+      if (stopping) return;
+      stopping = true;
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM");
+        later(KILL_GRACE_MS, () => child.kill("SIGKILL"));
+      }
+      later(KILL_GRACE_MS + 1000, settle);
+    }
+    later(options.timeoutMs, () => { timedOut = true; stop(); });
+    options.signal?.addEventListener("abort", stop, { once: true });
+    const collect = (chunks: Buffer[], add: (length: number) => number) => (chunk: Buffer) => {
+      if (truncated) return;
+      if (add(chunk.length) > maxBytes) { truncated = true; stop(); return; }
+      chunks.push(chunk);
     };
+    child.stdout.on("data", collect(out, length => (outBytes += length)));
+    child.stderr.on("data", collect(err, length => (errBytes += length)));
     child.on("error", error => {
       if (settled) return;
-      settled = true; finish();
       const code = (error as NodeJS.ErrnoException).code;
-      reject(code === "ENOENT" || code === "EACCES" ? new ExecutableMissingError(executable, error) : error);
+      if (child.pid === undefined || code === "ENOENT" || code === "EACCES") {
+        settled = true;
+        for (const timer of timers) clearTimeout(timer);
+        options.signal?.removeEventListener("abort", stop);
+        reject(code === "ENOENT" || code === "EACCES" ? new ExecutableMissingError(executable, error) : error);
+      }
+    });
+    child.on("exit", code => {
+      exitCode = code;
+      later(EXIT_DRAIN_MS, settle);
     });
     child.on("close", code => {
-      if (settled) return;
-      settled = true; finish();
-      if (options.signal?.aborted) return reject(options.signal.reason ?? new Error("aborted"));
-      resolve({
-        code, timedOut, truncated,
-        stdout: Buffer.concat(out).toString("utf8"),
-        stderr: Buffer.concat(err).toString("utf8"),
-      });
+      exitCode ??= code;
+      settle();
     });
   });
 }
@@ -95,13 +120,13 @@ export function findOnPath(name: string, pathValue = process.env.PATH ?? ""): st
 
 /**
  * Resolve a configured executable: a path is used as is (after `~` expansion); a bare name is
- * looked up on PATH, then in `fallbacks` in order. Returns the configured value when nothing
- * matches so the caller's spawn reports it missing.
+ * looked up on `pathValue` (the PATH the child will get), then in `fallbacks` in order. Returns
+ * the configured value when nothing matches so the caller's spawn reports it missing.
  */
-export function resolveExecutable(configured: string, fallbacks: readonly string[] = []): string {
+export function resolveExecutable(configured: string, fallbacks: readonly string[] = [], pathValue = process.env.PATH): string {
   const value = expandHome(configured.trim());
   if (isAbsolute(value) || value.includes("/")) return value;
-  return findOnPath(value) ?? fallbacks.map(expandHome).find(isExecutable) ?? value;
+  return findOnPath(value, pathValue ?? "") ?? fallbacks.map(expandHome).find(isExecutable) ?? value;
 }
 
 /** Rex's own install locations, used when a bare `rex` is not on the server's PATH. */
