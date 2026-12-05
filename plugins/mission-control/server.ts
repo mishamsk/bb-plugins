@@ -41,40 +41,54 @@ function emptySnapshot(state: MissionSnapshot["state"], extra: Partial<MissionSn
   };
 }
 
+/** One read: the settings and the settings generation they were read in, captured together. */
+type Run = { config: Config; generation: number };
+
+/** A run whose settings changed before it finished; its caller reads again. */
+class Superseded extends Error {}
+
 /**
- * Share one in-flight load between concurrent callers and keep its result for `ttl` ms. A forced
- * read never joins a non-forced load: it waits for it and starts its own. `clear()` starts a new
- * generation: loads still running from before it no longer fill the cache. `onExpire` runs when
- * a cached value's time is up, so an open page reads it again.
+ * Share one in-flight load between concurrent callers and keep its result for `ttl` ms. Values
+ * are kept with the scope of the settings they were read with, and a different scope is a miss.
+ * A forced read never joins a non-forced load: it waits for it and starts its own. Only a run
+ * that is still current fills the cache. `onExpire` runs when a cached value's time is up, so an
+ * open page reads it again.
  */
-function cachedLoader<T>(load: (force: boolean, config: Config) => Promise<T>, onExpire?: () => void) {
-  let cached: Cached<T> | null = null;
-  let inflight: { promise: Promise<T>; forced: boolean } | null = null;
-  let generation = 0;
+function cachedLoader<T>(options: {
+  load: (force: boolean, run: Run) => Promise<T>;
+  scopeOf: (config: Config) => string;
+  isCurrent: (run: Run) => boolean;
+  onExpire?: () => void;
+}) {
+  let cached: (Cached<T> & { scope: string }) | null = null;
+  let inflight: { promise: Promise<T>; forced: boolean; scope: string } | null = null;
   let expiry: NodeJS.Timeout | undefined;
-  const start = (force: boolean, config: Config, ttl: number, after?: Promise<unknown>) => {
-    const mine = generation;
-    const promise: Promise<T> = (after ? after.catch(() => {}).then(() => load(force, config)) : load(force, config))
+  const start = (force: boolean, run: Run, ttl: number, after?: Promise<unknown>) => {
+    const scope = options.scopeOf(run.config);
+    const promise: Promise<T> = (after ? after.catch(() => {}).then(() => options.load(force, run)) : options.load(force, run))
       .then(value => {
-        if (mine === generation) {
-          cached = { value, at: Date.now() };
+        if (options.isCurrent(run)) {
+          cached = { value, at: Date.now(), scope };
           clearTimeout(expiry);
-          if (onExpire) (expiry = setTimeout(onExpire, ttl)).unref?.();
+          if (options.onExpire) (expiry = setTimeout(options.onExpire, ttl)).unref?.();
         }
         return value;
       })
       .finally(() => { if (inflight?.promise === promise) inflight = null; });
-    inflight = { promise, forced: force };
+    inflight = { promise, forced: force, scope };
     return promise;
   };
   return {
-    get current() { return cached; },
-    clear() { generation++; cached = null; inflight = null; clearTimeout(expiry); },
+    /** The cached value when it belongs to `config`'s scope. */
+    currentFor(config: Config) { return cached?.scope === options.scopeOf(config) ? cached.value : null; },
+    clear() { cached = null; inflight = null; clearTimeout(expiry); },
     dispose() { clearTimeout(expiry); },
-    get(config: Config, ttl: number, force: boolean): Promise<T> {
-      if (!force && cached && Date.now() - cached.at < ttl) return Promise.resolve(cached.value);
-      if (inflight && (inflight.forced || !force)) return inflight.promise;
-      return start(force, config, ttl, inflight?.promise);
+    get(run: Run, ttl: number, force: boolean): Promise<T> {
+      const scope = options.scopeOf(run.config);
+      if (!force && cached?.scope === scope && Date.now() - cached.at < ttl) return Promise.resolve(cached.value);
+      const joinable = inflight?.scope === scope ? inflight : null;
+      if (joinable && (joinable.forced || !force)) return joinable.promise;
+      return start(force, run, ttl, joinable?.promise);
     },
   };
 }
@@ -89,23 +103,44 @@ export default async function plugin(bb: BbPluginApi) {
     await bb.storage.kv.set(INSTALLATION_KEY, installationId);
   }
   const rexSessions = new RexSessions(installationId);
-  /** Every run reads the settings once and keeps them for the whole run. */
   const readConfig = async () => parseConfig(await settings.get());
   const kataConnections = new KataConnections();
   const invalidate = (list: string[]) => { if (!lifetime.signal.aborted) bb.rpc.experimental_invalidate(list); };
-  /** Bumped on every settings change; a run that started before it does not store its results. */
+  /** Bumped on every settings change; a run from an older generation never stores or changes shared state. */
   let settingsGeneration = 0;
+  /** Every run reads the settings once, with the generation taken before the read. */
+  const startRun = async (): Promise<Run> => {
+    const generation = settingsGeneration;
+    return { config: await readConfig(), generation };
+  };
+  const isCurrent = (run: Run) => run.generation === settingsGeneration && !lifetime.signal.aborted;
+  /** Call after every await before starting work or changing shared state. */
+  const ensureCurrent = (run: Run) => { if (!isCurrent(run)) throw new Superseded(); };
+  /** Run `read` with fresh settings until no settings change lands while it runs. */
+  async function withRun<T>(read: (run: Run) => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await read(await startRun());
+      } catch (error) {
+        if (!(error instanceof Superseded) || attempt >= 3 || lifetime.signal.aborted) throw error;
+      }
+    }
+  }
 
   /** The last complete board, with the settings scope it was read under. */
   let lastGood: Scoped<MissionSnapshot> | null = null;
   async function readLastGood(scope: string): Promise<MissionSnapshot | null> {
-    lastGood ??= await bb.storage.kv.get<Scoped<MissionSnapshot>>(LAST_SNAPSHOT_KEY).catch(() => null) ?? null;
+    if (!lastGood) {
+      const stored = await bb.storage.kv.get<Scoped<MissionSnapshot>>(LAST_SNAPSHOT_KEY).catch(() => null) ?? null;
+      // Another read may have stored a newer board while this one waited on storage.
+      lastGood ??= stored;
+    }
     return lastGood?.scope === scope && lastGood.value?.fetchedAt ? lastGood.value : null;
   }
 
-  async function fetchSnapshot(config: Config): Promise<MissionSnapshot> {
+  async function fetchSnapshot(run: Run): Promise<MissionSnapshot> {
+    const { config } = run;
     const signal = lifetime.signal;
-    const generation = settingsGeneration;
     const scope = kataScope(config);
     const kata = new KataClient(config, kataConnections);
     const warnings: string[] = [];
@@ -127,6 +162,7 @@ export default async function plugin(bb: BbPluginApi) {
     try {
       // The Now list goes first: when Kata is unreachable it fails alone instead of four calls at once.
       const now = await kata.list(lane(config.laneNowValue), signal);
+      ensureCurrent(run);
       const [next, triage, decay] = await Promise.all([
         config.laneNextValue ? kata.list(lane(config.laneNextValue), signal) : Promise.resolve<KataList | null>(null),
         counter("triage", Boolean(config.ideaLabel && config.stageKey && config.triageStageValue), {
@@ -134,11 +170,13 @@ export default async function plugin(bb: BbPluginApi) {
         }),
         counter("decay", Boolean(config.decayKey), { project: config.project, status: "open", meta: [config.decayKey] }),
       ]);
+      ensureCurrent(run);
       // kata show on every initiative in both lanes: children, ancestry and the children's blockers.
       const initiatives = [...now.issues, ...next?.issues ?? []].filter(issue => !isExcluded(issue, config.excludedLabels));
       const shows = new Map<string, KataShow | Error>(await mapLimit(initiatives, KATA_CONCURRENCY, async issue =>
         [issue.qualified_id, await kata.show(issue.qualified_id, signal).catch((error: unknown) =>
           error instanceof Error ? error : new Error(String(error)))] as const));
+      ensureCurrent(run);
       const unavailable: UnavailablePart[] = [];
       if ([...shows.values()].some(show => show instanceof Error)) unavailable.push("children");
       // A part that cannot be read now falls back to the last good board, never to "nothing".
@@ -155,6 +193,7 @@ export default async function plugin(bb: BbPluginApi) {
           }
         })
         : [];
+      ensureCurrent(run);
       if (failedValues.size > 0) unavailable.push("attention");
       const carried: BlockedEntry[] = [...last?.blocked ?? [], ...last?.other ?? []]
         .filter(entry => entry.source === "kata" && failedValues.has(entry.signal) && entry.id.startsWith(`kata:${entry.signal}:`));
@@ -168,42 +207,54 @@ export default async function plugin(bb: BbPluginApi) {
         warnings.push(`Reading coordinator threads failed${last ? "; showing their last known state" : ""}: ${error instanceof Error ? error.message : String(error)}`);
         return new Map<string, Coordinator>((last?.now ?? []).flatMap(item => item.coordinator ? [[item.coordinator.threadId, item.coordinator] as const] : []));
       });
+      ensureCurrent(run);
       const board = buildBoard({
         config, now, next, shows, attention, carried, threads, threadsUnavailable, unavailable,
         counters: { triage, decay }, fetchedAt: Date.now(),
       });
       const snapshot: MissionSnapshot = { state: "ok", missingSettings: [], error: null, ...board, warnings: [...board.warnings, ...warnings] };
       // Only a complete board becomes the last good one.
-      if (generation === settingsGeneration && snapshot.unavailable.length === 0) {
+      if (isCurrent(run) && snapshot.unavailable.length === 0) {
         lastGood = { scope, value: snapshot };
         await bb.storage.kv.set(LAST_SNAPSHOT_KEY, lastGood).catch(() => {});
       }
       return snapshot;
     } catch (error) {
+      if (error instanceof Superseded) throw error;
       const failure = error instanceof KataError ? { kind: error.kind, message: error.message }
         : { kind: "failed" as const, message: error instanceof Error ? error.message : String(error) };
       bb.log.warn(`Kata read failed: ${failure.message}`);
       const last = await readLastGood(scope);
+      ensureCurrent(run);
       return last ? { ...last, state: "stale", error: failure } : emptySnapshot("error", { error: failure });
     }
   }
 
-  const snapshots = cachedLoader(async (_force, config) => {
-    const snapshot = await fetchSnapshot(config);
-    invalidate([tags.badge]);
-    return snapshot;
-  }, () => invalidate([tags.snapshot, tags.badge]));
+  const snapshots = cachedLoader({
+    load: async (_force, run) => {
+      const snapshot = await fetchSnapshot(run);
+      invalidate([tags.badge]);
+      return snapshot;
+    },
+    scopeOf: kataScope, isCurrent,
+    onExpire: () => invalidate([tags.snapshot, tags.badge]),
+  });
 
-  async function missionSnapshot(refresh: boolean): Promise<MissionSnapshot> {
-    const config = await readConfig();
-    const missingSettings = missingKataSettings(config);
-    if (missingSettings.length > 0) return emptySnapshot("setup", { missingSettings });
-    const snapshot = await snapshots.get(config, config.cacheMs, refresh);
-    if (refresh) invalidate([tags.snapshot]);
-    return snapshot;
+  function missionSnapshot(refresh: boolean): Promise<MissionSnapshot> {
+    return withRun(async run => {
+      const missingSettings = missingKataSettings(run.config);
+      if (missingSettings.length > 0) return emptySnapshot("setup", { missingSettings });
+      const snapshot = await snapshots.get(run, run.config.cacheMs, refresh);
+      if (refresh) invalidate([tags.snapshot]);
+      return snapshot;
+    });
   }
 
-  const usage = cachedLoader(force => readProviderUsage(bb.sdk, force, lifetime.signal), () => invalidate([tags.usage]));
+  const usage = cachedLoader({
+    load: force => readProviderUsage(bb.sdk, force, lifetime.signal),
+    scopeOf: () => "usage", isCurrent,
+    onExpire: () => invalidate([tags.usage]),
+  });
 
   // Disk: results are cached per machine. Stale machines are collected in the background and the
   // page's reads are invalidated when that finishes; a refresh collects and waits. The cache is
@@ -218,8 +269,11 @@ export default async function plugin(bb: BbPluginApi) {
   let diskGeneration = 0;
   const diskInflight = new Map<string, Promise<void>>();
   let diskExpiry: NodeJS.Timeout | undefined;
-  const suggestions = cachedLoader(async (_force, config) => {
-    try { return await collectorFor(config).suggestTargets?.({ signal: lifetime.signal }) ?? []; } catch { return []; }
+  const suggestions = cachedLoader({
+    load: async (_force, run) => {
+      try { return await collectorFor(run.config).suggestTargets?.({ signal: lifetime.signal }) ?? []; } catch { return []; }
+    },
+    scopeOf: diskScope, isCurrent,
   });
   const placeholder = (label: string): MachineDisk => ({
     label, status: "ok", message: null, filesystems: [], collectedAt: null, checkedAt: null, refreshing: false,
@@ -233,10 +287,19 @@ export default async function plugin(bb: BbPluginApi) {
     suggestions.clear();
   }
 
-  /** The disk cache for `config`'s rex settings, without machines that are no longer configured. */
-  async function diskCache(config: Config): Promise<Record<string, MachineDisk>> {
+  /**
+   * The disk cache for the run's rex settings, without machines that are no longer configured.
+   * Throws `Superseded` instead of touching the cache when the settings changed meanwhile.
+   */
+  async function diskCache(run: Run): Promise<Record<string, MachineDisk>> {
+    const { config } = run;
     const scope = diskScope(config);
-    diskState ??= await bb.storage.kv.get<DiskState>(DISK_CACHE_KEY).catch(() => null) ?? null;
+    if (!diskState) {
+      const stored = await bb.storage.kv.get<DiskState>(DISK_CACHE_KEY).catch(() => null) ?? null;
+      ensureCurrent(run);
+      diskState ??= stored;
+    }
+    ensureCurrent(run);
     if (diskState?.scope !== scope || typeof diskState.machines !== "object") resetDisk(scope);
     const machines = diskState!.machines;
     const keep = new Set(config.disk.machines.map(machineKey));
@@ -250,16 +313,26 @@ export default async function plugin(bb: BbPluginApi) {
     return { ...next, filesystems: previous.filesystems, collectedAt: previous.collectedAt };
   }
 
-  function collectDisk(config: Config, targets: readonly DiskMachine[]): Promise<void> {
+  /** Ask the page to read again when the first configured machine's cached result expires. */
+  function scheduleDiskExpiry(config: Config, cache: Record<string, MachineDisk>) {
+    const checked = config.disk.machines.map(machine => cache[machineKey(machine)]?.checkedAt).filter((at): at is number => typeof at === "number");
+    if (checked.length === 0) return;
+    const due = Math.max(0, Math.min(...checked) + config.disk.cacheMs - Date.now());
+    clearTimeout(diskExpiry);
+    (diskExpiry = setTimeout(() => invalidate([tags.disk]), due)).unref?.();
+  }
+
+  function collectDisk(run: Run, targets: readonly DiskMachine[]): Promise<void> {
+    const { config } = run;
     const waits = targets.flatMap(target => diskInflight.get(machineKey(target)) ?? []);
     const pending = targets.filter(target => !diskInflight.has(machineKey(target)));
     if (pending.length > 0) {
       const generation = diskGeneration;
       const collector = collectorFor(config);
-      let run: Promise<void> | null = null;
-      run = (async () => {
+      let job: Promise<void> | null = null;
+      job = (async () => {
         try {
-          const before = await diskCache(config);
+          const before = await diskCache(run);
           let results: MachineDisk[];
           let error: string | null = null;
           try {
@@ -269,45 +342,51 @@ export default async function plugin(bb: BbPluginApi) {
             // Mark the attempt so a failing collector is not retried on every read.
             results = pending.map(target => ({ ...before[machineKey(target)] ?? placeholder(target.label), checkedAt: Date.now(), refreshing: false }));
           }
-          // The rex settings changed while collecting: these results belong to the old ones.
-          if (generation !== diskGeneration || lifetime.signal.aborted) return;
-          const cache = await diskCache(config);
+          // The settings changed while collecting: these results belong to the old ones.
+          if (generation !== diskGeneration) return;
+          const cache = await diskCache(run);
+          if (generation !== diskGeneration) return;
           diskError = error;
           pending.forEach((target, index) => {
             const key = machineKey(target);
             cache[key] = mergeDisk(cache[key], results[index]!);
           });
           await bb.storage.kv.set(DISK_CACHE_KEY, diskState).catch(() => {});
-          clearTimeout(diskExpiry);
-          (diskExpiry = setTimeout(() => invalidate([tags.disk]), config.disk.cacheMs)).unref?.();
+          scheduleDiskExpiry(config, cache);
         } catch (failure) {
+          if (failure instanceof Superseded) return;
           bb.log.warn(`Disk collection failed: ${failure instanceof Error ? failure.message : String(failure)}`);
         } finally {
-          for (const target of pending) if (diskInflight.get(machineKey(target)) === run) diskInflight.delete(machineKey(target));
+          for (const target of pending) if (diskInflight.get(machineKey(target)) === job) diskInflight.delete(machineKey(target));
         }
       })();
-      for (const target of pending) diskInflight.set(machineKey(target), run);
-      waits.push(run);
+      for (const target of pending) diskInflight.set(machineKey(target), job);
+      waits.push(job);
     }
     return Promise.all(waits).then(() => {});
   }
 
-  async function diskUsage(refresh: boolean, machine?: string): Promise<DiskUsage> {
-    const config = await readConfig();
+  const diskUsage = (refresh: boolean, machine?: string) => withRun(run => readDisk(run, refresh, machine));
+
+  async function readDisk(run: Run, refresh: boolean, machine?: string): Promise<DiskUsage> {
+    const { config } = run;
     const machines = config.disk.machines;
-    if (machines.length === 0) return { machines: [], error: null, suggestions: await suggestions.get(config, SUGGESTIONS_TTL_MS, refresh) };
-    const cache = await diskCache(config);
+    if (machines.length === 0) return { machines: [], error: null, suggestions: await suggestions.get(run, SUGGESTIONS_TTL_MS, refresh) };
+    const cache = await diskCache(run);
     if (refresh) {
-      await collectDisk(config, machine ? machines.filter(item => item.label === machine) : machines);
+      await collectDisk(run, machine ? machines.filter(item => item.label === machine) : machines);
+      ensureCurrent(run);
       invalidate([tags.disk]);
     } else {
       const stale = machines.filter(item => {
         const checkedAt = cache[machineKey(item)]?.checkedAt;
         return !diskInflight.has(machineKey(item)) && (!checkedAt || Date.now() - checkedAt >= config.disk.cacheMs);
       });
-      if (stale.length > 0) void collectDisk(config, stale).then(() => invalidate([tags.disk]));
+      if (stale.length > 0) void collectDisk(run, stale).then(() => invalidate([tags.disk]));
     }
-    const current = await diskCache(config);
+    const current = await diskCache(run);
+    // A read served from the cache, including one stored before a reload, still expires on time.
+    scheduleDiskExpiry(config, current);
     return {
       machines: machines.map(item => ({ ...current[machineKey(item)] ?? placeholder(item.label), label: item.label, refreshing: diskInflight.has(machineKey(item)) })),
       error: diskError,
@@ -320,8 +399,9 @@ export default async function plugin(bb: BbPluginApi) {
     snapshots.clear();
     usage.clear();
     suggestions.clear();
+    const generation = settingsGeneration;
     const config = await readConfig().catch(() => null);
-    if (config && diskState && diskState.scope !== diskScope(config)) {
+    if (config && generation === settingsGeneration && diskState && diskState.scope !== diskScope(config)) {
       resetDisk(diskScope(config));
       await bb.storage.kv.set(DISK_CACHE_KEY, diskState).catch(() => {});
     }
@@ -339,16 +419,15 @@ export default async function plugin(bb: BbPluginApi) {
   bb.rpc.register(rpcContract, {
     missionSnapshot: ({ refresh }) => missionSnapshot(refresh),
     badge: async () => {
-      // The cache is cleared on every settings change, so it always belongs to the current scope.
-      const snapshot = snapshots.current?.value ?? await readLastGood(kataScope(await readConfig()));
+      const config = await readConfig();
+      const snapshot = snapshots.currentFor(config) ?? await readLastGood(kataScope(config));
       return { count: snapshot?.summary.blocked ?? 0 };
     },
-    providerUsage: async ({ refresh }) => {
-      const config = await readConfig();
-      const value = await usage.get(config, config.cacheMs, refresh);
+    providerUsage: ({ refresh }) => withRun(async run => {
+      const value = await usage.get(run, run.config.cacheMs, refresh);
       if (refresh) invalidate([tags.usage]);
       return value;
-    },
+    }),
     diskUsage: ({ refresh, machine }) => diskUsage(refresh, machine),
   }, { experimental_discoverable: true });
 }

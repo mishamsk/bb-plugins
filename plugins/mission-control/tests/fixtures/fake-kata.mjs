@@ -37,6 +37,8 @@ if (args[0] === "show") {
   const { qualified_id, web_url, ...subject } = issue(ref);
   print({ web_url, issue: { uid: "01J0000000", ...subject }, links, children: [], comments: [], labels: [] });
 } else if (metas.includes("lane=now")) {
+  // A slow Now list lets a test change settings while a read is running.
+  if (env.FAKE_KATA_SLOW_FILE && existsSync(env.FAKE_KATA_SLOW_FILE)) await new Promise(resolve => setTimeout(resolve, 400));
   // Two pages, the lower rank last, so ranking only works when every page was read.
   if (flag("--cursor") === "page2") {
     print({ issues: [issue("acme#alpha", { metadata: { lane: "now", rank: "1000", stage: "building", appetite: "M", hill: "uphill", thread: "thr_alpha" } })] });

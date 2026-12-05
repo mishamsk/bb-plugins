@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,7 +27,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
     pluginId: "mission-control",
     settings: {
       kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example",
-      kataEnv: `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_DNS=1; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}`,
+      kataEnv: `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_DNS=1; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_SLOW_FILE=${join(dir, "kata-slow")}`,
       project: "acme", initiativeLabel: "initiative", excludedLabels: "scratch",
       laneKey: "lane", laneNowValue: "now", laneNextValue: "next", rankKey: "rank",
       stageKey: "stage", appetiteKey: "appetite", hillKey: "hill", hillUphillValue: "uphill", hillDownhillValue: "downhill",
@@ -134,6 +134,21 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   const rescoped = await harness.behavior.callRpc("diskUsage", { refresh: false }) as DiskUsage;
   assert.deepEqual(rescoped.machines.map(machine => [machine.filesystems.length, machine.collectedAt, machine.refreshing]),
     [[0, null, true], [0, null, true], [0, null, true]]);
+
+  // A forced read queued behind a running one, with the settings changing in between, never
+  // stores the old settings' board: both reads start again with the new settings.
+  const lastScope = async () => (await bb.storage.kv.get<{ scope: string }>("last-snapshot"))?.scope;
+  const goodScope = await lastScope();
+  await harness.behavior.setSettings({ excludedLabels: "scratch,draft" });
+  writeFileSync(join(dir, "kata-slow"), "");
+  const running = harness.behavior.callRpc("missionSnapshot", { refresh: false });
+  const queued = harness.behavior.callRpc("missionSnapshot", { refresh: true });
+  await new Promise(resolve => setTimeout(resolve, 150));
+  await harness.behavior.setSettings({ excludedLabels: "scratch" });
+  rmSync(join(dir, "kata-slow"));
+  const raced = await Promise.all([running, queued]) as MissionSnapshot[];
+  assert.deepEqual(raced.map(item => item.state), ["ok", "ok"]);
+  assert.equal(await lastScope(), goodScope);
 
   // Kata going down keeps the last good board, marked stale.
   writeFileSync(join(dir, "kata-down"), "");
