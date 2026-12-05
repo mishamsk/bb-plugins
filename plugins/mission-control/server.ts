@@ -254,7 +254,7 @@ export default async function plugin(bb: BbPluginApi) {
       });
       const snapshot: MissionSnapshot = { state: "ok", missingSettings: [], error: null, ...board, warnings: [...board.warnings, ...warnings] };
       // Only a complete board becomes the last good one.
-      if (isCurrent(run) && snapshot.unavailable.length === 0) {
+      if (isCurrent(run) && snapshot.unavailable.length === 0 && !snapshot.truncated) {
         const record = { scope, value: snapshot };
         lastGood = record;
         await persist(LAST_SNAPSHOT_KEY, () => isCurrent(run) ? record : undefined);

@@ -29,7 +29,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
     pluginId: "mission-control",
     settings: {
       kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example",
-      kataEnv: `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_DNS=1; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_SLOW_FILE=${join(dir, "kata-slow")}`,
+      kataEnv: `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_DNS=1; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_SLOW_FILE=${join(dir, "kata-slow")}; FAKE_KATA_PARTIAL_FILE=${join(dir, "kata-partial")}`,
       project: "acme", initiativeLabel: "initiative", excludedLabels: "scratch",
       laneKey: "lane", laneNowValue: "now", laneNextValue: "next", rankKey: "rank",
       stageKey: "stage", appetiteKey: "appetite", hillKey: "hill", hillUphillValue: "uphill", hillDownhillValue: "downhill",
@@ -103,6 +103,14 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   const asked = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
   interactionsFail = false;
   assert.deepEqual([asked.now[0]!.coordinator?.status, asked.now[0]!.coordinator?.detail], ["waiting", null]);
+
+  // A last page that says it is incomplete leaves the Now lane cut off, which never becomes the last good board.
+  const good = (await bb.storage.kv.get<{ value: MissionSnapshot }>("last-snapshot"))?.value.fetchedAt;
+  writeFileSync(join(dir, "kata-partial"), "");
+  const cut = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
+  rmSync(join(dir, "kata-partial"));
+  assert.equal(cut.truncated, true);
+  assert.equal((await bb.storage.kv.get<{ value: MissionSnapshot }>("last-snapshot"))?.value.fetchedAt, good);
 
   // The first call timed out while connecting and was retried with the Go resolver, which is kept.
   const calls = logLines(kataLog);

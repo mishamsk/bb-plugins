@@ -178,7 +178,8 @@ export class KataClient {
       const page: z.infer<typeof listPageSchema> = parseOutput(listPageSchema, await this.json(listArgs(filters, cursor), signal), "list");
       issues.push(...page.issues);
       cursor = filters.limit === undefined ? page.next_cursor : null;
-      if (!cursor) return { issues, truncated: page.truncated, total: page.total };
+      // A last page that says it is not complete, yet gives no cursor, leaves rows unread.
+      if (!cursor) return { issues, truncated: page.truncated || (filters.limit === undefined && page.complete === false), total: page.total };
       if (pages >= MAX_PAGES) return { issues, truncated: true, total: page.total };
     }
   }

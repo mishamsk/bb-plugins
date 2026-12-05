@@ -41,7 +41,9 @@ if (args[0] === "show") {
   if (env.FAKE_KATA_SLOW_FILE && existsSync(env.FAKE_KATA_SLOW_FILE)) await new Promise(resolve => setTimeout(resolve, 400));
   // Two pages, the lower rank last, so ranking only works when every page was read.
   if (flag("--cursor") === "page2") {
-    print({ issues: [issue("acme#alpha", { metadata: { lane: "now", rank: "1000", stage: "building", appetite: "M", hill: "uphill", thread: "thr_alpha" } })] });
+    // The last page can say it is incomplete without giving a cursor.
+    const complete = !(env.FAKE_KATA_PARTIAL_FILE && existsSync(env.FAKE_KATA_PARTIAL_FILE));
+    print({ issues: [issue("acme#alpha", { metadata: { lane: "now", rank: "1000", stage: "building", appetite: "M", hill: "uphill", thread: "thr_alpha" } })], complete });
   } else {
     print({ issues: [issue("acme#beta", { metadata: { lane: "now", rank: "2000", stage: "building", appetite: "S" } })], complete: false, next_cursor: "page2" });
   }
