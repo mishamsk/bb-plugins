@@ -12,9 +12,12 @@ const envSchema = z.string().refine(value => {
   try { parseEnv(value); return true; } catch { return false; }
 }, "Use KEY=VALUE entries separated by ;");
 
+const machineListSchema = z.array(diskMachineSchema)
+  .refine(machines => new Set(machines.map(machine => machine.label)).size === machines.length, "Each label must be unique");
+
 const machinesSchema = z.string().refine(value => {
-  try { return z.array(diskMachineSchema).safeParse(JSON.parse(value || "[]")).success; } catch { return false; }
-}, 'Use a JSON list such as [{"label":"Laptop","rexHost":"laptop"}]');
+  try { return machineListSchema.safeParse(JSON.parse(value || "[]")).success; } catch { return false; }
+}, 'Use a JSON list with unique labels, such as [{"label":"Laptop","rexHost":"laptop"}]');
 
 /** KATA_SERVER forms kata accepts: an http(s) URL, `unix:///absolute/path`, or `host:port`. */
 const serverSchema = z.string().refine(value => !value.trim() || /^(https?:\/\/\S+|unix:\/\/\/\S+|[\w.-]+:\d+)$/.test(value.trim()),
@@ -89,7 +92,7 @@ export function parseConfig(raw: RawSettings): Config {
   const envLines = (value: unknown) => { try { return parseEnv(str(value)); } catch { return {}; } };
   const env = envLines(raw.kataEnv);
   let machines: DiskMachine[] = [];
-  try { machines = z.array(diskMachineSchema).parse(JSON.parse(str(raw.diskMachines) || "[]")); } catch { machines = []; }
+  try { machines = machineListSchema.parse(JSON.parse(str(raw.diskMachines) || "[]")); } catch { machines = []; }
   return {
     kata: {
       executable: str(raw.kataExecutable) || "kata",

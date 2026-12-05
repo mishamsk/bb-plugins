@@ -116,13 +116,15 @@ test("parses dysk output, merging a device's mounts and honoring the mount filte
     "mount-point": mount, fs: "/dev/disk1", "fs-type": "apfs", disk: { type: "SSD" }, bound: false, remote: false, unreachable: false,
     stats: { blocks: 100, bavail: 25, bused: 75, bsize: 4096 }, ...fields,
   });
-  const text = `noise before\n${JSON.stringify([
-    entry("/System/Volumes/Data"), entry("/"), entry("/mnt/backup", { fs: "/dev/disk2", disk: { type: "HDD" } }),
+  const text = `[user@host] noise before\n${JSON.stringify([
+    entry("/System/Volumes/Data"), entry("/"),
+    // Root-reserved blocks: 10 free but only 5 available, so 95% is used, as df reports it.
+    entry("/mnt/backup", { fs: "/dev/disk2", disk: { type: "HDD" }, stats: { blocks: 100, bfree: 10, bavail: 5, bused: 90, bsize: 4096 } }),
     entry("/bind", { fs: "/dev/disk3", bound: true }), entry("/net", { fs: "host:/x", remote: true }), entry("/gone", { fs: "/dev/disk4", unreachable: true }),
   ])}\nprompt$`;
   assert.deepEqual(parseDysk(text).map(fs => [fs.mount, fs.diskType, fs.sizeBytes, fs.availBytes, fs.usedPercent]), [
     ["/", "SSD", 409600, 102400, 75],
-    ["/mnt/backup", "HDD", 409600, 102400, 75],
+    ["/mnt/backup", "HDD", 409600, 20480, 95],
   ]);
   assert.deepEqual(parseDysk(text, ["/mnt/backup"]).map(fs => fs.mount), ["/mnt/backup"]);
 });

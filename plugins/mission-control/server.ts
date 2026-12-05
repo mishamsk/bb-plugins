@@ -1,7 +1,8 @@
+import { randomBytes } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { rpcContract, tags, type DiskUsage, type MachineDisk, type MissionSnapshot } from "./contract.ts";
 import type { DiskCollector } from "./disk/collector.ts";
-import { RexDyskCollector } from "./disk/rex-dysk.ts";
+import { RexDyskCollector, RexSessions } from "./disk/rex-dysk.ts";
 import { mapLimit } from "./exec.ts";
 import { KataClient, KataError, type KataList, type KataShow } from "./kata.ts";
 import { buildBoard, type AttentionHits } from "./model.ts";
@@ -11,6 +12,9 @@ import { readProviderUsage } from "./usage.ts";
 
 const LAST_SNAPSHOT_KEY = "last-snapshot";
 const DISK_CACHE_KEY = "disk-cache";
+const INSTALLATION_KEY = "installation-id";
+/** How long disposal waits for rex sessions to be killed. */
+const DISPOSE_CLEANUP_MS = 5000;
 const SUGGESTIONS_TTL_MS = 5 * 60_000;
 const KATA_CONCURRENCY = 4;
 
@@ -43,7 +47,17 @@ function cachedLoader<T>(load: (force: boolean) => Promise<T>) {
 export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define(settingsDescriptors);
   const lifetime = new AbortController();
-  bb.onDispose(() => lifetime.abort());
+  // Rex sessions are named per installation, so cleanup never touches another bb server's sessions.
+  let installationId = await bb.storage.kv.get<string>(INSTALLATION_KEY);
+  if (!installationId) {
+    installationId = randomBytes(4).toString("hex");
+    await bb.storage.kv.set(INSTALLATION_KEY, installationId);
+  }
+  const rexSessions = new RexSessions(installationId);
+  bb.onDispose(async () => {
+    lifetime.abort();
+    await rexSessions.drain(DISPOSE_CLEANUP_MS);
+  });
   let config: Config = parseConfig(await settings.get());
   const loadConfig = async () => (config = parseConfig(await settings.get()));
   const kata = new KataClient(() => config);
@@ -128,14 +142,15 @@ export default async function plugin(bb: BbPluginApi) {
 
   // Disk: results are cached per machine label. Stale machines are collected in the background
   // and the page's reads are invalidated when that finishes; a refresh collects and waits.
-  const collector: DiskCollector = new RexDyskCollector(() => ({
+  /** A collector for one run, with rex's executable and environment fixed from `config`. */
+  const collectorFor = (config: Config): DiskCollector => new RexDyskCollector({
     rexExecutable: config.disk.rexExecutable, env: config.disk.rexEnv, dyskCommand: config.disk.dyskCommand, timeoutMs: config.disk.timeoutMs,
-  }));
+  }, rexSessions);
   let diskCache: Record<string, MachineDisk> | null = null;
   let diskError: string | null = null;
   const diskInflight = new Map<string, Promise<void>>();
   const suggestions = cachedLoader(async () => {
-    try { return await collector.suggestTargets?.({ signal: lifetime.signal }) ?? []; } catch { return []; }
+    try { return await collectorFor(config).suggestTargets?.({ signal: lifetime.signal }) ?? []; } catch { return []; }
   });
   const invalidateDisk = () => { if (!lifetime.signal.aborted) bb.rpc.experimental_invalidate([tags.disk]); };
   const placeholder = (label: string): MachineDisk => ({
@@ -153,6 +168,7 @@ export default async function plugin(bb: BbPluginApi) {
     const waits = targets.flatMap(target => diskInflight.get(target.label) ?? []);
     const pending = targets.filter(target => !diskInflight.has(target.label));
     if (pending.length > 0) {
+      const collector = collectorFor(config);
       const run = (async () => {
         const cache = await loadDiskCache();
         try {

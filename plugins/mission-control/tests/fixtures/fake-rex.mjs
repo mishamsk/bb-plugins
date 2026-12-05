@@ -34,7 +34,13 @@ if (command === "hosts" && rest[0] === "check") {
 } else if (command === "hosts" && rest[0] === "list") {
   print({ hosts: known.map(label => ({ from: "home", held: false, host: { label } })) });
 } else if (command === "session" && rest[0] === "ls") {
-  print({ sessions: [{ session_id: "session:1", label: "notes" }, { session_id: "session:2", label: "bb-mission-control-left0ver" }] });
+  // An old leftover of this installation, one still in its time limit, and another installation's.
+  print({ sessions: [
+    { session_id: "session:1", label: "notes" },
+    { session_id: "session:2", label: "bb-mission-control-test0001-rs-aa" },
+    { session_id: "session:3", label: `bb-mission-control-test0001-${Date.now().toString(36)}-bb` },
+    { session_id: "session:4", label: "bb-mission-control-other001-rs-cc" },
+  ] });
 } else if (command === "new") {
   print({ session_id: `session:${rest[0]}`, initial_windows: [{ window_id: "window:1", block_ids: [`block:${host}`], revision: 1 }] });
 } else if (command === "wait") {

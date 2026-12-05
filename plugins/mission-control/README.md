@@ -127,15 +127,27 @@ Per refresh, the `rex-dysk` collector:
 1. Runs `rex hosts check --json` once for all hosts. Hosts rex reports as
    unreachable or down, and labels rex does not know, are shown as unreachable
    with rex's reason and are not tried further.
-2. For each reachable host, two at a time: kills `bb-mission-control-*`
-   sessions a crashed run left behind, then runs
-   `rex -S <host> new bb-mission-control-<random> --json --keep-open -- <dyskCommand> --json`.
-3. Waits for the command's block, captures its output, and parses the JSON.
-4. Always kills the session, even after a failure.
+2. For each reachable host, two at a time, runs
+   `rex -S <host> new <session> --json --keep-open -- <dyskCommand> --json`
+   (`--json` is not added twice).
+3. Waits for the command's block, captures its output, and parses the JSON
+   only when rex finished in time with all of its output.
+4. Always kills the session, even after a failure. A kill that fails is
+   retried on the host's next collection, and unloading the plugin waits a few
+   seconds for running kills.
 
-dysk sizes come from its block counts. Bound, remote and unreachable mounts are
-dropped, and mounts of the same device are merged. `mounts` keeps only the
-listed mount points. Bars turn amber at 80% and red at 90%.
+Sessions are named `bb-mission-control-<installation>-<created>-<random>`. The
+installation id is random and kept in the plugin's storage, so a second bb
+server using the same Rex hosts has its own namespace. Before collecting, a
+host's sessions in this installation's namespace that are older than
+`diskTimeoutSeconds` plus a minute are killed as leftovers of a crashed run;
+nothing else is touched.
+
+dysk sizes come from its block counts. Used is what is not available to you,
+as `df` reports it, so the percentage and the free space agree. Bound, remote
+and unreachable mounts are dropped, and mounts of the same device are merged.
+`mounts` keeps only the listed mount points. Machine labels must be unique.
+Bars turn amber at 80% and red at 90%.
 
 Results are cached per machine. The page shows cached results at once and
 collects machines older than `diskCacheMinutes` in the background. An

@@ -11,9 +11,12 @@ type DyskEntry = {
   stats?: { blocks?: number; bavail?: number; bused?: number; bsize?: number } | null;
 };
 
-/** Cut the JSON list out of captured terminal text: from the first `[` to the last `]`. */
+/**
+ * Cut the JSON list out of captured terminal text: from the first line that starts a JSON list
+ * (`[` alone, `[{` or `[]`) to the last `]`, so a prompt such as `[user@host]` does not count.
+ */
 export function extractJsonList(text: string): string {
-  const start = text.indexOf("[");
+  const start = /^[ \t]*\[[ \t]*(\{|\]|$)/m.exec(text)?.index ?? -1;
   const end = text.lastIndexOf("]");
   if (start < 0 || end < start) throw new Error("dysk printed no JSON list");
   return text.slice(start, end + 1);
@@ -36,8 +39,10 @@ export function parseDysk(text: string, mounts?: readonly string[]): Filesystem[
     const bsize = stats.bsize ?? 0;
     const sizeBytes = (stats.blocks ?? 0) * bsize;
     if (sizeBytes <= 0) continue;
-    const usedBytes = (stats.bused ?? 0) * bsize;
-    const availBytes = (stats.bavail ?? 0) * bsize;
+    // Like df: what is not available to you counts as used, including blocks reserved for root,
+    // so the percentage and the free space always agree.
+    const availBytes = Math.min(sizeBytes, (stats.bavail ?? 0) * bsize);
+    const usedBytes = sizeBytes - availBytes;
     const filesystem: Filesystem = {
       mount, fsType: entry["fs-type"] ?? null, diskType: entry.disk?.type ?? null,
       sizeBytes, usedBytes, availBytes, usedPercent: Math.round((usedBytes / sizeBytes) * 1000) / 10,

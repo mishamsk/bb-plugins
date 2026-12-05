@@ -62,6 +62,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
       },
     },
   });
+  await bb.storage.kv.set("installation-id", "test0001");
   await plugin(bb);
 
   const snapshot = await harness.behavior.callRpc("missionSnapshot", { refresh: false }) as MissionSnapshot;
@@ -116,8 +117,10 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   const sessions = rexCalls.filter(call => call.args[0] === "new").map(call => call.args[1]);
   const killed = rexCalls.filter(call => call.args[0] === "kill").map(call => call.args[1]);
   assert.equal(sessions.length, 3);
-  assert.ok(sessions.every(name => killed.includes(name)));
-  assert.ok(killed.includes("bb-mission-control-left0ver") && !killed.includes("notes"));
+  assert.ok(sessions.every(name => name.startsWith("bb-mission-control-test0001-") && killed.includes(name)));
+  // Only this installation's sessions past the time limit are leftovers.
+  assert.ok(killed.includes("bb-mission-control-test0001-rs-aa"));
+  assert.ok(!killed.some(name => name === "notes" || name.endsWith("-bb") || name.includes("other001")));
   // Beta was not attempted once rex reported it down.
   assert.equal(rexCalls.filter(call => call.host === "beta" && call.args[0] === "new").length, 1);
   delete process.env.FAKE_REX_DOWN;
