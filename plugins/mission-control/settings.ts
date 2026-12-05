@@ -49,6 +49,7 @@ export const settingsDescriptors = {
 
   cacheSeconds: { type: "number", label: "Cache (seconds)", description: "How long Kata, bb and usage data are cached.", default: 60, experimental_schema: seconds(5, 3600) },
   rexExecutable: { type: "string", label: "Rex executable", description: "Path to rex. A bare name is looked up on PATH, then in Rex's usual install locations.", default: "rex" },
+  rexEnv: { ...text("Rex environment", "Extra KEY=VALUE lines for rex's environment, such as the REX_HOME your shell sets."), experimental_multiline: true, experimental_schema: envSchema },
   diskMachines: { type: "string", label: "Disk machines", description: 'JSON list of {"label", "rexHost", "mounts"?}. The label is shown; rexHost is the rex host label.', default: "[]", experimental_multiline: true, experimental_schema: machinesSchema },
   dyskCommand: { type: "string", label: "dysk command", description: "Command run on each host through rex; the login-shell PATH applies.", default: "dysk" },
   diskTimeoutSeconds: { type: "number", label: "Disk timeout (seconds)", description: "Time limit for each machine's collection.", default: 20, experimental_schema: seconds(5, 120) },
@@ -72,7 +73,7 @@ export type Config = {
   attentionKey: string; attentionValues: string[]; attentionMessageKey: string;
   ideaLabel: string; triageStageValue: string; decayKey: string;
   cacheMs: number;
-  disk: { rexExecutable: string; machines: DiskMachine[]; dyskCommand: string; timeoutMs: number; cacheMs: number };
+  disk: { rexExecutable: string; rexEnv: Record<string, string>; machines: DiskMachine[]; dyskCommand: string; timeoutMs: number; cacheMs: number };
 };
 
 const str = (value: unknown, fallback = "") => typeof value === "string" ? value.trim() : fallback;
@@ -81,8 +82,8 @@ export const commaList = (value: unknown) => str(value).split(",").map(item => i
 
 /** Parse stored settings into typed config. Invalid multi-line values fall back to empty. */
 export function parseConfig(raw: RawSettings): Config {
-  let env: Record<string, string> = {};
-  try { env = parseEnvLines(str(raw.kataEnv)); } catch { env = {}; }
+  const envLines = (value: unknown) => { try { return parseEnvLines(str(value)); } catch { return {}; } };
+  const env = envLines(raw.kataEnv);
   let machines: DiskMachine[] = [];
   try { machines = z.array(diskMachineSchema).parse(JSON.parse(str(raw.diskMachines) || "[]")); } catch { machines = []; }
   return {
@@ -105,6 +106,7 @@ export function parseConfig(raw: RawSettings): Config {
     cacheMs: num(raw.cacheSeconds, 60) * 1000,
     disk: {
       rexExecutable: str(raw.rexExecutable) || "rex",
+      rexEnv: envLines(raw.rexEnv),
       machines,
       dyskCommand: str(raw.dyskCommand) || "dysk",
       timeoutMs: num(raw.diskTimeoutSeconds, 20) * 1000,

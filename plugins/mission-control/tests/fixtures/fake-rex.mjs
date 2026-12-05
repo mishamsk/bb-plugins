@@ -23,6 +23,11 @@ const dysk = used => [
 const [command, ...rest] = args;
 if (command === "hosts" && rest[0] === "check") {
   const labels = rest.slice(1).filter(arg => !arg.startsWith("--"));
+  const unknown = labels.find(label => !known.includes(label));
+  if (unknown) {
+    process.stderr.write(`Error: no host has that label: "${unknown}"\n`);
+    process.exit(1);
+  }
   print({ hosts: labels.filter(label => known.includes(label)).map(label => down.includes(label)
     ? { label, status: "down", detail: "connection refused" }
     : { label, status: "reachable" }) });

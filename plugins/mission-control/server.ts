@@ -125,7 +125,7 @@ export default async function plugin(bb: BbPluginApi) {
   // Disk: results are cached per machine label. Stale machines are collected in the background
   // and the page's reads are invalidated when that finishes; a refresh collects and waits.
   const collector: DiskCollector = new RexDyskCollector(() => ({
-    rexExecutable: config.disk.rexExecutable, dyskCommand: config.disk.dyskCommand, timeoutMs: config.disk.timeoutMs,
+    rexExecutable: config.disk.rexExecutable, env: config.disk.rexEnv, dyskCommand: config.disk.dyskCommand, timeoutMs: config.disk.timeoutMs,
   }));
   let diskCache: Record<string, MachineDisk> | null = null;
   let diskError: string | null = null;

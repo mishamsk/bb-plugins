@@ -34,7 +34,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
       threadKey: "thread", attentionKey: "attention", attentionValues: "needs-human", attentionMessageKey: "attention_msg",
       ideaLabel: "idea", triageStageValue: "triage", decayKey: "decay_warned",
       rexExecutable: join(fixtures, "fake-rex.mjs"),
-      diskMachines: JSON.stringify([{ label: "Alpha", rexHost: "alpha" }, { label: "Beta", rexHost: "beta" }]),
+      diskMachines: JSON.stringify([{ label: "Alpha", rexHost: "alpha" }, { label: "Beta", rexHost: "beta" }, { label: "Gamma", rexHost: "gamma" }]),
     },
     sdk: {
       threads: {
@@ -96,12 +96,14 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
 
   // Disk: the first read returns placeholders and collects in the background; a refresh waits.
   const first = await harness.behavior.callRpc("diskUsage", { refresh: false }) as DiskUsage;
-  assert.deepEqual(first.machines.map(machine => [machine.label, machine.refreshing]), [["Alpha", true], ["Beta", true]]);
+  assert.deepEqual(first.machines.map(machine => [machine.label, machine.refreshing]), [["Alpha", true], ["Beta", true], ["Gamma", true]]);
   const disk = await harness.behavior.callRpc("diskUsage", { refresh: true }) as DiskUsage;
   assert.deepEqual(disk.machines.map(machine => [machine.label, machine.status, machine.filesystems.map(fs => [fs.mount, fs.usedPercent])]), [
     ["Alpha", "ok", [["/", 85]]],
     ["Beta", "ok", [["/", 30]]],
+    ["Gamma", "unreachable", []],
   ]);
+  assert.match(disk.machines[2]!.message ?? "", /no host named "gamma"/);
   process.env.FAKE_REX_DOWN = "beta";
   const degraded = await harness.behavior.callRpc("diskUsage", { refresh: true }) as DiskUsage;
   const betaDisk = degraded.machines[1]!;
