@@ -1,0 +1,120 @@
+import { z } from "zod";
+import { parseEnvLines } from "./exec.ts";
+
+export const diskMachineSchema = z.object({
+  label: z.string().trim().min(1),
+  rexHost: z.string().trim().min(1),
+  mounts: z.array(z.string().min(1)).optional(),
+}).strict();
+export type DiskMachine = z.infer<typeof diskMachineSchema>;
+
+const envSchema = z.string().refine(value => {
+  try { parseEnvLines(value); return true; } catch { return false; }
+}, "Use one KEY=VALUE per line");
+
+const machinesSchema = z.string().refine(value => {
+  try { return z.array(diskMachineSchema).safeParse(JSON.parse(value || "[]")).success; } catch { return false; }
+}, 'Use a JSON list such as [{"label":"Laptop","rexHost":"laptop"}]');
+
+const seconds = (min: number, max: number) => z.number().int().min(min).max(max);
+const text = (label: string, description: string) => ({ type: "string" as const, label, description, default: "" });
+
+/** Setting descriptors. Every user-specific value defaults to empty; a feature without its settings hides itself. */
+export const settingsDescriptors = {
+  kataExecutable: { type: "string", label: "Kata executable", description: "Path to kata. The bb server's PATH may not include your version manager.", default: "kata" },
+  kataServer: text("Kata server", "Sets KATA_SERVER for kata when not empty."),
+  kataAuthToken: { type: "string", label: "Kata auth token", description: "Sets KATA_AUTH_TOKEN for kata when set.", secret: true },
+  kataEnv: { ...text("Kata environment", "Extra KEY=VALUE lines for kata's environment."), experimental_multiline: true, experimental_schema: envSchema },
+  kataTimeoutSeconds: { type: "number", label: "Kata timeout (seconds)", description: "Time limit for each kata call.", default: 20, experimental_schema: seconds(5, 120) },
+
+  project: text("Kata project", "Project that holds your initiatives. Required."),
+  initiativeLabel: text("Initiative label", "Label that marks initiatives."),
+  excludedLabels: text("Excluded labels", "Comma-separated labels; items with any of them are always dropped."),
+  laneKey: text("Lane key", "Metadata key for the lane. Required."),
+  laneNowValue: text("Now lane value", "Lane value for Now. Required."),
+  laneNextValue: text("Next lane value", "Lane value for Next."),
+  rankKey: text("Rank key", "Metadata key to sort by, ascending; items without a rank go last."),
+  stageKey: text("Stage key", "Metadata key for the stage."),
+  appetiteKey: text("Appetite key", "Metadata key for the appetite (S, M or L)."),
+  hillKey: text("Hill key", "Metadata key for the hill position."),
+  hillUphillValue: text("Uphill value", "Hill value shown as uphill."),
+  hillDownhillValue: text("Downhill value", "Hill value shown as downhill."),
+  threadKey: text("Thread key", "Metadata key holding the coordinator's bb thread id."),
+  attentionKey: text("Attention key", "Metadata key that flags an item as needing attention."),
+  attentionValues: text("Attention values", "Comma-separated attention values that count as blocked."),
+  attentionMessageKey: text("Attention message key", "Metadata key with the reason text."),
+  ideaLabel: text("Idea label", "Label for ideas, for the triage counter."),
+  triageStageValue: text("Triage stage value", "Stage value of ideas waiting for triage."),
+  decayKey: text("Decay key", "Metadata key set on decay candidates."),
+
+  cacheSeconds: { type: "number", label: "Cache (seconds)", description: "How long Kata, bb and usage data are cached.", default: 60, experimental_schema: seconds(5, 3600) },
+  rexExecutable: { type: "string", label: "Rex executable", description: "Path to rex. A bare name is looked up on PATH, then in Rex's usual install locations.", default: "rex" },
+  diskMachines: { type: "string", label: "Disk machines", description: 'JSON list of {"label", "rexHost", "mounts"?}. The label is shown; rexHost is the rex host label.', default: "[]", experimental_multiline: true, experimental_schema: machinesSchema },
+  dyskCommand: { type: "string", label: "dysk command", description: "Command run on each host through rex; the login-shell PATH applies.", default: "dysk" },
+  diskTimeoutSeconds: { type: "number", label: "Disk timeout (seconds)", description: "Time limit for each machine's collection.", default: 20, experimental_schema: seconds(5, 120) },
+  diskCacheMinutes: { type: "number", label: "Disk cache (minutes)", description: "How long disk results are cached.", default: 30, experimental_schema: seconds(1, 1440) },
+} as const;
+
+export type RawSettings = { [Key in keyof typeof settingsDescriptors]?: string | number | boolean | undefined };
+
+export type Config = {
+  kata: {
+    executable: string; server: string; authToken: string | null;
+    env: Record<string, string>; timeoutMs: number;
+  };
+  project: string;
+  initiativeLabel: string;
+  excludedLabels: string[];
+  laneKey: string; laneNowValue: string; laneNextValue: string;
+  rankKey: string; stageKey: string; appetiteKey: string;
+  hillKey: string; hillUphillValue: string; hillDownhillValue: string;
+  threadKey: string;
+  attentionKey: string; attentionValues: string[]; attentionMessageKey: string;
+  ideaLabel: string; triageStageValue: string; decayKey: string;
+  cacheMs: number;
+  disk: { rexExecutable: string; machines: DiskMachine[]; dyskCommand: string; timeoutMs: number; cacheMs: number };
+};
+
+const str = (value: unknown, fallback = "") => typeof value === "string" ? value.trim() : fallback;
+const num = (value: unknown, fallback: number) => typeof value === "number" && Number.isFinite(value) ? value : fallback;
+export const commaList = (value: unknown) => str(value).split(",").map(item => item.trim()).filter(Boolean);
+
+/** Parse stored settings into typed config. Invalid multi-line values fall back to empty. */
+export function parseConfig(raw: RawSettings): Config {
+  let env: Record<string, string> = {};
+  try { env = parseEnvLines(str(raw.kataEnv)); } catch { env = {}; }
+  let machines: DiskMachine[] = [];
+  try { machines = z.array(diskMachineSchema).parse(JSON.parse(str(raw.diskMachines) || "[]")); } catch { machines = []; }
+  return {
+    kata: {
+      executable: str(raw.kataExecutable) || "kata",
+      server: str(raw.kataServer),
+      authToken: str(raw.kataAuthToken) || null,
+      env,
+      timeoutMs: num(raw.kataTimeoutSeconds, 20) * 1000,
+    },
+    project: str(raw.project),
+    initiativeLabel: str(raw.initiativeLabel),
+    excludedLabels: commaList(raw.excludedLabels),
+    laneKey: str(raw.laneKey), laneNowValue: str(raw.laneNowValue), laneNextValue: str(raw.laneNextValue),
+    rankKey: str(raw.rankKey), stageKey: str(raw.stageKey), appetiteKey: str(raw.appetiteKey),
+    hillKey: str(raw.hillKey), hillUphillValue: str(raw.hillUphillValue), hillDownhillValue: str(raw.hillDownhillValue),
+    threadKey: str(raw.threadKey),
+    attentionKey: str(raw.attentionKey), attentionValues: commaList(raw.attentionValues), attentionMessageKey: str(raw.attentionMessageKey),
+    ideaLabel: str(raw.ideaLabel), triageStageValue: str(raw.triageStageValue), decayKey: str(raw.decayKey),
+    cacheMs: num(raw.cacheSeconds, 60) * 1000,
+    disk: {
+      rexExecutable: str(raw.rexExecutable) || "rex",
+      machines,
+      dyskCommand: str(raw.dyskCommand) || "dysk",
+      timeoutMs: num(raw.diskTimeoutSeconds, 20) * 1000,
+      cacheMs: num(raw.diskCacheMinutes, 30) * 60_000,
+    },
+  };
+}
+
+/** Settings the Kata widgets cannot work without. */
+export function missingKataSettings(config: Config): string[] {
+  return ([["project", config.project], ["laneKey", config.laneKey], ["laneNowValue", config.laneNowValue]] as const)
+    .filter(([, value]) => !value).map(([key]) => key);
+}

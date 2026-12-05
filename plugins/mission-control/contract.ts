@@ -1,0 +1,182 @@
+import { defineRpcContract } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+
+/** Tags the page's reads depend on; the server marks them stale after a refresh. */
+export const tags = { snapshot: "snapshot", usage: "usage", disk: "disk" } as const;
+
+export const coordinatorStatusSchema = z.enum([
+  "running", "idle", "waiting", "failed", "question", "offline", "archived", "missing",
+]);
+export type CoordinatorStatus = z.infer<typeof coordinatorStatusSchema>;
+
+export const coordinatorSchema = z.object({
+  threadId: z.string(),
+  title: z.string().nullable(),
+  status: coordinatorStatusSchema,
+  /** Pending question, failure or last question text, when there is one. */
+  detail: z.string().nullable(),
+}).strict();
+export type Coordinator = z.infer<typeof coordinatorSchema>;
+
+export const hillSchema = z.object({
+  raw: z.string(),
+  direction: z.enum(["up", "down"]).nullable(),
+}).strict();
+
+export const initiativeSchema = z.object({
+  ref: z.string(),
+  shortId: z.string(),
+  title: z.string(),
+  url: z.string().nullable(),
+  rank: z.number().nullable(),
+  stage: z.string().nullable(),
+  appetite: z.string().nullable(),
+  hill: hillSchema.nullable(),
+  children: z.object({ open: z.number(), closed: z.number(), total: z.number() }).strict().nullable(),
+  /** Why the children could not be read; the row still shows. */
+  childrenError: z.string().nullable(),
+  /** Null when the initiative has no linked coordinator thread (unstaffed). */
+  coordinator: coordinatorSchema.nullable(),
+  blocked: z.boolean(),
+  updatedAt: z.string().nullable(),
+}).strict();
+export type Initiative = z.infer<typeof initiativeSchema>;
+
+export const nextItemSchema = z.object({
+  ref: z.string(),
+  shortId: z.string(),
+  title: z.string(),
+  url: z.string().nullable(),
+  stage: z.string().nullable(),
+  appetite: z.string().nullable(),
+  blocked: z.boolean(),
+}).strict();
+export type NextItem = z.infer<typeof nextItemSchema>;
+
+export const blockedEntrySchema = z.object({
+  id: z.string(),
+  source: z.enum(["kata", "bb"]),
+  /** Short signal name: the attention value, "blocked by", or the bb thread state. */
+  signal: z.string(),
+  reason: z.string(),
+  itemRef: z.string().nullable(),
+  itemTitle: z.string().nullable(),
+  itemUrl: z.string().nullable(),
+  initiativeRef: z.string().nullable(),
+  initiativeTitle: z.string().nullable(),
+  lane: z.enum(["now", "next"]).nullable(),
+  threadId: z.string().nullable(),
+}).strict();
+export type BlockedEntry = z.infer<typeof blockedEntrySchema>;
+
+export const kataErrorKindSchema = z.enum(["daemon_unavailable", "executable_missing", "failed"]);
+export type KataErrorKind = z.infer<typeof kataErrorKindSchema>;
+
+export const missionSnapshotSchema = z.object({
+  /** `setup`: required settings are missing. `stale`: Kata failed; the data is the last good snapshot. */
+  state: z.enum(["ok", "setup", "stale", "error"]),
+  missingSettings: z.array(z.string()),
+  error: z.object({ kind: kataErrorKindSchema, message: z.string() }).strict().nullable(),
+  /** When the data was read from Kata (ms since epoch); null before the first success. */
+  fetchedAt: z.number().nullable(),
+  truncated: z.boolean(),
+  now: z.array(initiativeSchema),
+  next: z.array(nextItemSchema),
+  blocked: z.array(blockedEntrySchema),
+  /** Blocked signals that belong to no Now or Next initiative. */
+  other: z.array(blockedEntrySchema),
+  counters: z.object({ triage: z.number().nullable(), decay: z.number().nullable() }).strict(),
+  summary: z.object({
+    inFlight: z.number(), running: z.number(), idle: z.number(), waiting: z.number(),
+    unstaffed: z.number(), blocked: z.number(),
+  }).strict(),
+  warnings: z.array(z.string()),
+}).strict();
+export type MissionSnapshot = z.infer<typeof missionSnapshotSchema>;
+
+export const usageWindowSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  kind: z.string(),
+  usedPercent: z.number().nullable(),
+  resetsAt: z.string().nullable(),
+}).strict();
+export const usageAccountSchema = z.object({
+  key: z.string(),
+  providerId: z.string(),
+  label: z.string(),
+  planLabel: z.string().nullable(),
+  status: z.string(),
+  message: z.string().nullable(),
+  windows: z.array(usageWindowSchema),
+  machines: z.array(z.string()),
+  observedAt: z.number().nullable(),
+}).strict();
+export type UsageAccount = z.infer<typeof usageAccountSchema>;
+export const providerUsageSchema = z.object({
+  accounts: z.array(usageAccountSchema),
+  errors: z.array(z.string()),
+  fetchedAt: z.number(),
+}).strict();
+export type ProviderUsage = z.infer<typeof providerUsageSchema>;
+
+export const filesystemSchema = z.object({
+  mount: z.string(),
+  fsType: z.string().nullable(),
+  diskType: z.string().nullable(),
+  sizeBytes: z.number(),
+  usedBytes: z.number(),
+  availBytes: z.number(),
+  usedPercent: z.number(),
+}).strict();
+export type Filesystem = z.infer<typeof filesystemSchema>;
+export const machineDiskStatusSchema = z.enum(["ok", "unreachable", "tool-missing", "error"]);
+export const machineDiskSchema = z.object({
+  label: z.string(),
+  status: machineDiskStatusSchema,
+  message: z.string().nullable(),
+  filesystems: z.array(filesystemSchema),
+  /** When `filesystems` were collected; for a failed collection, the cached data's age. */
+  collectedAt: z.number().nullable(),
+  /** When the last attempt finished, successful or not. */
+  checkedAt: z.number().nullable(),
+  refreshing: z.boolean(),
+}).strict();
+export type MachineDisk = z.infer<typeof machineDiskSchema>;
+export const diskUsageSchema = z.object({
+  machines: z.array(machineDiskSchema),
+  /** Set when the collector cannot run at all, such as rex missing on the server. */
+  error: z.string().nullable(),
+  /** Rex host labels to suggest when no machines are configured. */
+  suggestions: z.array(z.string()),
+}).strict();
+export type DiskUsage = z.infer<typeof diskUsageSchema>;
+
+const refreshInput = z.object({ refresh: z.boolean().default(false) }).strict();
+
+export const rpcContract = defineRpcContract({
+  missionSnapshot: {
+    experimental_description: "Kata initiatives in Now and Next with their coordinators, blocked work and counters.",
+    input: refreshInput,
+    output: missionSnapshotSchema,
+    tags: () => [tags.snapshot],
+  },
+  providerUsage: {
+    experimental_description: "Provider usage windows for each account, merged across machines.",
+    input: refreshInput,
+    output: providerUsageSchema,
+    tags: () => [tags.usage],
+  },
+  diskUsage: {
+    experimental_description: "Free disk space per configured machine, collected through rex and dysk.",
+    input: refreshInput.extend({ machine: z.string().optional() }).strict(),
+    output: diskUsageSchema,
+    tags: () => [tags.disk],
+  },
+  badge: {
+    experimental_description: "The blocked count from the cached snapshot; never contacts Kata.",
+    input: z.object({}).strict(),
+    output: z.object({ count: z.number() }).strict(),
+    tags: () => [tags.snapshot],
+  },
+});
