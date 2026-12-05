@@ -1,0 +1,45 @@
+#!/usr/bin/env node
+// Fake kata for tests: prints fixture JSON chosen by its arguments. Fictional data only.
+import { appendFileSync } from "node:fs";
+
+const args = process.argv.slice(2);
+const env = process.env;
+if (env.FAKE_KATA_LOG) appendFileSync(env.FAKE_KATA_LOG, `${JSON.stringify({ args, godebug: env.GODEBUG ?? null })}\n`);
+
+const fail = message => {
+  process.stderr.write(JSON.stringify({ error: { kind: "daemon_unavailable", code: "daemon_unavailable", message, exit_code: 7 } }));
+  process.exit(7);
+};
+if (env.FAKE_KATA_DOWN) fail("selected daemon refused the connection");
+if (env.FAKE_KATA_DNS && !(env.GODEBUG ?? "").includes("netdns=go")) fail("selected daemon timed out while connecting");
+
+const issue = (ref, fields = {}) => ({
+  qualified_id: ref, short_id: ref.split("#")[1], title: `Initiative ${ref.split("#")[1]}`, status: "open",
+  labels: ["initiative"], metadata: {}, updated_at: "2026-01-02T03:04:05Z", web_url: `https://kata.example/${ref}`, ...fields,
+});
+const print = value => process.stdout.write(JSON.stringify({ kata_api_version: 1, complete: true, truncated: false, ...value }));
+const metas = args.flatMap((arg, index) => arg === "--meta" ? [args[index + 1]] : []);
+
+if (args[0] === "show") {
+  const ref = args[1];
+  const links = ref === "acme#alpha"
+    ? [{ type: "parent", from: { qualified_id: "acme#task1", status: "open" }, to: { qualified_id: ref, status: "open" } },
+      { type: "parent", from: { qualified_id: "tools#task2", status: "closed" }, to: { qualified_id: ref, status: "open" } }]
+    : [];
+  print({ issue: issue(ref), links, children: [] });
+} else if (metas.includes("lane=now")) {
+  print({ issues: [
+    issue("acme#beta", { metadata: { lane: "now", rank: "2000", stage: "building", appetite: "S" } }),
+    issue("acme#alpha", { metadata: { lane: "now", rank: "1000", stage: "building", appetite: "M", hill: "uphill", thread: "thr_alpha" } }),
+  ] });
+} else if (metas.includes("lane=next")) {
+  print({ issues: [issue("acme#gamma", { metadata: { lane: "next", stage: "shaped", appetite: "L" } })] });
+} else if (metas.includes("attention=needs-human")) {
+  print({ issues: [issue("acme#task1", { labels: [], parent: { qualified_id: "acme#alpha" }, metadata: { attention: "needs-human", attention_msg: "Choose the rollout date" } })] });
+} else if (metas.includes("stage=triage")) {
+  print({ issues: [], total: 3 });
+} else if (metas.includes("decay_warned")) {
+  print({ issues: [], total: 1 });
+} else {
+  print({ issues: [] });
+}
