@@ -1,10 +1,10 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { rpcContract, tags, type DiskUsage, type MachineDisk, type MissionSnapshot } from "./contract.ts";
 import type { DiskCollector } from "./disk/collector.ts";
 import { RexDyskCollector, RexSessions } from "./disk/rex-dysk.ts";
 import { mapLimit } from "./exec.ts";
-import { KataClient, KataError, type KataList, type KataShow } from "./kata.ts";
+import { DnsPreference, KataClient, KataError, type KataList, type KataShow } from "./kata.ts";
 import { buildBoard, type AttentionHits } from "./model.ts";
 import { missingKataSettings, parseConfig, settingsDescriptors, type Config, type DiskMachine } from "./settings.ts";
 import { readCoordinators } from "./threads.ts";
@@ -13,12 +13,24 @@ import { readProviderUsage } from "./usage.ts";
 const LAST_SNAPSHOT_KEY = "last-snapshot";
 const DISK_CACHE_KEY = "disk-cache";
 const INSTALLATION_KEY = "installation-id";
-/** How long disposal waits for rex sessions to be killed. */
-const DISPOSE_CLEANUP_MS = 5000;
 const SUGGESTIONS_TTL_MS = 5 * 60_000;
 const KATA_CONCURRENCY = 4;
+/** How long disposal waits for rex sessions to be killed. */
+const DISPOSE_CLEANUP_MS = 5000;
 
 type Cached<T> = { value: T; at: number };
+/** A stored value with the settings scope it was read under; another scope never sees it. */
+type Scoped<T> = { scope: string; value: T };
+type DiskState = { scope: string; machines: Record<string, MachineDisk> };
+
+const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
+
+/** Everything that changes what the board shows. Hashed, as it includes the token. */
+const kataScope = (config: Config) => hash({ ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, disk: null });
+/** Everything that changes how disks are collected, apart from the machines themselves. */
+const diskScope = (config: Config) => hash([config.disk.rexExecutable, config.disk.rexEnv, config.disk.dyskCommand]);
+/** Disk results are keyed by everything that identifies a machine's data, not just its label. */
+const machineKey = (machine: DiskMachine) => JSON.stringify([machine.label, machine.rexHost, machine.mounts ?? []]);
 
 function emptySnapshot(state: MissionSnapshot["state"], extra: Partial<MissionSnapshot> = {}): MissionSnapshot {
   return {
@@ -29,17 +41,40 @@ function emptySnapshot(state: MissionSnapshot["state"], extra: Partial<MissionSn
   };
 }
 
-/** Share one in-flight load between concurrent callers and keep its result for `ttl` ms. */
-function cachedLoader<T>(load: (force: boolean) => Promise<T>) {
+/**
+ * Share one in-flight load between concurrent callers and keep its result for `ttl` ms. A forced
+ * read never joins a non-forced load: it waits for it and starts its own. `clear()` starts a new
+ * generation: loads still running from before it no longer fill the cache. `onExpire` runs when
+ * a cached value's time is up, so an open page reads it again.
+ */
+function cachedLoader<T>(load: (force: boolean, config: Config) => Promise<T>, onExpire?: () => void) {
   let cached: Cached<T> | null = null;
-  let inflight: Promise<T> | null = null;
+  let inflight: { promise: Promise<T>; forced: boolean } | null = null;
+  let generation = 0;
+  let expiry: NodeJS.Timeout | undefined;
+  const start = (force: boolean, config: Config, ttl: number, after?: Promise<unknown>) => {
+    const mine = generation;
+    const promise: Promise<T> = (after ? after.catch(() => {}).then(() => load(force, config)) : load(force, config))
+      .then(value => {
+        if (mine === generation) {
+          cached = { value, at: Date.now() };
+          clearTimeout(expiry);
+          if (onExpire) (expiry = setTimeout(onExpire, ttl)).unref?.();
+        }
+        return value;
+      })
+      .finally(() => { if (inflight?.promise === promise) inflight = null; });
+    inflight = { promise, forced: force };
+    return promise;
+  };
   return {
     get current() { return cached; },
-    clear() { cached = null; },
-    async get(ttl: number, force: boolean): Promise<T> {
-      if (!force && cached && Date.now() - cached.at < ttl) return cached.value;
-      inflight ??= load(force).then(value => { cached = { value, at: Date.now() }; return value; }).finally(() => { inflight = null; });
-      return inflight;
+    clear() { generation++; cached = null; inflight = null; clearTimeout(expiry); },
+    dispose() { clearTimeout(expiry); },
+    get(config: Config, ttl: number, force: boolean): Promise<T> {
+      if (!force && cached && Date.now() - cached.at < ttl) return Promise.resolve(cached.value);
+      if (inflight && (inflight.forced || !force)) return inflight.promise;
+      return start(force, config, ttl, inflight?.promise);
     },
   };
 }
@@ -54,16 +89,25 @@ export default async function plugin(bb: BbPluginApi) {
     await bb.storage.kv.set(INSTALLATION_KEY, installationId);
   }
   const rexSessions = new RexSessions(installationId);
-  bb.onDispose(async () => {
-    lifetime.abort();
-    await rexSessions.drain(DISPOSE_CLEANUP_MS);
-  });
-  let config: Config = parseConfig(await settings.get());
-  const loadConfig = async () => (config = parseConfig(await settings.get()));
-  const kata = new KataClient(() => config);
+  /** Every run reads the settings once and keeps them for the whole run. */
+  const readConfig = async () => parseConfig(await settings.get());
+  const dnsPreference = new DnsPreference();
+  const invalidate = (list: string[]) => { if (!lifetime.signal.aborted) bb.rpc.experimental_invalidate(list); };
+  /** Bumped on every settings change; a run that started before it does not store its results. */
+  let settingsGeneration = 0;
+
+  /** The last complete board, with the settings scope it was read under. */
+  let lastGood: Scoped<MissionSnapshot> | null = null;
+  async function readLastGood(scope: string): Promise<MissionSnapshot | null> {
+    lastGood ??= await bb.storage.kv.get<Scoped<MissionSnapshot>>(LAST_SNAPSHOT_KEY).catch(() => null) ?? null;
+    return lastGood?.scope === scope && lastGood.value?.fetchedAt ? lastGood.value : null;
+  }
 
   async function fetchSnapshot(config: Config): Promise<MissionSnapshot> {
     const signal = lifetime.signal;
+    const generation = settingsGeneration;
+    const scope = kataScope(config);
+    const kata = new KataClient(config, dnsPreference);
     const warnings: string[] = [];
     const lane = (value: string) => ({
       project: config.project, status: "open" as const,
@@ -112,51 +156,75 @@ export default async function plugin(bb: BbPluginApi) {
       });
       const board = buildBoard({ config, now, next, shows, attention, threads, counters: { triage, decay }, fetchedAt: Date.now() });
       const snapshot: MissionSnapshot = { state: "ok", missingSettings: [], error: null, ...board, warnings: [...board.warnings, ...warnings] };
-      await bb.storage.kv.set(LAST_SNAPSHOT_KEY, snapshot).catch(() => {});
+      if (generation === settingsGeneration) {
+        lastGood = { scope, value: snapshot };
+        await bb.storage.kv.set(LAST_SNAPSHOT_KEY, lastGood).catch(() => {});
+      }
       return snapshot;
     } catch (error) {
       const failure = error instanceof KataError ? { kind: error.kind, message: error.message }
         : { kind: "failed" as const, message: error instanceof Error ? error.message : String(error) };
       bb.log.warn(`Kata read failed: ${failure.message}`);
-      const last = snapshots.current?.value.fetchedAt ? snapshots.current.value : await bb.storage.kv.get<MissionSnapshot>(LAST_SNAPSHOT_KEY);
-      return last?.fetchedAt ? { ...last, state: "stale", error: failure } : emptySnapshot("error", { error: failure });
+      const last = await readLastGood(scope);
+      return last ? { ...last, state: "stale", error: failure } : emptySnapshot("error", { error: failure });
     }
   }
 
-  const snapshots = cachedLoader(async () => {
+  const snapshots = cachedLoader(async (_force, config) => {
     const snapshot = await fetchSnapshot(config);
-    if (!lifetime.signal.aborted) bb.rpc.experimental_invalidate([tags.badge]);
+    invalidate([tags.badge]);
     return snapshot;
-  });
+  }, () => invalidate([tags.snapshot, tags.badge]));
 
   async function missionSnapshot(refresh: boolean): Promise<MissionSnapshot> {
-    await loadConfig();
+    const config = await readConfig();
     const missingSettings = missingKataSettings(config);
     if (missingSettings.length > 0) return emptySnapshot("setup", { missingSettings });
-    const snapshot = await snapshots.get(config.cacheMs, refresh);
-    if (refresh) bb.rpc.experimental_invalidate([tags.snapshot]);
+    const snapshot = await snapshots.get(config, config.cacheMs, refresh);
+    if (refresh) invalidate([tags.snapshot]);
     return snapshot;
   }
 
-  const usage = cachedLoader(force => readProviderUsage(bb.sdk, force, lifetime.signal));
+  const usage = cachedLoader(force => readProviderUsage(bb.sdk, force, lifetime.signal), () => invalidate([tags.usage]));
 
-  // Disk: results are cached per machine label. Stale machines are collected in the background
-  // and the page's reads are invalidated when that finishes; a refresh collects and waits.
+  // Disk: results are cached per machine. Stale machines are collected in the background and the
+  // page's reads are invalidated when that finishes; a refresh collects and waits. The cache is
+  // scoped to the rex settings: when they change, cached results, the error and running
+  // collections are dropped.
   /** A collector for one run, with rex's executable and environment fixed from `config`. */
   const collectorFor = (config: Config): DiskCollector => new RexDyskCollector({
     rexExecutable: config.disk.rexExecutable, env: config.disk.rexEnv, dyskCommand: config.disk.dyskCommand, timeoutMs: config.disk.timeoutMs,
   }, rexSessions);
-  let diskCache: Record<string, MachineDisk> | null = null;
+  let diskState: DiskState | null = null;
   let diskError: string | null = null;
+  let diskGeneration = 0;
   const diskInflight = new Map<string, Promise<void>>();
-  const suggestions = cachedLoader(async () => {
+  let diskExpiry: NodeJS.Timeout | undefined;
+  const suggestions = cachedLoader(async (_force, config) => {
     try { return await collectorFor(config).suggestTargets?.({ signal: lifetime.signal }) ?? []; } catch { return []; }
   });
-  const invalidateDisk = () => { if (!lifetime.signal.aborted) bb.rpc.experimental_invalidate([tags.disk]); };
   const placeholder = (label: string): MachineDisk => ({
     label, status: "ok", message: null, filesystems: [], collectedAt: null, checkedAt: null, refreshing: false,
   });
-  const loadDiskCache = async () => (diskCache ??= await bb.storage.kv.get<Record<string, MachineDisk>>(DISK_CACHE_KEY) ?? {});
+
+  function resetDisk(scope: string) {
+    diskState = { scope, machines: {} };
+    diskError = null;
+    diskGeneration++;
+    diskInflight.clear();
+    suggestions.clear();
+  }
+
+  /** The disk cache for `config`'s rex settings, without machines that are no longer configured. */
+  async function diskCache(config: Config): Promise<Record<string, MachineDisk>> {
+    const scope = diskScope(config);
+    diskState ??= await bb.storage.kv.get<DiskState>(DISK_CACHE_KEY).catch(() => null) ?? null;
+    if (diskState?.scope !== scope || typeof diskState.machines !== "object") resetDisk(scope);
+    const machines = diskState!.machines;
+    const keep = new Set(config.disk.machines.map(machineKey));
+    for (const key of Object.keys(machines)) if (!keep.has(key)) delete machines[key];
+    return machines;
+  }
 
   /** A failed collection keeps the last good filesystems and their age. */
   function mergeDisk(previous: MachineDisk | undefined, next: MachineDisk): MachineDisk {
@@ -164,70 +232,103 @@ export default async function plugin(bb: BbPluginApi) {
     return { ...next, filesystems: previous.filesystems, collectedAt: previous.collectedAt };
   }
 
-  function collectDisk(targets: readonly DiskMachine[]): Promise<void> {
-    const waits = targets.flatMap(target => diskInflight.get(target.label) ?? []);
-    const pending = targets.filter(target => !diskInflight.has(target.label));
+  function collectDisk(config: Config, targets: readonly DiskMachine[]): Promise<void> {
+    const waits = targets.flatMap(target => diskInflight.get(machineKey(target)) ?? []);
+    const pending = targets.filter(target => !diskInflight.has(machineKey(target)));
     if (pending.length > 0) {
+      const generation = diskGeneration;
       const collector = collectorFor(config);
-      const run = (async () => {
-        const cache = await loadDiskCache();
+      let run: Promise<void> | null = null;
+      run = (async () => {
         try {
-          const results = await collector.collect(pending, { signal: lifetime.signal });
-          diskError = null;
-          for (const result of results) cache[result.label] = mergeDisk(cache[result.label], result);
-        } catch (error) {
-          diskError = error instanceof Error ? error.message : String(error);
-          // Mark the attempt so a failing collector is not retried on every read.
-          for (const target of pending) cache[target.label] = { ...cache[target.label] ?? placeholder(target.label), checkedAt: Date.now() };
+          const before = await diskCache(config);
+          let results: MachineDisk[];
+          let error: string | null = null;
+          try {
+            results = await collector.collect(pending, { signal: lifetime.signal });
+          } catch (failure) {
+            error = failure instanceof Error ? failure.message : String(failure);
+            // Mark the attempt so a failing collector is not retried on every read.
+            results = pending.map(target => ({ ...before[machineKey(target)] ?? placeholder(target.label), checkedAt: Date.now(), refreshing: false }));
+          }
+          // The rex settings changed while collecting: these results belong to the old ones.
+          if (generation !== diskGeneration || lifetime.signal.aborted) return;
+          const cache = await diskCache(config);
+          diskError = error;
+          pending.forEach((target, index) => {
+            const key = machineKey(target);
+            cache[key] = mergeDisk(cache[key], results[index]!);
+          });
+          await bb.storage.kv.set(DISK_CACHE_KEY, diskState).catch(() => {});
+          clearTimeout(diskExpiry);
+          (diskExpiry = setTimeout(() => invalidate([tags.disk]), config.disk.cacheMs)).unref?.();
+        } catch (failure) {
+          bb.log.warn(`Disk collection failed: ${failure instanceof Error ? failure.message : String(failure)}`);
         } finally {
-          for (const target of pending) diskInflight.delete(target.label);
+          for (const target of pending) if (diskInflight.get(machineKey(target)) === run) diskInflight.delete(machineKey(target));
         }
-        await bb.storage.kv.set(DISK_CACHE_KEY, cache).catch(() => {});
       })();
-      for (const target of pending) diskInflight.set(target.label, run);
+      for (const target of pending) diskInflight.set(machineKey(target), run);
       waits.push(run);
     }
     return Promise.all(waits).then(() => {});
   }
 
   async function diskUsage(refresh: boolean, machine?: string): Promise<DiskUsage> {
-    await loadConfig();
+    const config = await readConfig();
     const machines = config.disk.machines;
-    if (machines.length === 0) return { machines: [], error: null, suggestions: await suggestions.get(SUGGESTIONS_TTL_MS, refresh) };
-    const cache = await loadDiskCache();
+    if (machines.length === 0) return { machines: [], error: null, suggestions: await suggestions.get(config, SUGGESTIONS_TTL_MS, refresh) };
+    const cache = await diskCache(config);
     if (refresh) {
-      await collectDisk(machine ? machines.filter(item => item.label === machine) : machines);
-      invalidateDisk();
+      await collectDisk(config, machine ? machines.filter(item => item.label === machine) : machines);
+      invalidate([tags.disk]);
     } else {
       const stale = machines.filter(item => {
-        const checkedAt = cache[item.label]?.checkedAt;
-        return !diskInflight.has(item.label) && (!checkedAt || Date.now() - checkedAt >= config.disk.cacheMs);
+        const checkedAt = cache[machineKey(item)]?.checkedAt;
+        return !diskInflight.has(machineKey(item)) && (!checkedAt || Date.now() - checkedAt >= config.disk.cacheMs);
       });
-      if (stale.length > 0) void collectDisk(stale).then(invalidateDisk);
+      if (stale.length > 0) void collectDisk(config, stale).then(() => invalidate([tags.disk]));
     }
+    const current = await diskCache(config);
     return {
-      machines: machines.map(item => ({ ...cache[item.label] ?? placeholder(item.label), label: item.label, refreshing: diskInflight.has(item.label) })),
+      machines: machines.map(item => ({ ...current[machineKey(item)] ?? placeholder(item.label), label: item.label, refreshing: diskInflight.has(machineKey(item)) })),
       error: diskError,
       suggestions: [],
     };
   }
 
-  settings.onChange(() => {
+  settings.onChange(async () => {
+    settingsGeneration++;
     snapshots.clear();
     usage.clear();
+    suggestions.clear();
+    const config = await readConfig().catch(() => null);
+    if (config && diskState && diskState.scope !== diskScope(config)) {
+      resetDisk(diskScope(config));
+      await bb.storage.kv.set(DISK_CACHE_KEY, diskState).catch(() => {});
+    }
     bb.rpc.experimental_invalidateAll();
+  });
+
+  bb.onDispose(async () => {
+    lifetime.abort();
+    snapshots.dispose();
+    usage.dispose();
+    clearTimeout(diskExpiry);
+    await rexSessions.drain(DISPOSE_CLEANUP_MS);
   });
 
   bb.rpc.register(rpcContract, {
     missionSnapshot: ({ refresh }) => missionSnapshot(refresh),
     badge: async () => {
-      const snapshot = snapshots.current?.value ?? await bb.storage.kv.get<MissionSnapshot>(LAST_SNAPSHOT_KEY);
+      // The cache is cleared on every settings change, so it always belongs to the current scope.
+      const snapshot = snapshots.current?.value ?? await readLastGood(kataScope(await readConfig()));
       return { count: snapshot?.summary.blocked ?? 0 };
     },
     providerUsage: async ({ refresh }) => {
-      await loadConfig();
-      const value = await usage.get(config.cacheMs, refresh);
-      if (refresh) bb.rpc.experimental_invalidate([tags.usage]);
+      const config = await readConfig();
+      const value = await usage.get(config, config.cacheMs, refresh);
+      if (refresh) invalidate([tags.usage]);
       return value;
     },
     diskUsage: ({ refresh, machine }) => diskUsage(refresh, machine),

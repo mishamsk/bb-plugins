@@ -115,16 +115,30 @@ const DNS_FALLBACK = "netdns=go";
 const MAX_PAGES = 50;
 
 /**
- * Runs kata read-only commands. The first call runs without `GODEBUG`; when kata times out while
- * connecting, it retries once with `GODEBUG=netdns=go` and keeps whichever variant worked until
- * the plugin reloads. A `GODEBUG` in the configured environment always wins.
+ * Connections that needed the DNS fallback, keyed by everything that picks the connection, so
+ * the preference never carries over to another endpoint or environment. Kept until reload.
+ */
+export class DnsPreference {
+  private readonly keys = new Set<string>();
+  private key(config: Config) {
+    return JSON.stringify([config.kata.executable, config.kata.server, config.kata.env]);
+  }
+  has(config: Config) { return this.keys.has(this.key(config)); }
+  remember(config: Config) { this.keys.add(this.key(config)); }
+}
+
+/**
+ * Runs kata read-only commands with one run's settings. The first call runs without `GODEBUG`;
+ * when kata times out while connecting, it retries once with `GODEBUG=netdns=go` and keeps
+ * whichever variant worked for that connection. A `GODEBUG` in `kataEnv` always wins.
  */
 export class KataClient {
-  private useDnsFallback = false;
-  private readonly getConfig: () => Config;
+  private readonly config: Config;
+  private readonly dns: DnsPreference;
 
-  constructor(getConfig: () => Config) {
-    this.getConfig = getConfig;
+  constructor(config: Config, dns: DnsPreference) {
+    this.config = config;
+    this.dns = dns;
   }
 
   /** List issues. Without a limit, every page is read before returning, so callers can sort the whole set. */
@@ -164,7 +178,7 @@ export class KataClient {
 
   /** Run kata and parse its JSON. Error text never carries the token or `kataEnv` values. */
   private async json(args: string[], signal?: AbortSignal): Promise<unknown> {
-    const config = this.getConfig();
+    const config = this.config;
     try {
       return await this.jsonWithRetry(config, args, signal);
     } catch (error) {
@@ -178,14 +192,15 @@ export class KataClient {
 
   private async jsonWithRetry(config: Config, args: string[], signal?: AbortSignal): Promise<unknown> {
     const configuredGodebug = "GODEBUG" in config.kata.env;
+    const useFallback = this.dns.has(config);
     try {
-      return await this.attempt(config, args, this.useDnsFallback && !configuredGodebug, signal);
+      return await this.attempt(config, args, useFallback && !configuredGodebug, signal);
     } catch (error) {
-      const retry = !this.useDnsFallback && !configuredGodebug && error instanceof KataError
+      const retry = !useFallback && !configuredGodebug && error instanceof KataError
         && error.kind === "daemon_unavailable" && /timed out while connecting/i.test(error.message);
       if (!retry) throw error;
       const result = await this.attempt(config, args, true, signal);
-      this.useDnsFallback = true;
+      this.dns.remember(config);
       return result;
     }
   }

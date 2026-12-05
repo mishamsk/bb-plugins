@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Fake kata for tests: prints fixture JSON chosen by its arguments. Fictional data only.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 
 const args = process.argv.slice(2);
 const env = process.env;
@@ -11,7 +11,7 @@ const fail = message => {
   process.exit(7);
 };
 if (env.KATA_SERVER !== "https://kata.example" || env.KATA_DAEMON) fail("no explicit daemon");
-if (env.FAKE_KATA_DOWN) fail("selected daemon refused the connection");
+if (env.FAKE_KATA_DOWN_FILE && existsSync(env.FAKE_KATA_DOWN_FILE)) fail("selected daemon refused the connection");
 if (env.FAKE_KATA_DNS && !(env.GODEBUG ?? "").includes("netdns=go")) fail("selected daemon timed out while connecting");
 
 const issue = (ref, fields = {}) => ({

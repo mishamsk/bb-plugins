@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,7 +27,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
     pluginId: "mission-control",
     settings: {
       kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example",
-      kataEnv: `FAKE_KATA_LOG=${kataLog}\nFAKE_KATA_DNS=1`,
+      kataEnv: `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_DNS=1; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}`,
       project: "acme", initiativeLabel: "initiative", excludedLabels: "scratch",
       laneKey: "lane", laneNowValue: "now", laneNextValue: "next", rankKey: "rank",
       stageKey: "stage", appetiteKey: "appetite", hillKey: "hill", hillUphillValue: "uphill", hillDownhillValue: "downhill",
@@ -125,12 +125,23 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.equal(rexCalls.filter(call => call.host === "beta" && call.args[0] === "new").length, 1);
   delete process.env.FAKE_REX_DOWN;
 
+  // Changing the rex settings drops cached disk results: the next read collects again.
+  await harness.behavior.setSettings({ rexEnv: "FAKE_REX_OTHER=1" });
+  const rescoped = await harness.behavior.callRpc("diskUsage", { refresh: false }) as DiskUsage;
+  assert.deepEqual(rescoped.machines.map(machine => [machine.filesystems.length, machine.collectedAt, machine.refreshing]),
+    [[0, null, true], [0, null, true], [0, null, true]]);
+
   // Kata going down keeps the last good board, marked stale.
-  await harness.behavior.setSettings({ kataEnv: `FAKE_KATA_LOG=${kataLog}\nFAKE_KATA_DOWN=1` });
+  writeFileSync(join(dir, "kata-down"), "");
   const stale = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
   assert.equal(stale.state, "stale");
   assert.equal(stale.error?.kind, "daemon_unavailable");
   assert.equal(stale.now.length, 2);
+  // Another project never sees that board, not even as the badge's count.
+  await harness.behavior.setSettings({ project: "other" });
+  const other = await harness.behavior.callRpc("missionSnapshot", { refresh: false }) as MissionSnapshot;
+  assert.deepEqual([other.state, other.now.length], ["error", 0]);
+  assert.equal((await harness.behavior.callRpc("badge", {}) as { count: number }).count, 0);
 
   await harness.lifecycle.dispose();
 });

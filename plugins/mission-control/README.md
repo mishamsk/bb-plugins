@@ -118,7 +118,9 @@ reloads. A `GODEBUG` in `kataEnv` always wins. The resolver is not forced by
 default because it bypasses macOS split DNS.
 
 When Kata is unreachable the page keeps the last good board and says how old it
-is. A missing kata asks you to set `kataExecutable`.
+is. That board is tied to the Kata settings it was read with: after you change
+them, it is never shown for the new ones. An open page reads again when the
+cache runs out. A missing kata asks you to set `kataExecutable`.
 
 ## Disk collection
 
@@ -149,8 +151,10 @@ and unreachable mounts are dropped, and mounts of the same device are merged.
 `mounts` keeps only the listed mount points. Machine labels must be unique.
 Bars turn amber at 80% and red at 90%.
 
-Results are cached per machine. The page shows cached results at once and
-collects machines older than `diskCacheMinutes` in the background. An
+Results are cached per machine, keyed by its label, rex host and mounts. The
+page shows cached results at once and collects machines older than
+`diskCacheMinutes` in the background. Changing `rexExecutable`, `rexEnv` or
+`dyskCommand` drops the cache and any collection still running. An
 unreachable machine keeps its last data, dimmed, with its age.
 
 A bare `rexExecutable` is looked up on PATH, then at `~/.local/bin/rex`, then
