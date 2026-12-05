@@ -3,6 +3,7 @@
   "schemaVersion": 1,
   "name": "mishamsk-bb-plugins",
   "plugins": [
-    { "name": "gt-worktrees", "source": "./plugins/gt-worktrees" }
+    { "name": "gt-worktrees", "source": "./plugins/gt-worktrees" },
+    { "name": "mission-control", "source": "./plugins/mission-control" }
   ]
 }
