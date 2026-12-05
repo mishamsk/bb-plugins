@@ -153,6 +153,8 @@ export class KataConnections {
 export class KataClient {
   private readonly config: Config;
   private readonly connections: KataConnections;
+  /** Set by the first "daemon unavailable" error; later calls of this run fail at once with it. */
+  private down: KataError | null = null;
 
   constructor(config: Config, connections: KataConnections) {
     this.config = config;
@@ -197,14 +199,24 @@ export class KataClient {
   /** Run kata and parse its JSON. Error text never carries the token, `kataEnv` values or other credentials. */
   private async json(args: string[], signal?: AbortSignal): Promise<unknown> {
     const config = this.config;
+    if (this.down) throw new KataError(this.down.kind, this.down.message);
     try {
-      return await this.connections.serial(() => this.jsonWithRetry(config, args, signal));
+      return await this.connections.serial(() => {
+        if (this.down) throw this.down;
+        return this.jsonWithRetry(config, args, signal);
+      });
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       const secrets = effectiveSecrets(this.env(config, false), config.kata.env);
-      if (error instanceof KataError) throw new KataError(error.kind, redact(error.message, secrets));
-      if (error.name === "AbortError" || signal?.aborted) throw error;
-      throw new KataError("failed", redact(error.message, secrets));
+      let failure: KataError;
+      if (error instanceof KataError) failure = new KataError(error.kind, redact(error.message, secrets));
+      else if (signal?.aborted && (signal.reason as Error | undefined)?.name === "TimeoutError") {
+        failure = new KataError("daemon_unavailable", "Kata did not finish reading the board in time");
+      } else if (error.name === "AbortError" || signal?.aborted) throw error;
+      else failure = new KataError("failed", redact(error.message, secrets));
+      // Once Kata is unavailable, the rest of the run does not wait for it again.
+      if (failure.kind === "daemon_unavailable") this.down = failure;
+      throw failure;
     }
   }
 

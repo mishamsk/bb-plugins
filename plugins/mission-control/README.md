@@ -123,7 +123,9 @@ and always sets it, over `kataEnv` too, and drops `KATA_DAEMON`. For a local
 daemon, run `kata daemon locate` and use its `unix:///` address.
 
 Kata calls run one at a time; with Go's own resolver, concurrent kata calls
-time out while connecting. Each call runs kata with the environment above. `KATA_HTTP_TIMEOUT` is set under
+time out while connecting. Once a call finds Kata unavailable, the rest of that
+read stops waiting for it and those parts show as unavailable; a whole read
+also stops after three kata time limits (at least 30 seconds). Each call runs kata with the environment above. `KATA_HTTP_TIMEOUT` is set under
 the call's time limit (at most 5 seconds, kata's default) unless `kataEnv` sets
 it. When kata fails with "timed out
 while connecting", the call is retried once with `GODEBUG=netdns=go`, which

@@ -15,6 +15,8 @@ const DISK_CACHE_KEY = "disk-cache";
 const INSTALLATION_KEY = "installation-id";
 const SUGGESTIONS_TTL_MS = 5 * 60_000;
 const KATA_CONCURRENCY = 4;
+/** The least time one board read may take; three kata timeouts when that is longer. */
+const RUN_DEADLINE_MS = 30_000;
 /** How long disposal waits for rex sessions to be killed. */
 const DISPOSE_CLEANUP_MS = 5000;
 
@@ -140,7 +142,8 @@ export default async function plugin(bb: BbPluginApi) {
 
   async function fetchSnapshot(run: Run): Promise<MissionSnapshot> {
     const { config } = run;
-    const signal = lifetime.signal;
+    // The whole board has a deadline, so a slow Kata cannot hold the read for minutes.
+    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(Math.max(RUN_DEADLINE_MS, config.kata.timeoutMs * 3))]);
     const scope = kataScope(config);
     const kata = new KataClient(config, kataConnections);
     const warnings: string[] = [];
