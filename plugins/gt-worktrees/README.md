@@ -49,7 +49,7 @@ is pushed and no remote branch is deleted.
 | Created the worktree, it has modified or untracked files | kept, listed as pending | kept |
 | Created the worktree, it is clean (ignored files don't count) | removed with `git worktree remove` | see below |
 | Branch existed locally before bb | — | never touched |
-| PR state or remote unknown, or branch checked out elsewhere (unless the merged row below applies) | — | kept |
+| PR state unknown, remote unknown (unless the merged row below applies), or branch checked out elsewhere | — | kept |
 | Open PR by your configured GitHub login, by an unknown author, or with no login configured | — | kept |
 | PR state known and not open, tip already on origin's default branch (merged by fast-forward or rebase push), even if another remote is unreachable | — | deleted |
 | Open PR by someone else, remote branch not found | — | kept |
