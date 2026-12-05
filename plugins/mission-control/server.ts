@@ -181,11 +181,17 @@ export default async function plugin(bb: BbPluginApi) {
       if ([...shows.values()].some(show => show instanceof Error)) unavailable.push("children");
       // A part that cannot be read now falls back to the last good board, never to "nothing".
       const last = await readLastGood(scope);
+      // Attention values read only partly (failed or cut off) keep their last known entries too.
       const failedValues = new Set<string>();
       const attention: AttentionHits[] = config.attentionKey
         ? await mapLimit(config.attentionValues, KATA_CONCURRENCY, async value => {
           try {
-            return { value, issues: (await kata.list({ all: true, meta: [`${config.attentionKey}=${value}`] }, signal)).issues };
+            const hits = await kata.list({ all: true, meta: [`${config.attentionKey}=${value}`] }, signal);
+            if (hits.truncated) {
+              failedValues.add(value);
+              warnings.push(`Kata cut the "${value}" items off at its row limit${last ? "; adding the last known ones" : ""}.`);
+            }
+            return { value, issues: hits.issues };
           } catch (error) {
             failedValues.add(value);
             warnings.push(`Reading "${value}" items failed${last ? "; showing the last known ones" : ""}: ${error instanceof Error ? error.message : String(error)}`);
@@ -200,12 +206,23 @@ export default async function plugin(bb: BbPluginApi) {
       const threadIds = config.threadKey
         ? now.issues.map(issue => issue.metadata[config.threadKey]?.trim()).filter((id): id is string => Boolean(id))
         : [];
+      const lastKnown = new Map<string, Coordinator>((last?.now ?? []).flatMap(item => item.coordinator ? [[item.coordinator.threadId, item.coordinator] as const] : []));
       let threadsUnavailable = false;
-      const threads = await readCoordinators(bb.sdk, threadIds, signal).catch(error => {
+      const threads = await readCoordinators(bb.sdk, threadIds, signal).then(read => {
+        // A thread read only partly keeps its last known state when there is one.
+        if (read.partial.size === 0) return read.coordinators;
+        unavailable.push("coordinators");
+        warnings.push(`Some coordinator threads could not be read completely${last ? "; showing their last known state" : ""}.`);
+        for (const id of read.partial) {
+          const known = lastKnown.get(id);
+          if (known) read.coordinators.set(id, known);
+        }
+        return read.coordinators;
+      }, error => {
         threadsUnavailable = true;
         unavailable.push("coordinators");
         warnings.push(`Reading coordinator threads failed${last ? "; showing their last known state" : ""}: ${error instanceof Error ? error.message : String(error)}`);
-        return new Map<string, Coordinator>((last?.now ?? []).flatMap(item => item.coordinator ? [[item.coordinator.threadId, item.coordinator] as const] : []));
+        return lastKnown;
       });
       ensureCurrent(run);
       const board = buildBoard({

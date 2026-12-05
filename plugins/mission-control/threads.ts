@@ -44,10 +44,17 @@ async function listRows(sdk: Sdk, threadIds: string[], archived: boolean | undef
  * archived threads the first call left out), the pending question of threads waiting for input,
  * and the last output of idle threads with unread activity.
  */
-export async function readCoordinators(sdk: Sdk, threadIds: readonly string[], signal: AbortSignal): Promise<Map<string, Coordinator>> {
+export type CoordinatorReads = {
+  coordinators: Map<string, Coordinator>;
+  /** Threads whose state could not be read completely; their classification may be wrong. */
+  partial: Set<string>;
+};
+
+export async function readCoordinators(sdk: Sdk, threadIds: readonly string[], signal: AbortSignal): Promise<CoordinatorReads> {
   const ids = [...new Set(threadIds)];
   const rows = new Map<string, ThreadRow>();
-  if (ids.length === 0) return new Map();
+  const partial = new Set<string>();
+  if (ids.length === 0) return { coordinators: new Map(), partial };
   for (const row of await listRows(sdk, ids, undefined, signal)) rows.set(row.id, row);
   const missing = ids.filter(id => !rows.has(id));
   // When the archived lookup fails, a thread that is still missing is unknown, not a broken link.
@@ -58,15 +65,19 @@ export async function readCoordinators(sdk: Sdk, threadIds: readonly string[], s
   }
   const entries = await mapLimit(ids, 4, async (id): Promise<readonly [string, Coordinator]> => {
     const row = rows.get(id);
-    if (!row && !archivedRead) return [id, { threadId: id, title: null, status: "unknown", detail: null }];
+    if (!row && !archivedRead) {
+      partial.add(id);
+      return [id, { threadId: id, title: null, status: "unknown", detail: null }];
+    }
+    const failed = () => { partial.add(id); return null; };
     const extra: { pending?: string | null; output?: string | null } = {};
     if (row && row.archivedAt === null && row.hasPendingInteraction) {
-      extra.pending = await sdk.threads.interactions.list({ threadId: id, signal }).then(summarizeInteraction).catch(() => null);
+      extra.pending = await sdk.threads.interactions.list({ threadId: id, signal }).then(summarizeInteraction, failed);
     } else if (row && row.archivedAt === null && row.status === "idle" && isUnread(row)) {
       extra.output = await sdk.threads.output({ threadId: id, signal })
-        .then(result => (result as { output?: string | null }).output ?? null).catch(() => null);
+        .then(result => (result as { output?: string | null }).output ?? null, failed);
     }
     return [id, classifyThread(id, row, extra)] as const;
   });
-  return new Map(entries);
+  return { coordinators: new Map(entries), partial };
 }

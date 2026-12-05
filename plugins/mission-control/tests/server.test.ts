@@ -20,6 +20,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   const dir = mkdtempSync(join(tmpdir(), "mission-control-"));
   const kataLog = join(dir, "kata.log");
   const usageCalls: { method: string; input: unknown }[] = [];
+  let interactionsFail = false;
   const rexLog = join(dir, "rex.log");
   process.env.FAKE_REX_LOG = rexLog;
   delete process.env.FAKE_REX_DOWN;
@@ -39,7 +40,10 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
     sdk: {
       threads: {
         list: async () => [threadRow("thr_alpha", { hasPendingInteraction: true, status: "active", runtime: { displayStatus: "active", failure: null } })],
-        interactions: { list: async () => [{ id: "int_1", payload: { kind: "question", questions: [{ question: "Ship on Friday?" }] } }] },
+        interactions: { list: async () => {
+          if (interactionsFail) throw new Error("bb is busy");
+          return [{ id: "int_1", payload: { kind: "question", questions: [{ question: "Ship on Friday?" }] } }];
+        } },
       },
       plugins: {
         experimental_discoverRpc: async () => [{ pluginId: "provider-one", method: "provider-usage.v1.listResources" }],
@@ -80,6 +84,16 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   ]);
   assert.deepEqual(snapshot.counters, { triage: 3, decay: 1 });
   assert.equal((await harness.behavior.callRpc("badge", {}) as { count: number }).count, 2);
+
+  // A pending question that cannot be read keeps the coordinator's last known state, and the
+  // partial board does not replace the last good one.
+  const stored = await bb.storage.kv.get<{ value: MissionSnapshot }>("last-snapshot");
+  interactionsFail = true;
+  const partial = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
+  interactionsFail = false;
+  assert.deepEqual(partial.unavailable, ["coordinators"]);
+  assert.equal(partial.now[0]!.coordinator?.detail, "Ship on Friday?");
+  assert.equal((await bb.storage.kv.get<{ value: MissionSnapshot }>("last-snapshot"))?.value.fetchedAt, stored?.value.fetchedAt);
 
   // The first call timed out while connecting and was retried with the Go resolver, which is kept.
   const calls = logLines(kataLog);
