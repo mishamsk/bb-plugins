@@ -10,3 +10,7 @@ Author: @mishamsk
 - Collect disk usage per machine through Rex and dysk, keeping the last data for machines that are offline.
 - Retry kata once with Go's own DNS resolver when it times out while connecting, and keep the last good board when Kata is unreachable.
 - Add a skill that tells coordinator agents how to get onto the board and read it.
+- Require an explicit Kata endpoint (`kataServer`), so kata never starts or picks a local daemon for the plugin.
+- Keep `kataEnv` and `rexEnv` as secret settings, remove their values from error text, and mask emails in usage.
+- Name Rex sessions per installation and clean up only this installation's expired sessions.
+- Show unavailable parts of the board as unavailable, never as empty.

@@ -43,8 +43,13 @@ is built in.
   initiative without one is unstaffed.
 - An item whose `attentionKey` is one of `attentionValues` is blocked, with the
   reason from `attentionMessageKey`. It is shown under its initiative when it is
-  the initiative, its child or a grandchild, and under **Other** otherwise.
-  Items with an open blocker are blocked too.
+  the initiative, its child or a grandchild (in either lane), and under
+  **Other** otherwise.
+- An open blocker blocks an initiative in Now or Next, and any open child that
+  `kata show` returns with the initiative. Closed and excluded items are
+  skipped, and a blocker counts only when Kata reports it open. Children known
+  only through a link (`kata show` lists them in `links`, not `children`) count
+  toward progress, but their blockers are not checked.
 - Counters: open `ideaLabel` items whose `stageKey` is `triageStageValue`, and
   open items that have `decayKey` set to any value.
 
@@ -52,8 +57,16 @@ The coordinator's state comes from bb: **waiting** (a pending question or
 approval), **failed**, and **question** count as blocked. **Question** is a
 guess: the thread is idle, has unread activity, and its last reply ends its
 final paragraph with a question mark. It can be wrong in either direction.
-Other states are running, idle, host offline, archived, and a broken link when
-the thread no longer exists.
+Other states are running, queued (created but not started), idle, host
+offline, archived, and a broken link when the thread no longer exists. The In
+flight tile splits the total into running, waiting, failed, idle, unstaffed and
+other (queued, offline, archived, broken or unknown).
+
+When part of the board cannot be read, the page says so instead of showing it
+as empty. Failed attention reads keep that value's entries from the last good
+board, and when bb cannot be read the coordinators keep their last known state
+or show as unknown. Such a partial board never replaces the last good one, and
+the page never shows "All clear" or "Nothing is blocked" for it.
 
 ## Settings
 

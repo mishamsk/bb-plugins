@@ -46,5 +46,7 @@ The result has `now` (initiatives with `coordinator`, `children`, `blocked`),
 `initiativeRef`, `threadId`), `counters` and `summary`. `state` is `ok`,
 `setup` (settings missing, listed in `missingSettings`), `stale` (Kata was
 unreachable; the data is the last good board, from `fetchedAt`) or `error`.
+`unavailable` lists parts that could not be read (`attention`, `coordinators`,
+`children`); an empty `blocked` list then does not mean nothing is blocked.
 Results are cached briefly; pass an input file containing `{"refresh":true}`
 with `--input-file` to read Kata again.
