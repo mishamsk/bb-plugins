@@ -233,8 +233,12 @@ export default async function plugin(bb: BbPluginApi) {
         unavailable.push("coordinators");
         warnings.push(`Some coordinator threads could not be read completely${last ? "; showing their last known state" : ""}.`);
         for (const id of read.partial) {
+          const fresh = read.coordinators.get(id);
           const known = lastKnown.get(id);
-          if (known) read.coordinators.set(id, known);
+          if (!known) continue;
+          // A pending question is confirmed by the thread itself; only its text is missing.
+          if (fresh?.status === "waiting") read.coordinators.set(id, { ...fresh, detail: known.status === "waiting" ? known.detail : null });
+          else read.coordinators.set(id, known);
         }
         return read.coordinators;
       }, error => {

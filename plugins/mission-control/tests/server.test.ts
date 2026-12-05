@@ -21,6 +21,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   const kataLog = join(dir, "kata.log");
   const usageCalls: { method: string; input: unknown }[] = [];
   let interactionsFail = false;
+  let alphaPending = true;
   const rexLog = join(dir, "rex.log");
   process.env.FAKE_REX_LOG = rexLog;
   delete process.env.FAKE_REX_DOWN;
@@ -39,7 +40,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
     },
     sdk: {
       threads: {
-        list: async () => [threadRow("thr_alpha", { hasPendingInteraction: true, status: "active", runtime: { displayStatus: "active", failure: null } })],
+        list: async () => [threadRow("thr_alpha", { hasPendingInteraction: alphaPending, status: "active", runtime: { displayStatus: "active", failure: null } })],
         interactions: { list: async () => {
           if (interactionsFail) throw new Error("bb is busy");
           return [{ id: "int_1", payload: { kind: "question", questions: [{ question: "Ship on Friday?" }] } }];
@@ -94,6 +95,14 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.deepEqual(partial.unavailable, ["coordinators"]);
   assert.equal(partial.now[0]!.coordinator?.detail, "Ship on Friday?");
   assert.equal((await bb.storage.kv.get<{ value: MissionSnapshot }>("last-snapshot"))?.value.fetchedAt, stored?.value.fetchedAt);
+  // A question that arrived since the last good board still shows as waiting, without its text.
+  alphaPending = false;
+  await harness.behavior.callRpc("missionSnapshot", { refresh: true });
+  alphaPending = true;
+  interactionsFail = true;
+  const asked = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
+  interactionsFail = false;
+  assert.deepEqual([asked.now[0]!.coordinator?.status, asked.now[0]!.coordinator?.detail], ["waiting", null]);
 
   // The first call timed out while connecting and was retried with the Go resolver, which is kept.
   const calls = logLines(kataLog);
