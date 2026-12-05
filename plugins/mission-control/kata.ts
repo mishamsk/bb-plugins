@@ -35,20 +35,44 @@ export const issueSchema = z.object({
 }).loose();
 export type KataIssue = z.infer<typeof issueSchema>;
 
-export const listSchema = z.object({
-  issues: z.array(issueSchema).nullish().transform(value => value ?? []),
+/** One page of `kata list --json`. The envelope is required: any other JSON is an error, not an empty list. */
+export const listPageSchema = z.object({
+  kata_api_version: z.number(),
+  issues: z.array(issueSchema).nullable().transform(value => value ?? []),
+  complete: z.boolean().nullish(),
   truncated: z.boolean().nullish().transform(value => value ?? false),
   total: z.number().nullish().transform(value => value ?? null),
+  next_cursor: z.string().nullish().transform(value => value || null),
 }).loose();
-export type KataList = z.infer<typeof listSchema>;
 
+export type KataList = { issues: KataIssue[]; truncated: boolean; total: number | null };
+
+const linkSchema = z.object({ type: z.string(), from: peerSchema, to: peerSchema }).loose();
+
+/**
+ * `kata show --json`. Its `issue` is the full issue without `qualified_id` (and with `web_url` at
+ * the top level), so it is parsed apart from list rows and keyed by the requested ref.
+ */
 export const showSchema = z.object({
+  kata_api_version: z.number(),
   web_url: z.string().nullish(),
-  issue: issueSchema,
-  links: z.array(z.object({ type: z.string(), from: peerSchema, to: peerSchema }).loose()).nullish().transform(value => value ?? []),
+  issue: issueSchema.extend({ qualified_id: z.string().optional(), short_id: z.string().optional() }),
+  links: z.array(linkSchema).nullish().transform(value => value ?? []),
   children: z.array(issueSchema).nullish().transform(value => value ?? []),
 }).loose();
-export type KataShow = z.infer<typeof showSchema>;
+export type KataShow = { issue: KataIssue; links: z.infer<typeof linkSchema>[]; children: KataIssue[] };
+
+/** Parse `kata show <ref> --json`, using `ref` as the subject's qualified id. */
+export function parseShow(raw: unknown, ref: string): KataShow {
+  const show = showSchema.parse(raw);
+  const issue: KataIssue = {
+    ...show.issue,
+    qualified_id: ref,
+    short_id: show.issue.short_id ?? ref.slice(ref.indexOf("#") + 1),
+    web_url: show.web_url ?? show.issue.web_url,
+  };
+  return { issue, links: show.links, children: show.children };
+}
 
 export class KataError extends Error {
   readonly kind: KataErrorKind;
@@ -67,9 +91,11 @@ export type ListFilters = {
   status?: "open" | "closed" | "all";
   meta?: string[];
   includeTotal?: boolean;
+  /** Rows to read; without it every matching row is read, following kata's cursor. */
+  limit?: number;
 };
 
-export function listArgs(filters: ListFilters): string[] {
+export function listArgs(filters: ListFilters, cursor: string | null = null): string[] {
   const args = ["list"];
   if (filters.all) args.push("--all");
   else if (filters.project) args.push("--project", filters.project);
@@ -78,11 +104,15 @@ export function listArgs(filters: ListFilters): string[] {
   if (filters.status) args.push("--status", filters.status);
   for (const meta of filters.meta ?? []) args.push("--meta", meta);
   if (filters.includeTotal) args.push("--include-total");
+  if (filters.limit !== undefined) args.push("--limit", String(filters.limit));
+  else args.push("--sort", "created", "--limit", "0");
+  if (cursor) args.push("--cursor", cursor);
   args.push("--json");
   return args;
 }
 
 const DNS_FALLBACK = "netdns=go";
+const MAX_PAGES = 50;
 
 /**
  * Runs kata read-only commands. The first call runs without `GODEBUG`; when kata times out while
@@ -97,12 +127,21 @@ export class KataClient {
     this.getConfig = getConfig;
   }
 
+  /** List issues. Without a limit, every page is read before returning, so callers can sort the whole set. */
   async list(filters: ListFilters, signal?: AbortSignal): Promise<KataList> {
-    return listSchema.parse(await this.json(listArgs(filters), signal));
+    const issues: KataIssue[] = [];
+    let cursor: string | null = null;
+    for (let pages = 0; ; pages++) {
+      const page = listPageSchema.parse(await this.json(listArgs(filters, cursor), signal));
+      issues.push(...page.issues);
+      cursor = filters.limit === undefined ? page.next_cursor : null;
+      if (!cursor) return { issues, truncated: page.truncated, total: page.total };
+      if (pages >= MAX_PAGES) return { issues, truncated: true, total: page.total };
+    }
   }
 
   async show(ref: string, signal?: AbortSignal): Promise<KataShow> {
-    return showSchema.parse(await this.json(["show", ref, "--json"], signal));
+    return parseShow(await this.json(["show", ref, "--json"], signal), ref);
   }
 
   private env(config: Config, dnsFallback: boolean): NodeJS.ProcessEnv {

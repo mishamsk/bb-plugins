@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { issueSchema, listSchema, showSchema, type KataIssue } from "../kata.ts";
+import { issueSchema, listPageSchema, parseShow, type KataIssue, type KataList } from "../kata.ts";
 import { buildBoard, classifyThread, sortByRank, type ThreadRow } from "../model.ts";
 import { parseConfig } from "../settings.ts";
 import { parseDysk } from "../disk/dysk.ts";
@@ -16,17 +16,25 @@ const issue = (ref: string, fields: Record<string, unknown> = {}): KataIssue => 
   qualified_id: ref, short_id: ref.split("#")[1], title: `Title ${ref}`, labels: ["initiative"], metadata: {}, ...fields,
 });
 const link = (from: string, to: string, status = "open") => ({ type: "parent", from: { qualified_id: from, status }, to: { qualified_id: to, status: "open" } });
+const list = (issues: KataIssue[]): KataList => ({ issues, truncated: false, total: null });
+/** `kata show --json` as kata prints it: the subject has no qualified_id and its web_url is top level. */
+const show = (ref: string, fields: { links?: unknown[]; children?: unknown[] } = {}) => parseShow({
+  kata_api_version: 1, web_url: `https://kata.example/${ref}`, comments: [], labels: [],
+  issue: { uid: "01J0", short_id: ref.split("#")[1], title: `Title ${ref}`, status: "open", metadata: {} },
+  links: [], children: [], ...fields,
+}, ref);
 
 test("ranks ascending, puts unranked last and drops excluded labels", () => {
   const sorted = sortByRank([
-    issue("acme#c"), issue("acme#b", { metadata: { rank: "2000" } }), issue("acme#a", { metadata: { rank: 1000 } }),
+    issue("acme#c"), issue("acme#d", { metadata: { rank: "12 invalid" } }),
+    issue("acme#b", { metadata: { rank: "2000" } }), issue("acme#a", { metadata: { rank: 1000 } }),
   ], "rank");
-  assert.deepEqual(sorted.map(item => item.short_id), ["a", "b", "c"]);
+  assert.deepEqual(sorted.map(item => item.short_id), ["a", "b", "c", "d"]);
 
   const board = buildBoard({
     config, fetchedAt: 1, shows: new Map(), attention: [], threads: new Map(), counters: { triage: null, decay: null },
-    now: listSchema.parse({ issues: [issue("acme#x", { labels: ["initiative", "scratch"] }), issue("acme#y")] }),
-    next: listSchema.parse({ issues: null }),
+    now: list([issue("acme#x", { labels: ["initiative", "scratch"] }), issue("acme#y")]),
+    next: list([]),
   });
   assert.deepEqual(board.now.map(item => item.ref), ["acme#y"]);
   assert.equal(board.summary.unstaffed, 1);
@@ -34,17 +42,16 @@ test("ranks ascending, puts unranked last and drops excluded labels", () => {
 
 test("maps children, attention and open blockers to their initiative", () => {
   const shows = new Map([
-    ["acme#one", showSchema.parse({
-      issue: issue("acme#one"),
+    ["acme#one", show("acme#one", {
       links: [link("acme#kid", "acme#one"), link("other#remote", "acme#one", "closed"), link("acme#one", "acme#parent")],
       children: [issue("acme#kid", { parent: { qualified_id: "acme#one" }, blocked_by: [{ qualified_id: "acme#dep", status: "open" }] })],
     })],
-    ["acme#two", showSchema.parse({ issue: issue("acme#two"), children: [], links: [] })],
+    ["acme#two", show("acme#two")],
   ]);
-  const now = listSchema.parse({ issues: [
+  const now = list([
     issue("acme#one", { metadata: { rank: "1", thread: "thr_one", hill: "up", stage: "building", appetite: "M" } }),
     issue("acme#two", { metadata: { rank: "2" }, blocked_by: [{ qualified_id: "acme#done", status: "closed" }] }),
-  ], truncated: false });
+  ]);
   const attention = [{ value: "help-wanted", issues: [
     issue("acme#two", { metadata: { attention_msg: "Pick a vendor" } }),
     issue("acme#grandkid", { labels: [], parent: { qualified_id: "acme#kid" } }),
@@ -55,7 +62,7 @@ test("maps children, attention and open blockers to their initiative", () => {
 
   const board = buildBoard({
     config, now, shows, attention, threads, fetchedAt: 1, counters: { triage: 2, decay: 0 },
-    next: listSchema.parse({ issues: [issue("acme#nextone", { metadata: { stage: "shaped" } })] }),
+    next: list([issue("acme#nextone", { metadata: { stage: "shaped" } })]),
   });
 
   const [one, two] = board.now;
@@ -75,6 +82,16 @@ test("maps children, attention and open blockers to their initiative", () => {
   assert.equal(two!.blocked, true);
   assert.equal(board.next[0]!.blocked, true);
   assert.equal(board.summary.blocked, 5);
+});
+
+test("parses kata's show and list envelopes", () => {
+  const parsed = show("acme#one", { children: [issue("acme#kid", { parent: { qualified_id: "acme#one" } })] });
+  assert.equal(parsed.issue.qualified_id, "acme#one");
+  assert.equal(parsed.issue.web_url, "https://kata.example/acme#one");
+  assert.deepEqual(parsed.children.map(child => child.qualified_id), ["acme#kid"]);
+  assert.deepEqual(listPageSchema.parse({ kata_api_version: 1, issues: null }).issues, []);
+  assert.throws(() => listPageSchema.parse({}));
+  assert.throws(() => listPageSchema.parse({ error: { message: "nope" } }));
 });
 
 test("classifies coordinator threads", () => {

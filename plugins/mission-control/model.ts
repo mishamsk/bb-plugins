@@ -20,9 +20,13 @@ export type BoardInput = {
 export const isExcluded = (issue: { labels: string[] }, excluded: readonly string[]) =>
   issue.labels.some(label => excluded.includes(label));
 
+const NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+
+/** The rank as a number; a value that is not entirely a number, such as `12 invalid`, counts as unranked. */
 export function rankOf(issue: KataIssue, rankKey: string): number | null {
-  if (!rankKey) return null;
-  const value = Number.parseFloat(issue.metadata[rankKey] ?? "");
+  const raw = rankKey ? issue.metadata[rankKey]?.trim() : undefined;
+  if (!raw || !NUMBER.test(raw)) return null;
+  const value = Number(raw);
   return Number.isFinite(value) ? value : null;
 }
 

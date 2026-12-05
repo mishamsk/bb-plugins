@@ -59,7 +59,7 @@ export default async function plugin(bb: BbPluginApi) {
     const counter = async (name: string, enabled: boolean, filters: Parameters<KataClient["list"]>[0]) => {
       if (!enabled) return null;
       try {
-        const list = await kata.list({ ...filters, includeTotal: true }, signal);
+        const list = await kata.list({ ...filters, includeTotal: true, limit: 1 }, signal);
         return list.total ?? list.issues.length;
       } catch (error) {
         warnings.push(`The ${name} counter failed: ${error instanceof Error ? error.message : String(error)}`);

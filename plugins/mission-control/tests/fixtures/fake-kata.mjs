@@ -18,6 +18,7 @@ const issue = (ref, fields = {}) => ({
   labels: ["initiative"], metadata: {}, updated_at: "2026-01-02T03:04:05Z", web_url: `https://kata.example/${ref}`, ...fields,
 });
 const print = value => process.stdout.write(JSON.stringify({ kata_api_version: 1, complete: true, truncated: false, ...value }));
+const flag = name => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : null; };
 const metas = args.flatMap((arg, index) => arg === "--meta" ? [args[index + 1]] : []);
 
 if (args[0] === "show") {
@@ -26,12 +27,16 @@ if (args[0] === "show") {
     ? [{ type: "parent", from: { qualified_id: "acme#task1", status: "open" }, to: { qualified_id: ref, status: "open" } },
       { type: "parent", from: { qualified_id: "tools#task2", status: "closed" }, to: { qualified_id: ref, status: "open" } }]
     : [];
-  print({ issue: issue(ref), links, children: [] });
+  // Like kata: the subject has no qualified_id or web_url; web_url is top level.
+  const { qualified_id, web_url, ...subject } = issue(ref);
+  print({ web_url, issue: { uid: "01J0000000", ...subject }, links, children: [], comments: [], labels: [] });
 } else if (metas.includes("lane=now")) {
-  print({ issues: [
-    issue("acme#beta", { metadata: { lane: "now", rank: "2000", stage: "building", appetite: "S" } }),
-    issue("acme#alpha", { metadata: { lane: "now", rank: "1000", stage: "building", appetite: "M", hill: "uphill", thread: "thr_alpha" } }),
-  ] });
+  // Two pages, the lower rank last, so ranking only works when every page was read.
+  if (flag("--cursor") === "page2") {
+    print({ issues: [issue("acme#alpha", { metadata: { lane: "now", rank: "1000", stage: "building", appetite: "M", hill: "uphill", thread: "thr_alpha" } })] });
+  } else {
+    print({ issues: [issue("acme#beta", { metadata: { lane: "now", rank: "2000", stage: "building", appetite: "S" } })], complete: false, next_cursor: "page2" });
+  }
 } else if (metas.includes("lane=next")) {
   print({ issues: [issue("acme#gamma", { metadata: { lane: "next", stage: "shaped", appetite: "L" } })] });
 } else if (metas.includes("attention=help-wanted")) {
