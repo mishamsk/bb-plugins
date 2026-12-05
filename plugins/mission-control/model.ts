@@ -53,9 +53,8 @@ export function hillOf(issue: KataIssue, config: Config): Initiative["hill"] {
   return { raw, direction };
 }
 
+/** Open unless kata says closed; kata includes a peer's status, but it is not guaranteed. */
 const isOpen = (peer: { status?: string }) => (peer.status ?? "open") !== "closed";
-/** A blocker counts only when kata says it is open. */
-const isOpenBlocker = (peer: { status?: string }) => peer.status !== undefined && peer.status !== "closed";
 
 /** Child counts from the parent links of `kata show`, which also cover children in other projects. */
 export function childCounts(show: KataShow, ref: string): NonNullable<Initiative["children"]> {
@@ -180,13 +179,13 @@ export function buildBoard(input: BoardInput): Omit<MissionSnapshot, "state" | "
     add({ ...entry, initiativeRef, initiativeTitle: target?.issue.title ?? null, lane: target?.lane ?? null });
   }
   // Open blockers of each initiative in either lane and of its children that kata show returned.
-  // Closed and excluded items are skipped, and only blockers kata reports as open count.
+  // Closed and excluded items are skipped, and a blocker counts unless kata reports it closed.
   const eligible = (issue: KataIssue) => issue.status !== "closed" && !isExcluded(issue, excluded);
   for (const [ref, { issue }] of lanes) {
     const show = input.shows.get(ref);
     const candidates = [issue, ...(show && !(show instanceof Error) ? show.children : [])].filter(eligible);
     for (const candidate of candidates) {
-      const open = candidate.blocked_by.filter(isOpenBlocker);
+      const open = candidate.blocked_by.filter(isOpen);
       if (open.length === 0) continue;
       const refs = open.map(peer => peer.qualified_id).join(", ");
       add(kataEntry(`blocked-by:${candidate.qualified_id}`, "blocked by", `Blocked by ${refs}.`, candidate, ref));

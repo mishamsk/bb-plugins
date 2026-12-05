@@ -47,7 +47,7 @@ is built in.
   **Other** otherwise.
 - An open blocker blocks an initiative in Now or Next, and any open child that
   `kata show` returns with the initiative. Closed and excluded items are
-  skipped, and a blocker counts only when Kata reports it open. Children known
+  skipped, and a blocker counts unless Kata reports it closed. Children known
   only through a link (`kata show` lists them in `links`, not `children`) count
   toward progress, but their blockers are not checked.
 - Counters: open `ideaLabel` items whose `stageKey` is `triageStageValue`, and
@@ -193,6 +193,7 @@ bb plugin rpc call mission-control missionSnapshot --json
 ## Requirements
 
 - BB 0.51 or later.
-- kata on the bb server machine, for Now, Next, Blocked and the counters.
+- kata 0.24 or later on the bb server machine, for Now, Next, Blocked and the
+  counters. Lists are read in pages of 200 through `kata list --cursor`.
 - rex on the bb server machine and [dysk](https://dystroy.org/dysk/) on each
   rex host, for Disk.

@@ -86,6 +86,10 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.deepEqual(calls.slice(0, 2).map(call => call.godebug), [null, "netdns=go"]);
   assert.ok(calls.slice(1).every(call => call.godebug === "netdns=go"));
   assert.ok(calls.every(call => call.args[0] === "list" || call.args[0] === "show"));
+  // Lists read bounded pages and follow the cursor.
+  const nowCalls = calls.filter(call => call.args.includes("lane=now"));
+  assert.ok(nowCalls.every(call => call.args.join(" ").includes("--sort created --limit 200")));
+  assert.ok(nowCalls.some(call => call.args.includes("--cursor")));
 
   const usage = await harness.behavior.callRpc("providerUsage", { refresh: true }) as ProviderUsage;
   assert.deepEqual(usage.accounts.map(account => [account.status, account.machines, account.windows.map(window => window.usedPercent)]), [

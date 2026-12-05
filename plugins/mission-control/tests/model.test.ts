@@ -67,7 +67,7 @@ test("maps children, attention and open blockers to their initiative", () => {
 
   const board = buildBoard({
     config, now, shows, attention, threads, fetchedAt: 1, counters: { triage: 2, decay: 0 },
-    next: list([issue("acme#nextone", { metadata: { stage: "shaped" } }), issue("acme#nexttwo", { blocked_by: [{ qualified_id: "acme#dep", status: "open" }] })]),
+    next: list([issue("acme#nextone", { metadata: { stage: "shaped" } }), issue("acme#nexttwo", { blocked_by: [{ qualified_id: "acme#dep" }] })]),
   });
 
   const [one, two] = board.now;

@@ -104,14 +104,16 @@ export function listArgs(filters: ListFilters, cursor: string | null = null): st
   if (filters.status) args.push("--status", filters.status);
   for (const meta of filters.meta ?? []) args.push("--meta", meta);
   if (filters.includeTotal) args.push("--include-total");
+  // Without a limit, read bounded pages in creation order and follow kata's cursor.
   if (filters.limit !== undefined) args.push("--limit", String(filters.limit));
-  else args.push("--sort", "created", "--limit", "0");
+  else args.push("--sort", "created", "--limit", String(PAGE_SIZE));
   if (cursor) args.push("--cursor", cursor);
   args.push("--json");
   return args;
 }
 
 const DNS_FALLBACK = "netdns=go";
+const PAGE_SIZE = 200;
 const MAX_PAGES = 50;
 const RETRY_PAUSE_MS = 300;
 
