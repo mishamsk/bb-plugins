@@ -15,5 +15,5 @@ Author: @mishamsk
 - Name Rex sessions per installation and clean up only this installation's expired sessions.
 - Show unavailable parts of the board as unavailable, never as empty.
 - Read Kata lists in bounded pages, stop a board read once Kata is unavailable, and give each read a deadline.
-- Tie every read to the settings it started with, so a settings change never mixes old results into new caches.
+- Tie every read to the settings it started with, so a settings change never mixes old results into new caches; it cancels the old settings' Kata calls and keeps disk collections unless the disk settings changed.
 - Wait for running disk collections to clean up their Rex sessions when the plugin unloads.
