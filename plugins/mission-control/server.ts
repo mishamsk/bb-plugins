@@ -43,8 +43,11 @@ function emptySnapshot(state: MissionSnapshot["state"], extra: Partial<MissionSn
   };
 }
 
-/** One read: the settings and the settings generation they were read in, captured together. */
-type Run = { config: Config; generation: number };
+/**
+ * One read: the settings and the settings generation they were read in, captured together, and
+ * a signal that aborts when the settings change or the plugin unloads.
+ */
+type Run = { config: Config; generation: number; signal: AbortSignal };
 
 /** A run whose settings changed before it finished; its caller reads again. */
 class Superseded extends Error {}
@@ -110,10 +113,13 @@ export default async function plugin(bb: BbPluginApi) {
   const invalidate = (list: string[]) => { if (!lifetime.signal.aborted) bb.rpc.experimental_invalidate(list); };
   /** Bumped on every settings change; a run from an older generation never stores or changes shared state. */
   let settingsGeneration = 0;
+  /** Aborted on every settings change, so the old settings' queued and running Kata calls stop. */
+  let generationAbort = new AbortController();
   /** Every run reads the settings once, with the generation taken before the read. */
   const startRun = async (): Promise<Run> => {
     const generation = settingsGeneration;
-    return { config: await readConfig(), generation };
+    const signal = AbortSignal.any([lifetime.signal, generationAbort.signal]);
+    return { config: await readConfig(), generation, signal };
   };
   const isCurrent = (run: Run) => run.generation === settingsGeneration && !lifetime.signal.aborted;
   /** Call after every await before starting work or changing shared state. */
@@ -129,6 +135,16 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  /**
+   * Storage writes run one at a time, and each decides when it starts whether it still applies
+   * (`value` returns undefined when not), so an older write never lands after a newer one.
+   */
+  let writes: Promise<void> = Promise.resolve();
+  const persist = (key: string, value: () => unknown) => (writes = writes.then(async () => {
+    const current = value();
+    if (current !== undefined) await bb.storage.kv.set(key, current).catch(() => {});
+  }));
+
   /** The last complete board, with the settings scope it was read under. */
   let lastGood: Scoped<MissionSnapshot> | null = null;
   async function readLastGood(scope: string): Promise<MissionSnapshot | null> {
@@ -143,7 +159,7 @@ export default async function plugin(bb: BbPluginApi) {
   async function fetchSnapshot(run: Run): Promise<MissionSnapshot> {
     const { config } = run;
     // The whole board has a deadline, so a slow Kata cannot hold the read for minutes.
-    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(Math.max(RUN_DEADLINE_MS, config.kata.timeoutMs * 3))]);
+    const signal = AbortSignal.any([run.signal, AbortSignal.timeout(Math.max(RUN_DEADLINE_MS, config.kata.timeoutMs * 3))]);
     const scope = kataScope(config);
     const kata = new KataClient(config, kataConnections);
     const warnings: string[] = [];
@@ -235,9 +251,11 @@ export default async function plugin(bb: BbPluginApi) {
       const snapshot: MissionSnapshot = { state: "ok", missingSettings: [], error: null, ...board, warnings: [...board.warnings, ...warnings] };
       // Only a complete board becomes the last good one.
       if (isCurrent(run) && snapshot.unavailable.length === 0) {
-        lastGood = { scope, value: snapshot };
-        await bb.storage.kv.set(LAST_SNAPSHOT_KEY, lastGood).catch(() => {});
+        const record = { scope, value: snapshot };
+        lastGood = record;
+        await persist(LAST_SNAPSHOT_KEY, () => isCurrent(run) ? record : undefined);
       }
+      ensureCurrent(run);
       return snapshot;
     } catch (error) {
       if (error instanceof Superseded) throw error;
@@ -376,7 +394,7 @@ export default async function plugin(bb: BbPluginApi) {
             const key = machineKey(target);
             cache[key] = mergeDisk(cache[key], results[index]!);
           });
-          await bb.storage.kv.set(DISK_CACHE_KEY, diskState).catch(() => {});
+          await persist(DISK_CACHE_KEY, () => generation === diskGeneration ? diskState : undefined);
           scheduleDiskExpiry(config, cache);
         } catch (failure) {
           if (failure instanceof Superseded) return;
@@ -421,6 +439,8 @@ export default async function plugin(bb: BbPluginApi) {
 
   settings.onChange(async () => {
     settingsGeneration++;
+    generationAbort.abort(new Superseded());
+    generationAbort = new AbortController();
     snapshots.clear();
     usage.clear();
     suggestions.clear();
@@ -428,7 +448,8 @@ export default async function plugin(bb: BbPluginApi) {
     const config = await readConfig().catch(() => null);
     if (config && generation === settingsGeneration && diskState && diskState.scope !== diskScope(config)) {
       resetDisk(diskScope(config));
-      await bb.storage.kv.set(DISK_CACHE_KEY, diskState).catch(() => {});
+      const generation = diskGeneration;
+      await persist(DISK_CACHE_KEY, () => generation === diskGeneration ? diskState : undefined);
     }
     bb.rpc.experimental_invalidateAll();
   });

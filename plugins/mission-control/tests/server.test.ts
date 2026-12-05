@@ -163,6 +163,8 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   const raced = await Promise.all([running, queued]) as MissionSnapshot[];
   assert.deepEqual(raced.map(item => item.state), ["ok", "ok"]);
   assert.equal(await lastScope(), goodScope);
+  // The queued read never started Kata with the old settings.
+  assert.equal(logLines(kataLog).filter(call => call.args.includes("draft")).length, 1);
 
   // Kata going down keeps the last good board, marked stale.
   writeFileSync(join(dir, "kata-down"), "");
