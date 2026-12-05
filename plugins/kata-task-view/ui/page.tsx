@@ -7,6 +7,7 @@ import { Glyph } from "./icons.tsx";
 import { InitiativeTree } from "./initiatives.tsx";
 import { EmptyState, ErrorBanner, IconButton, Panel, SetupCard, SkeletonRows } from "./primitives.tsx";
 import { GroupHeader, groupItems, ItemRow, useRowKeys } from "./rows.tsx";
+import { MISSION_CONTROL, pluginPanelHref } from "./links.ts";
 import { groupingFor, parseRoute, routePath, TAB_LABEL, usePrefs, type Grouping, type Prefs, type Route } from "./state.ts";
 
 export const PANEL_PATH = "tasks";
@@ -140,6 +141,8 @@ export function TaskViewPage({ subPath }: PluginNavPanelProps) {
   const navigate = useBbNavigate();
   const [prefs, setPrefs] = usePrefs();
   const view = useView(route.tab, prefs);
+  const links = useRpcQuery({ contract: rpcContract, method: "links", input: {} });
+  const missionControlHref = links.data?.missionControl ? () => pluginPanelHref(MISSION_CONTROL.pluginId, MISSION_CONTROL.path) : null;
   const now = useNow();
   const keys = useRowKeys();
   const go = useCallback((next: Route, replace = false) => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath(next), replace }), [navigate]);
@@ -194,7 +197,7 @@ export function TaskViewPage({ subPath }: PluginNavPanelProps) {
   } else if (route.tab === "initiatives") {
     body = nodes.length === 0
       ? <EmptyState icon={data.state === "error" ? "warning" : "inbox"} title={data.state === "error" ? "Initiatives are unavailable" : route.filter ? "This initiative is not in the lanes" : EMPTY.initiatives.title}>{data.state === "error" ? "Kata could not be read." : route.filter ? "It may have moved lanes or closed." : EMPTY.initiatives.hint}</EmptyState>
-      : <InitiativeTree nodes={nodes} selected={route.open} compact={compact} now={now} onOpen={open} onFilter={ref => go({ tab: "initiatives", filter: ref, open: null })} missionControlHref={null} />;
+      : <InitiativeTree nodes={nodes} selected={route.open} compact={compact} now={now} onOpen={open} onFilter={ref => go({ tab: "initiatives", filter: ref, open: null })} missionControlHref={missionControlHref} />;
   } else {
     body = items.length === 0
       ? <EmptyState icon={data.state === "error" ? "warning" : route.tab === "blocked" ? "shield" : "inbox"} title={data.state === "error" ? "Unavailable" : EMPTY[route.tab].title}>

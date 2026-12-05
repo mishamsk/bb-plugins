@@ -529,6 +529,10 @@ export default async function plugin(bb: BbPluginApi) {
   bb.rpc.register(rpcContract, {
     view: ({ tab, refresh, closed }) => view(tab, refresh, closed),
     detail: ({ ref, refresh }) => detail(ref, refresh),
+    links: async () => {
+      const methods = await bb.sdk.plugins.experimental_discoverRpc({ pluginId: "mission-control" }).catch(() => []);
+      return { missionControl: methods.some(method => method.pluginId === "mission-control") };
+    },
     comment: ({ ref, body, requestId }) => write({ kind: "comment", ref, body, requestId }),
     resolve: input => write({ kind: "resolve", ...input }),
   }, { experimental_discoverable: true });

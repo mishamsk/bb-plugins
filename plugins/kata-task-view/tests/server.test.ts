@@ -25,6 +25,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
       writeActor: "tester",
     },
     sdk: {
+      plugins: { experimental_discoverRpc: async () => [{ pluginId: "mission-control", method: "missionSnapshot" }] },
       threads: {
         list: async () => [{ id: "thr_one", title: "Onboarding coordinator", status: "active", archivedAt: null, hasPendingInteraction: false, runtime: { displayStatus: "active" } }],
       },
@@ -33,6 +34,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   await plugin(bb);
   const view = async (tab: string, extra: Record<string, unknown> = {}) => await harness.behavior.callRpc("view", { tab, ...extra }) as TaskView;
 
+  assert.deepEqual(await harness.behavior.callRpc("links", {}), { missionControl: true });
   const ready = await view("ready");
   assert.equal(ready.state, "ok");
   assert.deepEqual(ready.items.map(item => [item.ref, item.blockedBy.length]), [["acme#a4", 0]]);

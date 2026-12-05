@@ -14,6 +14,10 @@ projects:
 - **Recent**: items closed in the last few days, with the close reason,
   message, evidence kinds and who closed them.
 
+Each initiative header links back to Mission control when that plugin is
+installed, and Mission control links each initiative to its tasks here
+(`initiatives/<ref>` under the page shows one initiative).
+
 Every row shows priority, ref, title, owner, labels, the attention flag,
 open blockers, the parent and when it last changed. Selecting a row opens its
 detail: body, comments, links and recent activity. Rows group by project or by

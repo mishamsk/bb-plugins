@@ -158,6 +158,11 @@ export const rpcContract = defineRpcContract({
     output: detailSchema,
     tags: input => [tags.detail, detailTag(input.ref)],
   },
+  links: {
+    experimental_description: "Which sibling plugins are installed, for links between their pages.",
+    input: z.object({}).strict().nullable(),
+    output: z.object({ missionControl: z.boolean() }).strict(),
+  },
   comment: {
     experimental_description: "Post a comment as the configured write actor on an item flagged for attention.",
     input: z.object({ ref: refInput, body: bodyInput, requestId: requestIdInput }).strict(),
