@@ -263,8 +263,9 @@ export class KataClient {
       }
       throw error;
     }
-    if (result.truncated) throw new KataError("failed", `kata ${args[0]} output was too large or incomplete`);
+    // A timeout goes first: output cut off by it is still Kata not answering, which stops the run early.
     if (result.timedOut) throw new KataError("daemon_unavailable", `kata did not answer within ${Math.round(config.kata.timeoutMs / 1000)}s`);
+    if (result.truncated) throw new KataError("failed", `kata ${args[0]} output was too large or incomplete`);
     // Only diagnostics are redacted, before anything shortens them; parsed output stays as printed.
     if (result.code !== 0) throw kataFailure(result.code, redact(result.stderr || result.stdout, effectiveSecrets(env, config.kata.env)));
     try {

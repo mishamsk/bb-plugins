@@ -173,7 +173,8 @@ Results are cached per machine, keyed by its label, rex host and mounts. The
 page shows cached results at once and collects machines older than
 `diskCacheMinutes` in the background. Changing `rexExecutable`, `rexEnv` or
 `dyskCommand` drops the cache; a collection still running finishes or times out,
-and its results are discarded. An
+and its results are discarded. Changes to other settings keep running
+collections and their results. An
 unreachable machine keeps its last data, dimmed, with its age.
 
 A bare `rexExecutable` is looked up on PATH, then at `~/.local/bin/rex`, then

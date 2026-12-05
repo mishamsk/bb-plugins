@@ -50,7 +50,12 @@ function emptySnapshot(state: MissionSnapshot["state"], extra: Partial<MissionSn
 type Run = { config: Config; generation: number; signal: AbortSignal };
 
 /** A run whose settings changed before it finished; its caller reads again. */
-class Superseded extends Error {}
+class Superseded extends Error {
+  constructor() {
+    super("The settings kept changing while reading; try again.");
+    this.name = "Superseded";
+  }
+}
 
 /**
  * Share one in-flight load between concurrent callers and keep its result for `ttl` ms. Values
@@ -330,23 +335,20 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   /**
-   * The disk cache for the run's rex settings, without machines that are no longer configured.
-   * Throws `Superseded` instead of touching the cache when the settings changed meanwhile.
+   * The disk cache for the run's rex settings. Throws `Superseded` instead of touching the cache when `check` finds the settings changed
+   * meanwhile: by default any change; a collection only minds changes to the disk settings.
    */
-  async function diskCache(run: Run): Promise<Record<string, MachineDisk>> {
+  async function diskCache(run: Run, check: (run: Run) => void = ensureCurrent): Promise<Record<string, MachineDisk>> {
     const { config } = run;
     const scope = diskScope(config);
     if (!diskState) {
       const stored = await bb.storage.kv.get<DiskState>(DISK_CACHE_KEY).catch(() => null) ?? null;
-      ensureCurrent(run);
+      check(run);
       diskState ??= stored;
     }
-    ensureCurrent(run);
+    check(run);
     if (diskState?.scope !== scope || typeof diskState.machines !== "object") resetDisk(scope);
-    const machines = diskState!.machines;
-    const keep = new Set(config.disk.machines.map(machineKey));
-    for (const key of Object.keys(machines)) if (!keep.has(key)) delete machines[key];
-    return machines;
+    return diskState!.machines;
   }
 
   /** A failed collection keeps the last good filesystems and their age. */
@@ -375,11 +377,13 @@ export default async function plugin(bb: BbPluginApi) {
     const pending = targets.filter(target => !diskInflight.has(machineKey(target)));
     if (pending.length > 0) {
       const generation = diskGeneration;
+      // A change to other settings keeps a collection that may have taken minutes.
+      const sameDisk = () => { if (generation !== diskGeneration || lifetime.signal.aborted) throw new Superseded(); };
       const collector = collectorFor(config);
       let job: Promise<void> | null = null;
       job = (async () => {
         try {
-          const before = await diskCache(run);
+          const before = await diskCache(run, sameDisk);
           let results: MachineDisk[];
           let error: string | null = null;
           try {
@@ -389,10 +393,9 @@ export default async function plugin(bb: BbPluginApi) {
             // Mark the attempt so a failing collector is not retried on every read.
             results = pending.map(target => ({ ...before[machineKey(target)] ?? placeholder(target.label), checkedAt: Date.now(), refreshing: false }));
           }
-          // The settings changed while collecting: these results belong to the old ones.
+          // The disk settings changed while collecting: these results belong to the old ones.
           if (generation !== diskGeneration) return;
-          const cache = await diskCache(run);
-          if (generation !== diskGeneration) return;
+          const cache = await diskCache(run, sameDisk);
           diskError = error;
           pending.forEach((target, index) => {
             const key = machineKey(target);
@@ -420,6 +423,9 @@ export default async function plugin(bb: BbPluginApi) {
     const machines = config.disk.machines;
     if (machines.length === 0) return { machines: [], error: null, suggestions: await suggestions.get(run, SUGGESTIONS_TTL_MS, refresh) };
     const cache = await diskCache(run);
+    // Machines that are no longer configured leave the cache; only a current read decides that.
+    const keep = new Set(machines.map(machineKey));
+    for (const key of Object.keys(cache)) if (!keep.has(key)) delete cache[key];
     if (refresh) {
       await collectDisk(run, machine ? machines.filter(item => item.label === machine) : machines);
       ensureCurrent(run);
