@@ -116,10 +116,13 @@ export default function plugin(bb: BbPluginApi) {
             const decision = decideBranch(item.branchOrigin, pullRequest,
               { local: true, oid: item.branchOid, checkedOut: false, remote: "absent", remoteOids: [], merged: true }, githubLogin);
             if (decision.action !== "delete" || decision.remote !== "merged") continue;
-            // The user may have kept, restored or let the item expire meanwhile.
+            // Re-read origin now, then the item: the user may have kept, restored or let it expire meanwhile.
+            const branches = [{ branch: item.branch, oid: item.branchOid! }];
+            if (!(await client.call("mergedBranches", { repoPath, branches }, options)).merged.includes(item.branch)) continue;
             const current = await readRecord(pendingPrefix + item.id, pendingItemSchema);
             if (!current || current.expiresAt <= Date.now() || current.branchOid !== item.branchOid) continue;
-            const deleted = await client.call("deleteBranch", { repoPath, branch: item.branch, oid: item.branchOid!, remote: "merged" }, options);
+            // Origin was just re-checked, so the delete itself makes no network call: unchanged tip, checked out nowhere.
+            const deleted = await client.call("deleteBranch", { repoPath, branch: item.branch, oid: item.branchOid!, remote: "any" }, options);
             bb.log.info(deleted.message);
             if (!deleted.deleted) continue;
             await dropPending([item.id]);

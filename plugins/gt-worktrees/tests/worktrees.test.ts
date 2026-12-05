@@ -634,8 +634,9 @@ test("the hourly sweep deletes an unpublished branch once origin's default branc
     assert.deepEqual((await fake.pending()).map(entry => entry.id), [item!.id]);
     await git(repo, "branch", "-f", "bb/topic", item!.branchOid!);
 
-    // Keep chosen while the sweep is checking: the branch stays.
-    hooks.beforeHost = async method => { if (method === "mergedBranches") await fake.resolve(item!.id, "keep"); };
+    // Keep chosen while the sweep re-checks origin right before deleting: the branch stays.
+    let checks = 0;
+    hooks.beforeHost = async method => { if (method === "mergedBranches" && ++checks === 2) await fake.resolve(item!.id, "keep"); };
     await fake.harness.runSchedule("expire-pending");
     hooks.beforeHost = undefined;
     assert.deepEqual(await fake.pending(), []);
