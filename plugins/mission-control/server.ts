@@ -4,7 +4,7 @@ import { rpcContract, tags, type BlockedEntry, type Coordinator, type DiskUsage,
 import type { DiskCollector } from "./disk/collector.ts";
 import { RexDyskCollector, RexSessions } from "./disk/rex-dysk.ts";
 import { mapLimit } from "./exec.ts";
-import { DnsPreference, KataClient, KataError, type KataList, type KataShow } from "./kata.ts";
+import { KataClient, KataConnections, KataError, type KataList, type KataShow } from "./kata.ts";
 import { buildBoard, isExcluded, type AttentionHits } from "./model.ts";
 import { missingKataSettings, parseConfig, settingsDescriptors, type Config, type DiskMachine } from "./settings.ts";
 import { readCoordinators } from "./threads.ts";
@@ -91,7 +91,7 @@ export default async function plugin(bb: BbPluginApi) {
   const rexSessions = new RexSessions(installationId);
   /** Every run reads the settings once and keeps them for the whole run. */
   const readConfig = async () => parseConfig(await settings.get());
-  const dnsPreference = new DnsPreference();
+  const kataConnections = new KataConnections();
   const invalidate = (list: string[]) => { if (!lifetime.signal.aborted) bb.rpc.experimental_invalidate(list); };
   /** Bumped on every settings change; a run that started before it does not store its results. */
   let settingsGeneration = 0;
@@ -107,7 +107,7 @@ export default async function plugin(bb: BbPluginApi) {
     const signal = lifetime.signal;
     const generation = settingsGeneration;
     const scope = kataScope(config);
-    const kata = new KataClient(config, dnsPreference);
+    const kata = new KataClient(config, kataConnections);
     const warnings: string[] = [];
     const lane = (value: string) => ({
       project: config.project, status: "open" as const,

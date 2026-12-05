@@ -113,18 +113,34 @@ export function listArgs(filters: ListFilters, cursor: string | null = null): st
 
 const DNS_FALLBACK = "netdns=go";
 const MAX_PAGES = 50;
+const RETRY_PAUSE_MS = 300;
+
+const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+  if (signal?.aborted) return reject(signal.reason);
+  const timer = setTimeout(resolve, ms);
+  signal?.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+});
 
 /**
- * Connections that needed the DNS fallback, keyed by everything that picks the connection, so
- * the preference never carries over to another endpoint or environment. Kept until reload.
+ * State shared by every kata call of the plugin. Calls run one at a time: with Go's own resolver,
+ * concurrent kata calls time out while connecting, while sequential ones do not. It also keeps
+ * the connections that needed the DNS fallback, keyed by everything that picks the connection,
+ * so the preference never carries over to another endpoint or environment.
  */
-export class DnsPreference {
-  private readonly keys = new Set<string>();
+export class KataConnections {
+  private readonly fallbackKeys = new Set<string>();
+  private queue: Promise<unknown> = Promise.resolve();
   private key(config: Config) {
     return JSON.stringify([config.kata.executable, config.kata.server, config.kata.env]);
   }
-  has(config: Config) { return this.keys.has(this.key(config)); }
-  remember(config: Config) { this.keys.add(this.key(config)); }
+  usesDnsFallback(config: Config) { return this.fallbackKeys.has(this.key(config)); }
+  rememberDnsFallback(config: Config) { this.fallbackKeys.add(this.key(config)); }
+  /** Run `fn` after every call queued before it. */
+  serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.catch(() => {}).then(fn);
+    this.queue = run.catch(() => {});
+    return run;
+  }
 }
 
 /**
@@ -134,11 +150,11 @@ export class DnsPreference {
  */
 export class KataClient {
   private readonly config: Config;
-  private readonly dns: DnsPreference;
+  private readonly connections: KataConnections;
 
-  constructor(config: Config, dns: DnsPreference) {
+  constructor(config: Config, connections: KataConnections) {
     this.config = config;
-    this.dns = dns;
+    this.connections = connections;
   }
 
   /** List issues. Without a limit, every page is read before returning, so callers can sort the whole set. */
@@ -180,7 +196,7 @@ export class KataClient {
   private async json(args: string[], signal?: AbortSignal): Promise<unknown> {
     const config = this.config;
     try {
-      return await this.jsonWithRetry(config, args, signal);
+      return await this.connections.serial(() => this.jsonWithRetry(config, args, signal));
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       const secrets = [config.kata.authToken, ...Object.values(config.kata.env)];
@@ -190,17 +206,22 @@ export class KataClient {
     }
   }
 
+  /**
+   * A connect timeout is retried once: with the DNS fallback unless `kataEnv` sets GODEBUG, after
+   * a short pause when the fallback was already in use. A fallback that worked is remembered.
+   */
   private async jsonWithRetry(config: Config, args: string[], signal?: AbortSignal): Promise<unknown> {
     const configuredGodebug = "GODEBUG" in config.kata.env;
-    const useFallback = this.dns.has(config);
+    const useFallback = this.connections.usesDnsFallback(config) && !configuredGodebug;
     try {
-      return await this.attempt(config, args, useFallback && !configuredGodebug, signal);
+      return await this.attempt(config, args, useFallback, signal);
     } catch (error) {
-      const retry = !useFallback && !configuredGodebug && error instanceof KataError
-        && error.kind === "daemon_unavailable" && /timed out while connecting/i.test(error.message);
-      if (!retry) throw error;
-      const result = await this.attempt(config, args, true, signal);
-      this.dns.remember(config);
+      const connectTimeout = error instanceof KataError && error.kind === "daemon_unavailable"
+        && /timed out while connecting/i.test(error.message);
+      if (!connectTimeout) throw error;
+      if (useFallback || configuredGodebug) await pause(RETRY_PAUSE_MS, signal);
+      const result = await this.attempt(config, args, !configuredGodebug, signal);
+      if (!configuredGodebug) this.connections.rememberDnsFallback(config);
       return result;
     }
   }

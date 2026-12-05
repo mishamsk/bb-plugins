@@ -122,12 +122,14 @@ explicit `KATA_SERVER` is never replaced, so the plugin requires `kataServer`
 and always sets it, over `kataEnv` too, and drops `KATA_DAEMON`. For a local
 daemon, run `kata daemon locate` and use its `unix:///` address.
 
-Each call runs kata with the environment above. `KATA_HTTP_TIMEOUT` is set under
+Kata calls run one at a time; with Go's own resolver, concurrent kata calls
+time out while connecting. Each call runs kata with the environment above. `KATA_HTTP_TIMEOUT` is set under
 the call's time limit (at most 5 seconds, kata's default) unless `kataEnv` sets
 it. When kata fails with "timed out
 while connecting", the call is retried once with `GODEBUG=netdns=go`, which
-makes Go resolve names itself; whichever variant works is kept until the plugin
-reloads. A `GODEBUG` in `kataEnv` always wins. The resolver is not forced by
+makes Go resolve names itself; the fallback is kept for that connection until
+the plugin reloads, and a later connect timeout is retried once after a short
+pause. A `GODEBUG` in `kataEnv` always wins. The resolver is not forced by
 default because it bypasses macOS split DNS.
 
 When Kata is unreachable the page keeps the last good board and says how old it
