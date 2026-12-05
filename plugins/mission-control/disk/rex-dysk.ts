@@ -53,7 +53,7 @@ class RexRunner {
 /** Throw unless rex finished in time with all of its output. */
 function complete(result: ExecResult, what: string): ExecResult {
   if (result.timedOut) throw new Error(`rex ${what} did not finish in time`);
-  if (result.truncated) throw new Error(`rex ${what} printed too much output`);
+  if (result.truncated) throw new Error(`rex ${what} output was too large or incomplete`);
   return result;
 }
 

@@ -9,7 +9,10 @@ export type ExecResult = {
   stderr: string;
   /** The time limit stopped the process. */
   timedOut: boolean;
-  /** Output went past `maxBytes` on stdout or stderr, so it is cut off and the process was stopped. */
+  /**
+   * The output is incomplete: it went past `maxBytes` (and the process was stopped), or the
+   * result settled before stdout and stderr ended, such as when a descendant kept them open.
+   */
   truncated: boolean;
 };
 
@@ -56,6 +59,8 @@ export function runProcess(executable: string, args: readonly string[], options:
       settled = true;
       for (const timer of timers) clearTimeout(timer);
       options.signal?.removeEventListener("abort", stop);
+      // Settling on a timer while a stream is still open means output may still have been coming.
+      if (!child.stdout.readableEnded || !child.stderr.readableEnded) truncated = true;
       child.stdout.destroy();
       child.stderr.destroy();
       if (options.signal?.aborted) return reject(options.signal.reason ?? new Error("aborted"));

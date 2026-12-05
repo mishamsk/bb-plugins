@@ -241,7 +241,7 @@ export class KataClient {
       }
       throw error;
     }
-    if (result.truncated) throw new KataError("failed", `kata ${args[0]} output too large`);
+    if (result.truncated) throw new KataError("failed", `kata ${args[0]} output was too large or incomplete`);
     if (result.timedOut) throw new KataError("daemon_unavailable", `kata did not answer within ${Math.round(config.kata.timeoutMs / 1000)}s`);
     if (result.code !== 0) throw kataFailure(result.code, result.stderr || result.stdout);
     try {
