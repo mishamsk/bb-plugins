@@ -33,7 +33,7 @@ class RexRunner {
   private readonly executable: string;
   private readonly env: NodeJS.ProcessEnv;
   private readonly configured: string;
-  /** `rexEnv` values and credential-like values in the environment; removed from all output. */
+  /** `rexEnv` values and credential-like values in the environment; removed from diagnostics. */
   readonly secrets: string[];
 
   constructor(options: RexDyskOptions) {
@@ -45,7 +45,7 @@ class RexRunner {
 
   async run(args: string[], timeoutMs: number, signal?: AbortSignal): Promise<ExecResult> {
     try {
-      return await runProcess(this.executable, args, { env: this.env, timeoutMs, signal, maxBytes: MAX_OUTPUT, secrets: this.secrets });
+      return await runProcess(this.executable, args, { env: this.env, timeoutMs, signal, maxBytes: MAX_OUTPUT });
     } catch (error) {
       if (error instanceof ExecutableMissingError) {
         throw new CollectorUnavailableError(`rex was not found at "${this.configured}". Set rexExecutable to its absolute path.`);
@@ -170,6 +170,11 @@ export class RexDyskCollector implements DiskCollector {
     return redact(text, this.secrets);
   }
 
+  /** The last line of rex's diagnostics, redacted before it is cut so no part of a secret survives. */
+  private lastLine(result: ExecResult): string {
+    return this.clean(result.stderr || result.stdout).trim().split("\n").pop() ?? "";
+  }
+
   private rex(args: string[], timeoutMs: number, signal?: AbortSignal): Promise<ExecResult> {
     return this.runner.run(args, timeoutMs, signal);
   }
@@ -230,7 +235,7 @@ export class RexDyskCollector implements DiskCollector {
       const check = complete(await this.rex(["hosts", "check", "--json", ...remaining], CHECK_TIMEOUT_MS, signal), "hosts check");
       const hosts = parseJson<{ hosts?: HostCheck[] }>(check.stdout)?.hosts;
       if (hosts) return [...hosts, ...unknown];
-      const reason = lastLine(check) || "rex could not check the hosts";
+      const reason = this.lastLine(check) || "rex could not check the hosts";
       const missing = /no host has that label: "([^"]+)"/.exec(reason)?.[1];
       if (!missing || !remaining.includes(missing)) return reason;
       unknown.push({ label: missing, status: "unknown", detail: `rex has no host named "${missing}"` });
@@ -265,19 +270,19 @@ export class RexDyskCollector implements DiskCollector {
         ? parseJson<{ initial_windows?: { block_ids?: string[] }[] }>(created.stdout)?.initial_windows?.[0]?.block_ids?.[0]
         : undefined;
       if (!blockId) {
-        const reason = lastLine(created) || "rex did not start the dysk session";
+        const reason = this.lastLine(created) || "rex did not start the dysk session";
         throw CONNECT_FAILURE.test(reason) ? new HostUnreachableError(shortReason(reason)) : new Error(reason);
       }
       const seconds = Math.max(1, Math.floor(remaining() / 1000));
       // `wait` exits non-zero when dysk does, so its JSON is read whatever its exit code.
       const waited = complete(await this.rex(on(["wait", blockId, "--for", `${seconds}s`, "--json"]), remaining() + 5000, signal), "wait");
       const exit = parseJson<{ exit_code?: number; error?: string }>(waited.stdout.trim().split("\n")[0] ?? "");
-      if (!exit || typeof exit.exit_code !== "number") throw new Error(lastLine(waited) || "rex did not report dysk's exit");
+      if (!exit || typeof exit.exit_code !== "number") throw new Error(this.lastLine(waited) || "rex did not report dysk's exit");
       const captured = complete(await this.rex(on(["capture", "-b", blockId, "--unwrap", "--trim"]), remaining(), signal), "capture");
-      if (captured.code !== 0) throw new Error(lastLine(captured) || `rex capture exited with ${captured.code}`);
+      if (captured.code !== 0) throw new Error(this.lastLine(captured) || `rex capture exited with ${captured.code}`);
       if (exit.exit_code !== 0) {
         if (exit.exit_code === 127 || /command not found|not found|No such file/i.test(captured.stdout)) throw new ToolMissingError();
-        throw new Error(`${this.dyskArgs()[0]} exited with ${exit.exit_code}: ${captured.stdout.trim().split("\n").pop() ?? ""}`.trim());
+        throw new Error(`${this.dyskArgs()[0]} exited with ${exit.exit_code}: ${this.lastLine({ ...captured, stderr: "" })}`.trim());
       }
       return parseDysk(captured.stdout, target.mounts);
     } finally {
@@ -307,6 +312,3 @@ function shortReason(text: string): string {
   return cause.length > 120 ? `${cause.slice(0, 119)}…` : cause;
 }
 
-function lastLine(result: ExecResult): string {
-  return (result.stderr || result.stdout).trim().split("\n").pop() ?? "";
-}

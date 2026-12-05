@@ -18,3 +18,9 @@ test("kata diagnostics never keep any part of an inherited token", async () => {
     delete process.env.KATA_AUTH_TOKEN;
   }
 });
+
+test("kata output is parsed as printed even when a configured value matches a JSON key", async () => {
+  const config = parseConfig({ kataExecutable: fakeKata, kataServer: "https://kata.example", kataEnv: "FAKE_KATA_LABEL=issues" });
+  const list = await new KataClient(config, new KataConnections()).list({ project: "acme", meta: ["lane=next"] });
+  assert.ok(list.issues.length > 0);
+});

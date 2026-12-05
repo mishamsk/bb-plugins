@@ -22,8 +22,6 @@ export type ExecOptions = {
   signal?: AbortSignal;
   /** Output beyond this many bytes per stream stops the process and marks the result truncated. */
   maxBytes?: number;
-  /** Secret values removed from stdout and stderr before anything reads, shortens or shows them. */
-  secrets?: readonly string[];
 };
 
 /** The executable could not be started: missing, or not executable. */
@@ -66,7 +64,7 @@ export function runProcess(executable: string, args: readonly string[], options:
       child.stdout.destroy();
       child.stderr.destroy();
       if (options.signal?.aborted) return reject(options.signal.reason ?? new Error("aborted"));
-      const text = (chunks: Buffer[]) => redact(Buffer.concat(chunks).toString("utf8"), options.secrets ?? []);
+      const text = (chunks: Buffer[]) => Buffer.concat(chunks).toString("utf8");
       resolve({ code: exitCode ?? null, timedOut, truncated, stdout: text(out), stderr: text(err) });
     };
     function stop() {

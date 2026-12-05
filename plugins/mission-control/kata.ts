@@ -246,8 +246,7 @@ export class KataClient {
     const executable = resolveExecutable(config.kata.executable, [], env.PATH);
     let result;
     try {
-      // Output is redacted before anything shortens it, so no part of a secret survives.
-      result = await runProcess(executable, args, { env, timeoutMs: config.kata.timeoutMs, signal, secrets: effectiveSecrets(env, config.kata.env) });
+      result = await runProcess(executable, args, { env, timeoutMs: config.kata.timeoutMs, signal });
     } catch (error) {
       if (error instanceof ExecutableMissingError) {
         throw new KataError("executable_missing", `kata was not found at "${config.kata.executable}". Set kataExecutable to its absolute path.`);
@@ -256,7 +255,8 @@ export class KataClient {
     }
     if (result.truncated) throw new KataError("failed", `kata ${args[0]} output was too large or incomplete`);
     if (result.timedOut) throw new KataError("daemon_unavailable", `kata did not answer within ${Math.round(config.kata.timeoutMs / 1000)}s`);
-    if (result.code !== 0) throw kataFailure(result.code, result.stderr || result.stdout);
+    // Only diagnostics are redacted, before anything shortens them; parsed output stays as printed.
+    if (result.code !== 0) throw kataFailure(result.code, redact(result.stderr || result.stdout, effectiveSecrets(env, config.kata.env)));
     try {
       return JSON.parse(result.stdout);
     } catch {
