@@ -1,0 +1,57 @@
+{
+  "name": "bb-plugin-kata-task-view",
+  "version": "0.1.0",
+  "type": "module",
+  "author": "mishamsk",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mishamsk/bb-plugins.git",
+    "directory": "plugins/kata-task-view"
+  },
+  "keywords": [
+    "bb-plugin",
+    "kata",
+    "tasks"
+  ],
+  "engines": {
+    "bb": ">=0.51.0",
+    "bbPluginSdk": ">=0.6.216 <0.7"
+  },
+  "bb": {
+    "name": "Kata task view",
+    "description": "Browse task-level Kata work across projects: what is ready, who has claimed what, what is blocked and why, what each initiative holds, and what closed recently. Answer items that need you without leaving bb.",
+    "branding": {
+      "icon": "./assets/ledger.svg",
+      "experimental_icons": {
+        "ledger": "./assets/ledger.svg"
+      }
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": [
+      "skills"
+    ]
+  },
+  "bbMarketplace": {
+    "category": "tasks-and-workflows"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "build": "bb plugin build"
+  },
+  "dependencies": {
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.216",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/better-sqlite3": "^7.6.12",
+    "better-sqlite3": "^12.0.0",
+    "cron-parser": "^5.5.0",
+    "hono": "^4.11.9",
+    "typescript": "^5.7.0"
+  }
+}

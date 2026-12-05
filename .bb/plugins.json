@@ -4,6 +4,7 @@
   "name": "mishamsk-bb-plugins",
   "plugins": [
     { "name": "gt-worktrees", "source": "./plugins/gt-worktrees" },
-    { "name": "mission-control", "source": "./plugins/mission-control" }
+    { "name": "mission-control", "source": "./plugins/mission-control" },
+    { "name": "kata-task-view", "source": "./plugins/kata-task-view" }
   ]
 }
