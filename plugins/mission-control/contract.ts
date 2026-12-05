@@ -117,6 +117,7 @@ export const usageAccountSchema = z.object({
   message: z.string().nullable(),
   windows: z.array(usageWindowSchema),
   machines: z.array(z.string()),
+  failedMachines: z.array(z.string()),
   observedAt: z.number().nullable(),
 }).strict();
 export type UsageAccount = z.infer<typeof usageAccountSchema>;

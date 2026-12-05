@@ -42,6 +42,11 @@ function AccountCard({ account, now }: { account: UsageAccount; now: number }) {
         <Glyph name={ok ? "info" : "slash"} className="size-3.5" />
         {ok ? "This plan reports no usage limits." : account.message ?? "Usage could not be read."}
       </p>}
+    {account.failedMachines.length > 0
+      ? <p className="truncate text-[11px] text-muted-foreground" title={account.failedMachines.join(", ")}>
+        Could not read on {account.failedMachines.join(", ")}
+      </p>
+      : null}
   </li>;
 }
 

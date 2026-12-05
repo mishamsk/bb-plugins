@@ -28,7 +28,7 @@ type DiskState = { scope: string; machines: Record<string, MachineDisk> };
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
 
 /** Everything that changes what the board shows. Hashed, as it includes the token. */
-const kataScope = (config: Config) => hash({ ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, disk: null });
+const kataScope = (config: Config) => hash({ ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, usageMachines: [], disk: null });
 /** Everything that changes how disks are collected, apart from the machines themselves. */
 const diskScope = (config: Config) => hash([config.disk.rexExecutable, config.disk.rexEnv, config.disk.dyskCommand]);
 /** Disk results are keyed by everything that identifies a machine's data, not just its label. */
@@ -299,8 +299,8 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   const usage = cachedLoader({
-    load: force => readProviderUsage(bb.sdk, force, lifetime.signal),
-    scopeOf: () => "usage", isCurrent,
+    load: (force, run) => readProviderUsage(bb.sdk, force, lifetime.signal, run.config.usageMachines),
+    scopeOf: config => hash(config.usageMachines), isCurrent,
     onExpire: () => invalidate([tags.usage]),
   });
 

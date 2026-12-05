@@ -11,8 +11,11 @@ One page in BB's navigation for what is in flight and what needs you:
   threads that wait for your input, failed, or asked a question. The navigation
   badge shows the count.
 - **Counters**: ideas waiting for triage and decay candidates.
-- **Usage**: provider usage windows for each account, merged across machines.
-  Email addresses in provider labels and messages are masked.
+- **Usage**: provider usage windows for each account, merged across machines
+  into one card per account. A machine whose reading fails is noted on its
+  account's card, or on its provider's only card when the provider does not say
+  which account it is, instead of getting a card of its own. Email addresses in
+  provider labels and messages are masked.
 - **Disk**: free space on each of your machines, collected through Rex and dysk.
 
 Each widget loads on its own, so a slow Kata or Rex call never holds up the
@@ -89,6 +92,7 @@ empty hides itself. Without `kataServer`, `project`, `laneKey` and
 | `threadKey` | | Key holding the coordinator's bb thread id. |
 | `attentionKey`, `attentionValues`, `attentionMessageKey` | | Attention key, comma-separated values that count as blocked, and the reason key. |
 | `ideaLabel`, `triageStageValue`, `decayKey` | | Optional counters. |
+| `usageMachines` | | Comma-separated bb machines to read usage from, by machine id or name. `<provider>:<machine>` limits only that provider (such as `claude-code:<machine>`) and wins over plain entries for it. Empty reads every machine. |
 | `cacheSeconds` | 60 | How long Kata, bb and usage data are cached. |
 | `rexExecutable` | `rex` | Path to rex. |
 | `rexEnv` | | Secret. Extra `KEY=VALUE` entries for rex, separated by `;`, such as the `REX_HOME` your shell sets. |

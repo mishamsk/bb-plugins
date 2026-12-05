@@ -54,6 +54,8 @@ export const settingsDescriptors = {
   triageStageValue: text("Triage stage value", "Stage value of ideas waiting for triage."),
   decayKey: text("Decay key", "Metadata key set on decay candidates."),
 
+  usageMachines: text("Usage machines", "Comma-separated bb machines to read provider usage from, by id or name. Prefix an entry with a provider id, as in claude-code:<machine>, to limit only that provider. Empty reads every machine."),
+
   cacheSeconds: { type: "number", label: "Cache (seconds)", description: "How long Kata, bb and usage data are cached.", default: 60, experimental_schema: seconds(5, 3600) },
   rexExecutable: { type: "string", label: "Rex executable", description: "Path to rex. A bare name is looked up on PATH, then in Rex's usual install locations.", default: "rex" },
   rexEnv: { type: "string", label: "Rex environment", description: "Extra KEY=VALUE entries for rex's environment, separated by ;, such as the REX_HOME your shell sets. Secret: it can hold credentials.", secret: true, experimental_schema: envSchema },
@@ -80,6 +82,8 @@ export type Config = {
   attentionKey: string; attentionValues: string[]; attentionMessageKey: string;
   ideaLabel: string; triageStageValue: string; decayKey: string;
   cacheMs: number;
+  /** Machines usage is read from; an empty list reads every machine. */
+  usageMachines: UsageMachine[];
   disk: { rexExecutable: string; rexEnv: Record<string, string>; machines: DiskMachine[]; dyskCommand: string; timeoutMs: number; cacheMs: number };
 };
 
@@ -111,6 +115,7 @@ export function parseConfig(raw: RawSettings): Config {
     attentionKey: str(raw.attentionKey), attentionValues: commaList(raw.attentionValues), attentionMessageKey: str(raw.attentionMessageKey),
     ideaLabel: str(raw.ideaLabel), triageStageValue: str(raw.triageStageValue), decayKey: str(raw.decayKey),
     cacheMs: num(raw.cacheSeconds, 60) * 1000,
+    usageMachines: parseUsageMachines(raw.usageMachines),
     disk: {
       rexExecutable: str(raw.rexExecutable) || "rex",
       rexEnv: envLines(raw.rexEnv),
@@ -126,4 +131,16 @@ export function parseConfig(raw: RawSettings): Config {
 export function missingKataSettings(config: Config): string[] {
   return ([["kataServer", config.kata.server], ["project", config.project], ["laneKey", config.laneKey], ["laneNowValue", config.laneNowValue]] as const)
     .filter(([, value]) => !value).map(([key]) => key);
+}
+
+/** A usage machine entry: `machine` applies to every provider, `provider:machine` to one. */
+export type UsageMachine = { provider: string | null; machine: string };
+
+export function parseUsageMachines(value: unknown): UsageMachine[] {
+  return commaList(value).map(entry => {
+    const colon = entry.indexOf(":");
+    return colon > 0
+      ? { provider: entry.slice(0, colon).trim().toLowerCase(), machine: entry.slice(colon + 1).trim().toLowerCase() }
+      : { provider: null, machine: entry.toLowerCase() };
+  }).filter(entry => entry.machine);
 }

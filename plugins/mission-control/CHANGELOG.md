@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+Author: @mishamsk
+
+- Show one usage card per account: a machine whose reading fails no longer gets its own card. It joins its account's card, or its provider's only card when the provider does not say which account failed, and a successful card notes the machines it could not read on.
+- Add `usageMachines` to choose which bb machines usage is read from, for every provider or per provider (`claude-code:<machine>`). Empty reads every machine.
+
+## 0.1.0
 
 Author: @mishamsk
 

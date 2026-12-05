@@ -55,13 +55,14 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
             { id: "one-alpha", accountKey: "acct-1", providerId: "one", label: "One", scope: { kind: "host", hostName: "Alpha" } },
             { id: "one-beta", accountKey: "acct-1", providerId: "one", label: "One", scope: { kind: "host", hostName: "Beta" } },
             { id: "one-gamma", accountKey: null, providerId: "one", label: "someone@example.com", scope: { kind: "host", hostName: "Gamma" } },
+            { id: "two-alpha", accountKey: "acct-2", providerId: "two", label: "Two", scope: { kind: "host", hostId: "host_a", hostName: "Alpha" } },
           ] };
           if (input.resourceId === "one-gamma") {
             return { accountKey: null, observedAt: null, usage: { status: "unauthenticated", plan: null, accountEmail: "someone@example.com", planLabel: null,
               message: "Sign in again as someone@example.com" } };
           }
           const observedAt = input.resourceId === "one-alpha" ? 2000 : 1000;
-          return { accountKey: "acct-1", observedAt, usage: { status: "ok", plan: null, accountEmail: "someone@example.com", planLabel: "Team",
+          return { accountKey: input.resourceId === "two-alpha" ? "acct-2" : "acct-1", observedAt, usage: { status: "ok", plan: null, accountEmail: "someone@example.com", planLabel: "Team",
             windows: [{ kind: "weekly", id: "weekly:someone@example.com", label: "Weekly", usedPercent: observedAt / 100, resetsAt: "2026-01-09T00:00:00Z", model: null, cost: null }] } };
         },
       },
@@ -123,13 +124,23 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.ok(nowCalls.some(call => call.args.includes("--cursor")));
 
   const usage = await harness.behavior.callRpc("providerUsage", { refresh: true }) as ProviderUsage;
-  assert.deepEqual(usage.accounts.map(account => [account.status, account.machines, account.windows.map(window => window.usedPercent)]), [
-    ["ok", ["Alpha", "Beta"], [20]],
-    ["unauthenticated", ["Gamma"], []],
+  // One card per account: a failed reading that names no account joins its provider's card as a note.
+  const cards = (value: ProviderUsage) => value.accounts.map(account => [account.label, account.status, account.machines, account.failedMachines, account.windows.map(window => window.usedPercent)]);
+  assert.deepEqual(cards(usage), [
+    ["One", "ok", ["Alpha", "Beta", "Gamma"], ["Gamma"], [20]],
+    ["Two", "ok", ["Alpha"], [], [10]],
   ]);
-  assert.deepEqual([usage.accounts[1]!.label, usage.accounts[1]!.message], ["one", "Sign in again as [email]"]);
   assert.ok(!JSON.stringify(usage).includes("@") && !JSON.stringify(usage).includes("acct-1"));
   assert.ok(usageCalls.filter(call => call.method.endsWith("getResource")).every(call => (call.input as { refresh: boolean }).refresh));
+  // usageMachines limits one provider to its listed machines, by name or id, and leaves the others alone.
+  await harness.behavior.setSettings({ usageMachines: "one:beta" });
+  assert.deepEqual(cards(await harness.behavior.callRpc("providerUsage", { refresh: false }) as ProviderUsage), [
+    ["One", "ok", ["Beta"], [], [10]],
+    ["Two", "ok", ["Alpha"], [], [10]],
+  ]);
+  await harness.behavior.setSettings({ usageMachines: "host_a" });
+  assert.deepEqual(cards(await harness.behavior.callRpc("providerUsage", { refresh: false }) as ProviderUsage).map(card => card[0]), ["Two"]);
+  await harness.behavior.setSettings({ usageMachines: "" });
 
   // Disk: the first read returns placeholders and collects in the background; a refresh waits.
   const first = await harness.behavior.callRpc("diskUsage", { refresh: false }) as DiskUsage;
