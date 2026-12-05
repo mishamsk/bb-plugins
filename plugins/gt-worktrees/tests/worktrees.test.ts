@@ -12,7 +12,12 @@ import { decideWorktree, decideBranch, branchOrigin, pullRequestStateFromStatus,
 import type { BranchOrigin, BranchState, PendingItem, Plan, PullRequest, WorktreeState } from "../contract.ts";
 
 // Throwaway repos never sign, whatever the developer's global git config says; child processes (including gt) inherit this.
-Object.assign(process.env, { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "commit.gpgsign", GIT_CONFIG_VALUE_0: "false", GIT_CONFIG_KEY_1: "tag.gpgsign", GIT_CONFIG_VALUE_1: "false" });
+const configured = Number(process.env.GIT_CONFIG_COUNT ?? 0);
+Object.assign(process.env, {
+  GIT_CONFIG_COUNT: String(configured + 2),
+  [`GIT_CONFIG_KEY_${configured}`]: "commit.gpgsign", [`GIT_CONFIG_VALUE_${configured}`]: "false",
+  [`GIT_CONFIG_KEY_${configured + 1}`]: "tag.gpgsign", [`GIT_CONFIG_VALUE_${configured + 1}`]: "false",
+});
 
 async function repository() {
   const root = await mkdtemp(join(tmpdir(), "bb-gt-test-"));
