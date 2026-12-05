@@ -241,8 +241,9 @@ export default async function plugin(bb: BbPluginApi) {
           const fresh = read.coordinators.get(id);
           const known = lastKnown.get(id);
           if (!known) continue;
-          // A pending question is confirmed by the thread itself; only its text is missing.
-          if (fresh?.status === "waiting") read.coordinators.set(id, { ...fresh, detail: known.status === "waiting" ? known.detail : null });
+          // A pending question is confirmed by the thread itself. Its text is not reused: the thread
+          // carries no question id, so the last known text may belong to an earlier question.
+          if (fresh?.status === "waiting") read.coordinators.set(id, fresh);
           else read.coordinators.set(id, known);
         }
         return read.coordinators;

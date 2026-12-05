@@ -28,7 +28,10 @@ export function extractJsonList(text: string): string {
  * (keeping its shortest mount point).
  */
 export function parseDysk(text: string, mounts?: readonly string[]): Filesystem[] {
-  const entries = JSON.parse(extractJsonList(text)) as DyskEntry[];
+  const list = extractJsonList(text);
+  let entries: DyskEntry[];
+  // A fixed message: JSON.parse's own error can quote the output, which may hold a secret.
+  try { entries = JSON.parse(list) as DyskEntry[]; } catch { throw new Error("dysk printed JSON that could not be read"); }
   if (!Array.isArray(entries)) throw new Error("dysk output is not a list");
   const byDevice = new Map<string, Filesystem>();
   for (const entry of entries) {

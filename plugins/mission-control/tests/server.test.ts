@@ -86,14 +86,14 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.deepEqual(snapshot.counters, { triage: 3, decay: 1 });
   assert.equal((await harness.behavior.callRpc("badge", {}) as { count: number }).count, 2);
 
-  // A pending question that cannot be read keeps the coordinator's last known state, and the
-  // partial board does not replace the last good one.
+  // A pending question that cannot be read still shows as waiting, without text that may belong
+  // to an earlier question, and the partial board does not replace the last good one.
   const stored = await bb.storage.kv.get<{ value: MissionSnapshot }>("last-snapshot");
   interactionsFail = true;
   const partial = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
   interactionsFail = false;
   assert.deepEqual(partial.unavailable, ["coordinators"]);
-  assert.equal(partial.now[0]!.coordinator?.detail, "Ship on Friday?");
+  assert.deepEqual([partial.now[0]!.coordinator?.status, partial.now[0]!.coordinator?.detail], ["waiting", null]);
   assert.equal((await bb.storage.kv.get<{ value: MissionSnapshot }>("last-snapshot"))?.value.fetchedAt, stored?.value.fetchedAt);
   // A question that arrived since the last good board still shows as waiting, without its text.
   alphaPending = false;

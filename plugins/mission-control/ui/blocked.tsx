@@ -33,10 +33,20 @@ function ItemLink({ refText, url }: { refText: string; url: string | null }) {
 
 const PART_LABEL: Record<UnavailablePart, string> = { attention: "attention flags", coordinators: "coordinator threads", children: "child tasks" };
 
-/** `unavailable`: what could not be read; `"all"` when Kata itself could not be read and there is no board. */
-export function BlockedList({ blocked, other, unavailable }: { blocked: BlockedEntry[]; other: BlockedEntry[]; unavailable: UnavailablePart[] | "all" }) {
+/**
+ * `unavailable`: what could not be read; `"all"` when Kata itself could not be read and there is
+ * no board. `truncated`: Kata cut a lane off, so entries under the missing initiatives are unknown.
+ */
+export function BlockedList({ blocked, other, unavailable, truncated = false }: {
+  blocked: BlockedEntry[]; other: BlockedEntry[]; unavailable: UnavailablePart[] | "all"; truncated?: boolean;
+}) {
   const missing = unavailable === "all" ? "Kata" : unavailable.map(part => PART_LABEL[part]).join(", ");
   if (blocked.length === 0 && other.length === 0) {
+    if (!missing && truncated) {
+      return <Panel><EmptyState icon="warning" title="Blocked work may be incomplete">
+        Kata cut a lane off at its row limit, so blocked work may be missing.
+      </EmptyState></Panel>;
+    }
     if (missing) {
       return <Panel><EmptyState icon="warning" title="Blocked work is unavailable">
         {unavailable === "all" ? "Kata could not be read, so blocked work is not known." : `Could not read ${missing}, so blocked work may be missing.`}
@@ -47,6 +57,8 @@ export function BlockedList({ blocked, other, unavailable }: { blocked: BlockedE
   return <Panel className="overflow-hidden">
     {missing ? <p className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs text-warning-text">
       <Glyph name="warning" className="size-3 shrink-0" />Could not read {missing}; showing what was last known.
+    </p> : truncated ? <p className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs text-warning-text">
+      <Glyph name="warning" className="size-3 shrink-0" />Kata cut a lane off at its row limit; some blocked work may be missing.
     </p> : null}
     {blocked.length > 0 ? <ul className="divide-y divide-border">{blocked.map(entry => <BlockedCard key={entry.id} entry={entry} />)}</ul> : null}
     {other.length > 0 ? <details className={cx("group", blocked.length > 0 && "border-t border-border")}>

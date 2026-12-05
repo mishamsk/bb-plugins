@@ -311,4 +311,3 @@ function shortReason(text: string): string {
   const cause = text.split(/:\s+/).pop() ?? text;
   return cause.length > 120 ? `${cause.slice(0, 119)}…` : cause;
 }
-

@@ -45,13 +45,14 @@ function Chip({ status, count, label }: { status: Parameters<typeof StatusMark>[
   </span>;
 }
 
-/** The Blocked tile. "All clear" only when every source was read. */
+/** The Blocked tile. "All clear" only when every source was read in full. */
 function BlockedTile({ snapshot }: { snapshot: MissionSnapshot }) {
   const { summary, unavailable } = snapshot;
   if (snapshot.state === "error") {
     return <StatTile label="Blocked" value="Unavailable"><span>Kata could not be read</span></StatTile>;
   }
-  const partial = unavailable.length > 0 ? <span className="text-warning-text">Some sources could not be read</span> : null;
+  const partial = unavailable.length > 0 ? <span className="text-warning-text">Some sources could not be read</span>
+    : snapshot.truncated ? <span className="text-warning-text">Kata cut a lane off</span> : null;
   if (summary.blocked > 0) {
     return <StatTile label="Blocked" value={summary.blocked} tone="critical">
       <span className="text-destructive-text">Needs you — see the list</span>{partial}
@@ -142,7 +143,7 @@ export function MissionControlPage() {
           </section>
           <section className="order-1 min-w-0 @min-[900px]:order-2" aria-label="Blocked">
             <SectionLabel aside={data && data.summary.blocked > 0 ? <span className="font-mono tabular-nums text-destructive-text">{data.summary.blocked}</span> : null}>Blocked</SectionLabel>
-            {data ? <BlockedList blocked={data.blocked} other={data.other} unavailable={data.state === "error" ? "all" : data.unavailable} /> : <Panel><SkeletonRows rows={3} /></Panel>}
+            {data ? <BlockedList blocked={data.blocked} other={data.other} unavailable={data.state === "error" ? "all" : data.unavailable} truncated={data.truncated} /> : <Panel><SkeletonRows rows={3} /></Panel>}
           </section>
         </div>
       </> : null}
