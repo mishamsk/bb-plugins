@@ -1,13 +1,17 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { rpcContract, tags, type MissionSnapshot } from "./contract.ts";
+import { rpcContract, tags, type DiskUsage, type MachineDisk, type MissionSnapshot } from "./contract.ts";
+import type { DiskCollector } from "./disk/collector.ts";
+import { RexDyskCollector } from "./disk/rex-dysk.ts";
 import { mapLimit } from "./exec.ts";
 import { KataClient, KataError, type KataList, type KataShow } from "./kata.ts";
 import { buildBoard, type AttentionHits } from "./model.ts";
-import { missingKataSettings, parseConfig, settingsDescriptors, type Config } from "./settings.ts";
+import { missingKataSettings, parseConfig, settingsDescriptors, type Config, type DiskMachine } from "./settings.ts";
 import { readCoordinators } from "./threads.ts";
 import { readProviderUsage } from "./usage.ts";
 
 const LAST_SNAPSHOT_KEY = "last-snapshot";
+const DISK_CACHE_KEY = "disk-cache";
+const SUGGESTIONS_TTL_MS = 5 * 60_000;
 const KATA_CONCURRENCY = 4;
 
 type Cached<T> = { value: T; at: number };
@@ -118,6 +122,76 @@ export default async function plugin(bb: BbPluginApi) {
 
   const usage = cachedLoader(force => readProviderUsage(bb.sdk, force, lifetime.signal));
 
+  // Disk: results are cached per machine label. Stale machines are collected in the background
+  // and the page's reads are invalidated when that finishes; a refresh collects and waits.
+  const collector: DiskCollector = new RexDyskCollector(() => ({
+    rexExecutable: config.disk.rexExecutable, dyskCommand: config.disk.dyskCommand, timeoutMs: config.disk.timeoutMs,
+  }));
+  let diskCache: Record<string, MachineDisk> | null = null;
+  let diskError: string | null = null;
+  const diskInflight = new Map<string, Promise<void>>();
+  const suggestions = cachedLoader(async () => {
+    try { return await collector.suggestTargets?.({ signal: lifetime.signal }) ?? []; } catch { return []; }
+  });
+  const invalidateDisk = () => { if (!lifetime.signal.aborted) bb.rpc.experimental_invalidate([tags.disk]); };
+  const placeholder = (label: string): MachineDisk => ({
+    label, status: "ok", message: null, filesystems: [], collectedAt: null, checkedAt: null, refreshing: false,
+  });
+  const loadDiskCache = async () => (diskCache ??= await bb.storage.kv.get<Record<string, MachineDisk>>(DISK_CACHE_KEY) ?? {});
+
+  /** A failed collection keeps the last good filesystems and their age. */
+  function mergeDisk(previous: MachineDisk | undefined, next: MachineDisk): MachineDisk {
+    if (next.status === "ok" || !previous?.collectedAt) return next;
+    return { ...next, filesystems: previous.filesystems, collectedAt: previous.collectedAt };
+  }
+
+  function collectDisk(targets: readonly DiskMachine[]): Promise<void> {
+    const waits = targets.flatMap(target => diskInflight.get(target.label) ?? []);
+    const pending = targets.filter(target => !diskInflight.has(target.label));
+    if (pending.length > 0) {
+      const run = (async () => {
+        const cache = await loadDiskCache();
+        try {
+          const results = await collector.collect(pending, { signal: lifetime.signal });
+          diskError = null;
+          for (const result of results) cache[result.label] = mergeDisk(cache[result.label], result);
+        } catch (error) {
+          diskError = error instanceof Error ? error.message : String(error);
+          // Mark the attempt so a failing collector is not retried on every read.
+          for (const target of pending) cache[target.label] = { ...cache[target.label] ?? placeholder(target.label), checkedAt: Date.now() };
+        } finally {
+          for (const target of pending) diskInflight.delete(target.label);
+        }
+        await bb.storage.kv.set(DISK_CACHE_KEY, cache).catch(() => {});
+      })();
+      for (const target of pending) diskInflight.set(target.label, run);
+      waits.push(run);
+    }
+    return Promise.all(waits).then(() => {});
+  }
+
+  async function diskUsage(refresh: boolean, machine?: string): Promise<DiskUsage> {
+    await loadConfig();
+    const machines = config.disk.machines;
+    if (machines.length === 0) return { machines: [], error: null, suggestions: await suggestions.get(SUGGESTIONS_TTL_MS, refresh) };
+    const cache = await loadDiskCache();
+    if (refresh) {
+      await collectDisk(machine ? machines.filter(item => item.label === machine) : machines);
+      invalidateDisk();
+    } else {
+      const stale = machines.filter(item => {
+        const checkedAt = cache[item.label]?.checkedAt;
+        return !diskInflight.has(item.label) && (!checkedAt || Date.now() - checkedAt >= config.disk.cacheMs);
+      });
+      if (stale.length > 0) void collectDisk(stale).then(invalidateDisk);
+    }
+    return {
+      machines: machines.map(item => ({ ...cache[item.label] ?? placeholder(item.label), label: item.label, refreshing: diskInflight.has(item.label) })),
+      error: diskError,
+      suggestions: [],
+    };
+  }
+
   settings.onChange(() => {
     snapshots.clear();
     usage.clear();
@@ -136,6 +210,6 @@ export default async function plugin(bb: BbPluginApi) {
       if (refresh) bb.rpc.experimental_invalidate([tags.usage]);
       return value;
     },
-    diskUsage: async () => ({ machines: [], error: null, suggestions: [] }),
+    diskUsage: ({ refresh, machine }) => diskUsage(refresh, machine),
   }, { experimental_discoverable: true });
 }

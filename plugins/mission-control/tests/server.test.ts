@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import type { MissionSnapshot, ProviderUsage } from "../contract.ts";
+import type { DiskUsage, MissionSnapshot, ProviderUsage } from "../contract.ts";
 import plugin from "../server.ts";
 
 const fixtures = fileURLToPath(new URL("./fixtures/", import.meta.url));
@@ -20,6 +20,9 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   const dir = mkdtempSync(join(tmpdir(), "mission-control-"));
   const kataLog = join(dir, "kata.log");
   const usageCalls: { method: string; input: unknown }[] = [];
+  const rexLog = join(dir, "rex.log");
+  process.env.FAKE_REX_LOG = rexLog;
+  delete process.env.FAKE_REX_DOWN;
   const { bb, harness } = createFakePluginHost({
     pluginId: "mission-control",
     settings: {
@@ -30,6 +33,8 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
       stageKey: "stage", appetiteKey: "appetite", hillKey: "hill", hillUphillValue: "uphill", hillDownhillValue: "downhill",
       threadKey: "thread", attentionKey: "attention", attentionValues: "needs-human", attentionMessageKey: "attention_msg",
       ideaLabel: "idea", triageStageValue: "triage", decayKey: "decay_warned",
+      rexExecutable: join(fixtures, "fake-rex.mjs"),
+      diskMachines: JSON.stringify([{ label: "Alpha", rexHost: "alpha" }, { label: "Beta", rexHost: "beta" }]),
     },
     sdk: {
       threads: {
@@ -88,6 +93,31 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.equal(usage.accounts[1]!.message, "Signed out");
   assert.ok(!JSON.stringify(usage).includes("@"));
   assert.ok(usageCalls.filter(call => call.method.endsWith("getResource")).every(call => (call.input as { refresh: boolean }).refresh));
+
+  // Disk: the first read returns placeholders and collects in the background; a refresh waits.
+  const first = await harness.behavior.callRpc("diskUsage", { refresh: false }) as DiskUsage;
+  assert.deepEqual(first.machines.map(machine => [machine.label, machine.refreshing]), [["Alpha", true], ["Beta", true]]);
+  const disk = await harness.behavior.callRpc("diskUsage", { refresh: true }) as DiskUsage;
+  assert.deepEqual(disk.machines.map(machine => [machine.label, machine.status, machine.filesystems.map(fs => [fs.mount, fs.usedPercent])]), [
+    ["Alpha", "ok", [["/", 85]]],
+    ["Beta", "ok", [["/", 30]]],
+  ]);
+  process.env.FAKE_REX_DOWN = "beta";
+  const degraded = await harness.behavior.callRpc("diskUsage", { refresh: true }) as DiskUsage;
+  const betaDisk = degraded.machines[1]!;
+  assert.equal(betaDisk.status, "unreachable");
+  assert.match(betaDisk.message ?? "", /connection refused/);
+  assert.deepEqual(betaDisk.filesystems.map(fs => fs.mount), ["/"]);
+  assert.equal(betaDisk.collectedAt, disk.machines[1]!.collectedAt);
+  const rexCalls = logLines(rexLog);
+  const sessions = rexCalls.filter(call => call.args[0] === "new").map(call => call.args[1]);
+  const killed = rexCalls.filter(call => call.args[0] === "kill").map(call => call.args[1]);
+  assert.equal(sessions.length, 3);
+  assert.ok(sessions.every(name => killed.includes(name)));
+  assert.ok(killed.includes("bb-mission-control-left0ver") && !killed.includes("notes"));
+  // Beta was not attempted once rex reported it down.
+  assert.equal(rexCalls.filter(call => call.host === "beta" && call.args[0] === "new").length, 1);
+  delete process.env.FAKE_REX_DOWN;
 
   // Kata going down keeps the last good board, marked stale.
   await harness.behavior.setSettings({ kataEnv: `FAKE_KATA_LOG=${kataLog}\nFAKE_KATA_DOWN=1` });

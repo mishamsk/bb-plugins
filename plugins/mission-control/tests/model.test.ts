@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { issueSchema, listSchema, showSchema, type KataIssue } from "../kata.ts";
 import { buildBoard, classifyThread, sortByRank, type ThreadRow } from "../model.ts";
 import { parseConfig } from "../settings.ts";
+import { parseDysk } from "../disk/dysk.ts";
 
 const config = parseConfig({
   project: "acme", initiativeLabel: "initiative", excludedLabels: "scratch",
@@ -91,4 +92,20 @@ test("classifies coordinator threads", () => {
   assert.equal(status({}, "Done.\n\nShould I merge it?**"), "question");
   assert.equal(status({ lastReadAt: 30 }, "Should I merge it?"), "idle");
   assert.equal(status({}, "Is this right?\n\nMerged."), "idle");
+});
+
+test("parses dysk output, merging a device's mounts and honoring the mount filter", () => {
+  const entry = (mount: string, fields: Record<string, unknown> = {}) => ({
+    "mount-point": mount, fs: "/dev/disk1", "fs-type": "apfs", disk: { type: "SSD" }, bound: false, remote: false, unreachable: false,
+    stats: { blocks: 100, bavail: 25, bused: 75, bsize: 4096 }, ...fields,
+  });
+  const text = `noise before\n${JSON.stringify([
+    entry("/System/Volumes/Data"), entry("/"), entry("/mnt/backup", { fs: "/dev/disk2", disk: { type: "HDD" } }),
+    entry("/bind", { fs: "/dev/disk3", bound: true }), entry("/net", { fs: "host:/x", remote: true }), entry("/gone", { fs: "/dev/disk4", unreachable: true }),
+  ])}\nprompt$`;
+  assert.deepEqual(parseDysk(text).map(fs => [fs.mount, fs.diskType, fs.sizeBytes, fs.availBytes, fs.usedPercent]), [
+    ["/", "SSD", 409600, 102400, 75],
+    ["/mnt/backup", "HDD", 409600, 102400, 75],
+  ]);
+  assert.deepEqual(parseDysk(text, ["/mnt/backup"]).map(fs => fs.mount), ["/mnt/backup"]);
 });
