@@ -14,3 +14,6 @@ Author: @mishamsk
 - Keep `kataEnv` and `rexEnv` as secret settings, remove their values from error text, and mask emails in usage.
 - Name Rex sessions per installation and clean up only this installation's expired sessions.
 - Show unavailable parts of the board as unavailable, never as empty.
+- Read Kata lists in bounded pages, stop a board read once Kata is unavailable, and give each read a deadline.
+- Tie every read to the settings it started with, so a settings change never mixes old results into new caches.
+- Wait for running disk collections to clean up their Rex sessions when the plugin unloads.
