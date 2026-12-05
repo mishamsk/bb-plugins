@@ -137,11 +137,20 @@ export class KataConnections {
   }
   usesDnsFallback(config: Config) { return this.fallbackKeys.has(this.key(config)); }
   rememberDnsFallback(config: Config) { this.fallbackKeys.add(this.key(config)); }
-  /** Run `fn` after every call queued before it. */
-  serial<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.queue.catch(() => {}).then(fn);
-    this.queue = run.catch(() => {});
-    return run;
+  /**
+   * Run `fn` after every call queued before it. When `signal` aborts, the caller stops waiting at
+   * once; the queue still waits for a call that already started, and skips one that had not.
+   */
+  serial<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const job = this.queue.then(() => signal?.aborted ? Promise.reject(signal.reason) : fn());
+    this.queue = job.catch(() => {});
+    if (!signal) return job;
+    return new Promise<T>((resolve, reject) => {
+      const stop = () => reject(signal.reason);
+      job.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+      if (signal.aborted) stop();
+      else signal.addEventListener("abort", stop, { once: true });
+    });
   }
 }
 
@@ -204,7 +213,7 @@ export class KataClient {
       return await this.connections.serial(() => {
         if (this.down) throw this.down;
         return this.jsonWithRetry(config, args, signal);
-      });
+      }, signal);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       const secrets = effectiveSecrets(this.env(config, false), config.kata.env);
