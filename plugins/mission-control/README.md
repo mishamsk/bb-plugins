@@ -92,9 +92,9 @@ workers running". Running workers also outrank a coordinator that is only
 offline or queued ("coordinator offline · 2 workers running"). A worker
 waiting for input makes its coordinator **waiting**: the reason names the
 worker and Blocked opens the worker's thread. A worker that coordinates
-another Now initiative can so appear twice in Blocked, once per initiative.
-The coordinator's own pending question and failure come first, and its own
-question comes before work that only runs elsewhere.
+another Now initiative can therefore appear twice in Blocked, once per
+initiative. The coordinator's own pending question and failure come first, and
+its own question comes before work that only runs elsewhere.
 
 A refresh reads bb with a bounded number of calls, shared by all
 coordinators: one list call per 200 coordinators, one archive lookup per 200

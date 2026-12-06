@@ -64,15 +64,16 @@ class Superseded extends Error {
  * are kept with the scope of the settings they were read with, and a different scope is a miss.
  * A forced read never joins a non-forced load: it waits for it and starts its own. Only a run
  * that is still current fills the cache. `onExpire` runs when a cached value's time is up, so an
- * open page reads it again.
+ * open page reads it again. `lifetimeOf` may shorten one value's time below `ttl`.
  */
 function cachedLoader<T>(options: {
   load: (force: boolean, run: Run) => Promise<T>;
   scopeOf: (config: Config) => string;
   isCurrent: (run: Run) => boolean;
   onExpire?: () => void;
+  lifetimeOf?: (value: T) => number | undefined;
 }) {
-  let cached: (Cached<T> & { scope: string }) | null = null;
+  let cached: (Cached<T> & { scope: string; ttl?: number }) | null = null;
   let inflight: { promise: Promise<T>; forced: boolean; scope: string } | null = null;
   let expiry: NodeJS.Timeout | undefined;
   const start = (force: boolean, run: Run, ttl: number, after?: Promise<unknown>) => {
@@ -80,9 +81,10 @@ function cachedLoader<T>(options: {
     const promise: Promise<T> = (after ? after.catch(() => {}).then(() => options.load(force, run)) : options.load(force, run))
       .then(value => {
         if (options.isCurrent(run)) {
-          cached = { value, at: Date.now(), scope };
+          const lifetime = options.lifetimeOf?.(value);
+          cached = { value, at: Date.now(), scope, ...lifetime === undefined ? {} : { ttl: lifetime } };
           clearTimeout(expiry);
-          if (options.onExpire) (expiry = setTimeout(options.onExpire, ttl)).unref?.();
+          if (options.onExpire) (expiry = setTimeout(options.onExpire, Math.min(ttl, lifetime ?? ttl))).unref?.();
         }
         return value;
       })
@@ -97,7 +99,7 @@ function cachedLoader<T>(options: {
     dispose() { clearTimeout(expiry); },
     get(run: Run, ttl: number, force: boolean): Promise<T> {
       const scope = options.scopeOf(run.config);
-      if (!force && cached?.scope === scope && Date.now() - cached.at < ttl) return Promise.resolve(cached.value);
+      if (!force && cached?.scope === scope && Date.now() - cached.at < Math.min(ttl, cached.ttl ?? ttl)) return Promise.resolve(cached.value);
       const joinable = inflight?.scope === scope ? inflight : null;
       if (joinable && (joinable.forced || !force)) return joinable.promise;
       return start(force, run, ttl, joinable?.promise);
@@ -160,6 +162,8 @@ export default async function plugin(bb: BbPluginApi) {
 
   /** The last complete board, with the settings scope it was read under. */
   let lastGood: Scoped<MissionSnapshot> | null = null;
+  /** When the coordinator states a board carried over from the last good one expire. */
+  const carriedUntil = new WeakMap<MissionSnapshot, number>();
   async function readLastGood(scope: string): Promise<MissionSnapshot | null> {
     if (!lastGood) {
       const stored = await bb.storage.kv.get<Scoped<MissionSnapshot>>(LAST_SNAPSHOT_KEY).catch(() => null) ?? null;
@@ -240,6 +244,7 @@ export default async function plugin(bb: BbPluginApi) {
         : [];
       const lastKnown = new Map<string, Coordinator>((last?.now ?? []).flatMap(item => item.coordinator ? [[item.coordinator.threadId, item.coordinator] as const] : []));
       let threadsUnavailable = false;
+      let carryUntil: number | null = null;
       // Gaps in the workers alone do not keep the rest of the board from becoming the last good one.
       let workerGapsOnly = false;
       const threads = await readCoordinators(bb.sdk, threadIds, signal).then(read => {
@@ -255,6 +260,7 @@ export default async function plugin(bb: BbPluginApi) {
         unavailable.push("coordinators");
         // Last known states expire after two cache periods; then the coordinators are unknown.
         const carry = typeof last?.fetchedAt === "number" && Date.now() - last.fetchedAt <= 2 * config.cacheMs;
+        if (carry) carryUntil = last!.fetchedAt! + 2 * config.cacheMs;
         warnings.push(`Reading coordinator threads failed${carry ? "; showing their last known state" : ""}: ${error instanceof Error ? error.message : String(error)}`);
         return carry ? lastKnown : new Map<string, Coordinator>();
       });
@@ -264,6 +270,7 @@ export default async function plugin(bb: BbPluginApi) {
         counters: { triage, decay }, fetchedAt: Date.now(),
       });
       const snapshot: MissionSnapshot = { state: "ok", missingSettings: [], error: null, ...board, warnings: [...board.warnings, ...warnings] };
+      if (carryUntil !== null) carriedUntil.set(snapshot, carryUntil);
       // Only a complete board, or one missing only some workers, becomes the last good one.
       const missingParts = snapshot.unavailable.filter(part => !(part === "coordinators" && workerGapsOnly));
       if (isCurrent(run) && missingParts.length === 0 && !snapshot.truncated) {
@@ -292,6 +299,8 @@ export default async function plugin(bb: BbPluginApi) {
     },
     scopeOf: kataScope, isCurrent,
     onExpire: () => invalidate([tags.snapshot, tags.badge]),
+    // A board carrying coordinator states is kept no longer than they may be shown.
+    lifetimeOf: snapshot => carriedUntil.has(snapshot) ? Math.max(0, carriedUntil.get(snapshot)! - Date.now()) : undefined,
   });
 
   function missionSnapshot(refresh: boolean): Promise<MissionSnapshot> {

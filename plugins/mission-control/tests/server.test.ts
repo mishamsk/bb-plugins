@@ -178,9 +178,13 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   const carried = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
   assert.deepEqual([coordinatorOf(carried), carried.summary.waiting, carried.blocked.filter(entry => entry.source === "bb").length],
     [["waiting", "Ship on Friday?"], 1, 0]);
+  // A board carrying it is cached only until then: a normal read just past the expiry builds anew.
   const clock = Date.now;
-  Date.now = () => known.fetchedAt! + 2 * 60_000 + 1;
-  const aged = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
+  Date.now = () => known.fetchedAt! + 115_000;
+  const late = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
+  assert.deepEqual(coordinatorOf(late), ["waiting", "Ship on Friday?"]);
+  Date.now = () => known.fetchedAt! + 125_000;
+  const aged = await harness.behavior.callRpc("missionSnapshot", { refresh: false }) as MissionSnapshot;
   Date.now = clock;
   assert.deepEqual([coordinatorOf(aged), aged.summary.waiting, aged.summary.other], [["unknown", null], 0, 1]);
   listFails = false;
