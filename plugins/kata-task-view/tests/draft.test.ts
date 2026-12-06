@@ -127,6 +127,21 @@ test("a reply is bound to its round and question, and a partial one is finished,
   assert.deepEqual([restarted.body, restarted.priorRequestIds, restarted.requestId === sent9[0]!.requestId], ["B", [sent9[0]!.requestId], false]);
   await writes.send("plans#d9", "reply", "scope-b", async request => { sent9.push(request); return ok; }, { target: target9 });
   assert.deepEqual([sent9[1]!.priorRequestIds, readWriteEntry("plans#d9").draft.body], [[sent9[0]!.requestId], ""]);
+
+  // Two scope changes in a row: lost receipt, start new under scope-b, then keep for scope-c. The
+  // first request id is still carried, with the one each change replaced, at most 3, newest last.
+  const sent8: Draft[] = [];
+  writes.edit("plans#d8", "B", "scope-a", target9);
+  await writes.send("plans#d8", "reply", "scope-a", async request => { sent8.push(request); throw new Error("timed out"); }, { target: target9 });
+  writes.startNew("plans#d8", "scope-b");
+  const second = readWriteEntry("plans#d8").draft;
+  assert.equal(sendBlock(second, "scope-c"), "moved");
+  writes.keep("plans#d8", "scope-c");
+  await writes.send("plans#d8", "reply", "scope-c", async request => { sent8.push(request); return ok; }, { target: target9 });
+  assert.deepEqual(sent8[1]!.priorRequestIds, [sent8[0]!.requestId, second.requestId]);
+  // Retargeting keeps them too, and the list stays bounded.
+  const long = { ...newDraft("id-4"), priorRequestIds: ["id-1", "id-2", "id-3"] };
+  assert.deepEqual(editDraft({ ...long, sent: "no", body: "x" }, "y", () => "id-5").priorRequestIds, ["id-2", "id-3", "id-4"]);
   await send(ok);
   assert.deepEqual([sent.length, sent[1]!.requestId, readWriteEntry("plans#d1").draft.body], [2, sent[0]!.requestId, ""]);
 
