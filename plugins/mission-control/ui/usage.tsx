@@ -1,5 +1,5 @@
 import type { ProviderUsage, UsageAccount } from "../contract.ts";
-import { countdown, cx } from "./format.ts";
+import { ago, countdown, cx, readState } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { EmptyState, ErrorBanner, Panel, SkeletonRows } from "./primitives.tsx";
 
@@ -55,17 +55,31 @@ function AccountCard({ account, now }: { account: UsageAccount; now: number }) {
   </li>;
 }
 
-export function UsagePanel({ data, isLoading, error, now, onRetry }: { data: ProviderUsage | undefined; isLoading: boolean; error: string | null; now: number; onRetry: () => void }) {
-  if (!data && error && !isLoading) {
+const RetryButton = ({ onRetry }: { onRetry: () => void }) =>
+  <button type="button" onClick={onRetry} className="text-xs font-medium text-foreground underline underline-offset-2">Retry</button>;
+
+export function UsagePanel({ data, isLoading, isFetching, error, now, onRetry }: {
+  data: ProviderUsage | undefined; isLoading: boolean; isFetching: boolean; error: string | null; now: number; onRetry: () => void;
+}) {
+  const state = readState({ hasData: data !== undefined, error: error !== null, isLoading, isFetching });
+  if (state === "error") {
     return <div className="space-y-2">
       <ErrorBanner title="Provider usage could not be read">{error}</ErrorBanner>
-      <button type="button" onClick={onRetry} className="text-xs font-medium text-foreground underline underline-offset-2">Retry</button>
+      <RetryButton onRetry={onRetry} />
     </div>;
   }
-  if (!data) return <Panel><SkeletonRows rows={4} /></Panel>;
+  if (!data || state === "loading") return <Panel><SkeletonRows rows={4} /></Panel>;
+  // Data kept from an earlier read, possibly for other settings, is never shown as current: it is
+  // dimmed while a read runs and marked with its age when that read fails.
+  const stale = state === "stale";
+  const refreshing = state === "refreshing";
   return <div className="space-y-2">
+    {stale ? <div className="space-y-2">
+      <ErrorBanner tone="warning" title={`Usage could not be refreshed · showing data from ${ago(data.fetchedAt, now)}`}>{error}</ErrorBanner>
+      <RetryButton onRetry={onRetry} />
+    </div> : null}
     {data.errors.length > 0 ? <ErrorBanner tone="warning" title="Some usage sources failed">{data.errors.join("; ")}</ErrorBanner> : null}
-    <Panel className="@container/usage overflow-hidden">
+    <Panel className={cx("@container/usage overflow-hidden transition-opacity", (refreshing || stale) && "opacity-60", refreshing && "delay-300")} aria-busy={refreshing}>
       {data.accounts.length === 0 && data.notices.length > 0 ? null
         : data.accounts.length === 0
         ? data.filteredOut > 0

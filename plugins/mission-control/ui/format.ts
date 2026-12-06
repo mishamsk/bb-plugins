@@ -45,3 +45,14 @@ export function bytes(value: number): [string, string] {
 }
 
 export const cx = (...classes: (string | false | null | undefined)[]) => classes.filter(Boolean).join(" ");
+
+/**
+ * What a panel shows for a read: kept data is never presented as current while a newer read runs
+ * (`refreshing`) or after one failed (`stale`, shown with its age and Retry).
+ */
+export type ReadState = "loading" | "error" | "refreshing" | "stale" | "current";
+export function readState({ hasData, error, isLoading, isFetching }: { hasData: boolean; error: boolean; isLoading: boolean; isFetching: boolean }): ReadState {
+  if (!hasData) return error && !isLoading ? "error" : "loading";
+  if (isFetching) return "refreshing";
+  return error ? "stale" : "current";
+}

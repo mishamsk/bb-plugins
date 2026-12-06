@@ -151,7 +151,7 @@ export function MissionControlPage() {
       <div className="grid gap-6 @min-[900px]:grid-cols-5">
         <section className="min-w-0 @min-[900px]:col-span-3" aria-label="Usage">
           <SectionLabel aside={usage.data ? `as of ${ago(usage.data.fetchedAt, now)}` : null}>Usage</SectionLabel>
-          <UsagePanel data={usage.data} isLoading={usage.isLoading} error={usage.error?.message ?? null} now={now} onRetry={() => void usage.refetch()} />
+          <UsagePanel data={usage.data} isLoading={usage.isLoading} isFetching={usage.isFetching} error={usage.error?.message ?? null} now={now} onRetry={() => void usage.refetch()} />
         </section>
         <section className="@container/disk min-w-0 @min-[900px]:col-span-2" aria-label="Disk">
           <SectionLabel>Disk</SectionLabel>

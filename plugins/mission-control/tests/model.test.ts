@@ -4,6 +4,7 @@ import { issueSchema, listPageSchema, parseShow, type KataIssue, type KataList }
 import { buildBoard, classifyThread, sortByRank, type ThreadRow } from "../model.ts";
 import { parseConfig } from "../settings.ts";
 import { parseDysk } from "../disk/dysk.ts";
+import { readState } from "../ui/format.ts";
 
 const config = parseConfig({
   project: "acme", initiativeLabel: "initiative", excludedLabels: "scratch",
@@ -134,4 +135,10 @@ test("parses dysk output, merging a device's mounts and honoring the mount filte
     ["/mnt/backup", "HDD", 409600, 20480, 95],
   ]);
   assert.deepEqual(parseDysk(text, ["/mnt/backup"]).map(fs => fs.mount), ["/mnt/backup"]);
+});
+
+test("never presents kept data as current while a read runs or after it failed", () => {
+  const state = (hasData: boolean, error: boolean, isFetching: boolean, isLoading = false) => readState({ hasData, error, isLoading, isFetching });
+  assert.deepEqual([state(false, false, true, true), state(false, true, false), state(true, false, false), state(true, false, true), state(true, true, false)],
+    ["loading", "error", "current", "refreshing", "stale"]);
 });

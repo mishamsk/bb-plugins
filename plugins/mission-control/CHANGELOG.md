@@ -7,7 +7,7 @@ Author: @mishamsk
 - Show one usage card per account. A reading joins a card only on an unambiguous identity: the same account key, or, without one, the same account email when exactly one card has it. The account read wins over the listing, and a conflict between them leaves the reading unidentified. An unidentified failure is a notice for its provider; an unidentified success gets its own card. Each failed machine keeps its own masked message, and several accounts of one provider are numbered.
 - Salt usage card keys with a random value per installation and never show a provider's resource id as a machine name.
 - Add `usageMachines` to choose which bb machines usage is read from, for every provider or per provider (`claude-code:<machine>`). Empty reads every machine. An entry with an empty half is rejected, entries that match no machine are reported, and the panel says when the selection leaves out every machine.
-- Show a placeholder while disk usage or usage is still loading, and an error with Retry when either read fails, instead of an empty section on narrow views.
+- Show a placeholder while disk usage or usage is still loading, and an error with Retry when either read fails, instead of an empty section on narrow views. When a usage refresh fails, the last data stays dimmed with its age, the error and Retry, and kept data is dimmed while a newer read runs, so data from earlier settings never looks current.
 
 ## 0.1.0
 
