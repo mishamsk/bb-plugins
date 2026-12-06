@@ -80,9 +80,13 @@ written; after it, the result names each step: what was written, what was not,
 and what is not known. When Kata may have received a write but did not answer
 (a timeout after connecting, a dropped connection, output that cannot be read),
 the outcome is reported as unknown, never as not written; only a refused
-connection or a timeout while connecting counts as nothing sent. A retry after
-an unknown outcome reuses the idempotency key, so
-the comment is posted once. Writes run one at a time and are never cancelled
+connection or a timeout while connecting counts as nothing sent.
+
+Each reply draft has one idempotency key. Retries reuse it, so Kata posts a
+draft at most once; it changes only when you edit the text after a send that
+certainly posted nothing. Once the comment is posted the draft is consumed and
+the box starts empty. Results stay on the item, also after Resolve hides the
+composer. Writes run one at a time and are never cancelled
 once started. Logs name the command, the item and the outcome, never the text.
 
 ## Settings

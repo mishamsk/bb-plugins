@@ -4,9 +4,9 @@ import { rpcContract, type Item, type TaskView, type WriteResult } from "../cont
 import { ago, cx } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { ErrorBanner, IconButton, SkeletonRows } from "./primitives.tsx";
+import { writes, useWriteEntry } from "./draft.ts";
 import { AttentionBadge, PriorityMark } from "./rows.tsx";
 
-const newRequestId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9-]/g, "").slice(0, 64);
 
 function Section({ title, aside, children }: { title: string; aside?: React.ReactNode; children: React.ReactNode }) {
   return <section className="border-t border-border px-5 py-4">
@@ -21,64 +21,50 @@ function Section({ title, aside, children }: { title: string; aside?: React.Reac
 /**
  * Answer an item that needs attention. Comment posts as the write actor. Resolve first lists
  * exactly what it will write, then posts the comment and clears the attention value and message,
- * only if the item is still at the revision shown.
+ * only if the item is still at the revision shown. The draft lives in the write store, so it
+ * survives switching items and a retry reuses its request id.
  */
 function Composer({ item, features }: { item: Item; features: TaskView["features"] }) {
   const rpc = useRpc<typeof rpcContract>();
-  const [body, setBody] = useState("");
-  const [requestId, setRequestId] = useState(newRequestId);
+  const { draft, busy } = useWriteEntry(item.ref);
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState<"comment" | "resolve" | null>(null);
-  const [result, setResult] = useState<WriteResult | null>(null);
   const fieldId = useId();
-  useEffect(() => { setBody(""); setConfirming(false); setResult(null); setRequestId(newRequestId()); }, [item.ref]);
+  useEffect(() => { setConfirming(false); }, [item.ref]);
   const actor = features.writeActor!;
-  const ready = body.trim().length > 0 && busy === null;
+  const ready = draft.body.trim().length > 0 && busy === null;
 
-  const send = async (kind: "comment" | "resolve") => {
-    setBusy(kind);
-    try {
-      const outcome = kind === "comment"
-        ? await rpc.call("comment", { ref: item.ref, body, requestId })
-        : await rpc.call("resolve", { ref: item.ref, body, requestId, revision: item.revision ?? 0, attention: item.attention!, message: item.attentionMessage });
-      setResult(outcome);
-      // The draft stays unless it was posted, so a conflict can be reviewed and sent again. A retry
-      // after an unknown outcome reuses the request id, so Kata posts the comment once.
-      if (outcome.status === "ok") setBody("");
-      if (outcome.status === "ok" || outcome.status === "partial") setRequestId(newRequestId());
-    } catch (error) {
-      setResult({ status: "error", step: null, posted: "no", message: error instanceof Error ? error.message : String(error), fresh: null });
-    } finally {
-      setBusy(null);
-      setConfirming(false);
-    }
+  const send = (kind: "comment" | "resolve") => {
+    void writes.send(item.ref, kind, ({ body, requestId }) => kind === "comment"
+      ? rpc.call("comment", { ref: item.ref, body, requestId })
+      : rpc.call("resolve", { ref: item.ref, body, requestId, revision: item.revision ?? 0, attention: item.attention!, message: item.attentionMessage }))
+      .finally(() => setConfirming(false));
   };
 
-  const tone = !result ? "" : result.status === "ok" ? "border-success/40 text-success" : result.status === "partial" || result.status === "unknown" ? "border-warning/40 text-warning-text" : "border-destructive/40 text-destructive-text";
   return <div className="mt-3 space-y-2">
     <label htmlFor={fieldId} className="flex items-center justify-between text-xs text-muted-foreground">
       <span>Reply</span><span>Post as <code className="rounded bg-surface-recessed px-1 font-mono text-[11px] text-foreground">{actor}</code></span>
     </label>
-    <textarea id={fieldId} value={body} onChange={event => { setBody(event.target.value); setConfirming(false); }} rows={3} maxLength={20_000}
+    <textarea id={fieldId} value={draft.body} onChange={event => { writes.edit(item.ref, event.target.value); setConfirming(false); }} rows={3} maxLength={20_000}
       placeholder="What should happen next?" disabled={busy !== null}
       className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" />
+    {draft.sent === "unknown" ? <p className="text-[11px] text-muted-foreground">This reply may already be posted. Sending it again reuses the same request, so Kata posts it at most once.</p> : null}
     {confirming ? <div className="rounded-lg border border-border bg-surface-recessed p-3 text-xs" role="group" aria-label="Confirm resolve">
       <p className="mb-2 font-medium text-foreground">Resolve writes this to Kata:</p>
       <ol className="list-decimal space-y-1 pl-4 text-muted-foreground">
         <li>A comment on <code className="font-mono text-foreground">{item.ref}</code> as <code className="font-mono text-foreground">{actor}</code>.</li>
         <li>Clear <code className="font-mono text-foreground">{features.attentionKey}</code> (now <code className="font-mono text-foreground">{item.attention}</code>), only if the item is still at revision {item.revision ?? "?"}.</li>
-        {item.attentionMessage && features.attentionMessageKey ? <li>Clear <code className="font-mono text-foreground">{features.attentionMessageKey}</code>.</li> : null}
+        {item.attentionMessage && features.attentionMessageKey ? <li>Clear <code className="font-mono text-foreground">{features.attentionMessageKey}</code>, only if it still holds the message shown.</li> : null}
       </ol>
-      <p className="mt-2 text-muted-foreground">If the item changed since you opened it, nothing is written.</p>
+      <p className="mt-2 text-muted-foreground">If the item changed since you opened it, nothing is cleared.</p>
       <div className="mt-3 flex gap-2">
-        <button type="button" onClick={() => void send("resolve")} disabled={!ready}
+        <button type="button" onClick={() => send("resolve")} disabled={!ready}
           className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
           {busy === "resolve" ? "Resolving…" : "Resolve"}
         </button>
         <button type="button" onClick={() => setConfirming(false)} className="rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-surface-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Cancel</button>
       </div>
     </div> : <div className="flex flex-wrap gap-2">
-      <button type="button" onClick={() => void send("comment")} disabled={!ready}
+      <button type="button" onClick={() => send("comment")} disabled={!ready}
         className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
         {busy === "comment" ? "Posting…" : "Comment"}
       </button>
@@ -87,13 +73,26 @@ function Composer({ item, features }: { item: Item; features: TaskView["features
         Resolve…
       </button>
     </div>}
-    <div aria-live="polite" role="status">
-      {result ? <p className={cx("rounded-lg border px-3 py-2 text-xs", tone)}>
-        <span className="font-medium">{result.status === "ok" ? "Done" : result.status === "conflict" ? "Item changed" : result.status === "partial" ? "Partly written" : result.status === "unknown" ? "Outcome unknown" : "Not written"}: </span>
+  </div>;
+}
+
+const OUTCOME_LABEL: Record<WriteResult["status"], string> = { ok: "Done", conflict: "Item changed", partial: "Partly written", unknown: "Outcome unknown", error: "Not written" };
+
+/** The last write's result for an item; shown outside the composer, so it outlives it. */
+function WriteOutcome({ itemRef }: { itemRef: string }) {
+  const { result } = useWriteEntry(itemRef);
+  const tone = !result ? "" : result.status === "ok" ? "border-success/40 text-success" : result.status === "partial" || result.status === "unknown" ? "border-warning/40 text-warning-text" : "border-destructive/40 text-destructive-text";
+  return <div aria-live="polite" role="status" className={result ? "mx-5 mb-4" : undefined}>
+    {result ? <div className={cx("flex items-start gap-2 rounded-lg border px-3 py-2 text-xs", tone)}>
+      <p className="min-w-0 flex-1">
+        <span className="font-medium">{OUTCOME_LABEL[result.status]}: </span>
         {result.message}
         {result.status === "conflict" && result.fresh ? <span className="block opacity-80">Kata now has revision {result.fresh.revision}{result.fresh.attention ? `, ${result.fresh.attention}` : ", no attention flag"}.</span> : null}
-      </p> : null}
-    </div>
+      </p>
+      <button type="button" onClick={() => writes.dismiss(itemRef)} aria-label="Dismiss" className="-my-0.5 shrink-0 rounded p-0.5 opacity-70 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <Glyph name="close" className="size-3" />
+      </button>
+    </div> : null}
   </div>;
 }
 
@@ -136,6 +135,7 @@ export function DetailPane({ itemRef, features, onClose, onOpen, now }: {
           <dt className="text-muted-foreground">Updated</dt><dd className="text-foreground" title={item.updatedAt ?? undefined}>{ago(item.updatedAt, now)}</dd>
           {item.close ? <><dt className="text-muted-foreground">Closed</dt><dd className="text-foreground">{item.close.reason ?? "closed"}{item.close.actor ? ` by ${item.close.actor}` : ""}{item.close.evidence.length ? ` · ${item.close.evidence.join(", ")}` : ""}{item.close.message ? <span className="mt-0.5 block text-muted-foreground">{item.close.message}</span> : null}</dd></> : null}
         </dl>
+        <WriteOutcome itemRef={item.ref} />
         {item.attention ? <section className="mx-5 mb-4 rounded-xl border border-destructive/40 bg-surface-destructive/60 p-4">
           <div className="flex flex-wrap items-center gap-2"><AttentionBadge value={item.attention} /><span className="text-[11px] text-muted-foreground">revision {item.revision ?? "?"}</span></div>
           <p className="mt-2 text-sm font-medium leading-snug text-foreground">{item.attentionMessage ?? "Flagged without a message."}</p>
