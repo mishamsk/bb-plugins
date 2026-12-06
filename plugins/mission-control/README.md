@@ -95,7 +95,7 @@ empty hides itself. Without `kataServer`, `project`, `laneKey` and
 | `threadKey` | | Key holding the coordinator's bb thread id. |
 | `attentionKey`, `attentionValues`, `attentionMessageKey` | | Attention key, comma-separated values that count as blocked, and the reason key. |
 | `ideaLabel`, `triageStageValue`, `decayKey` | | Optional counters. |
-| `usageMachines` | | Comma-separated bb machines to read usage from, by machine id or name. `<provider>:<machine>` limits only that provider (such as `claude-code:<machine>`) and wins over plain entries for it. Only an empty value reads every machine; an entry with an empty half is rejected, and the page reports entries that match no machine. |
+| `usageMachines` | | Comma-separated bb machines to read usage from, by machine id or name. `<provider>:<machine>` limits only that provider (such as `claude-code:<machine>`) and wins over plain entries for it. Only an empty value reads every machine; an entry with an empty half, or separators alone, is rejected, and the page reports entries that match no machine. |
 | `cacheSeconds` | 60 | How long Kata, bb and usage data are cached. |
 | `rexExecutable` | `rex` | Path to rex. |
 | `rexEnv` | | Secret. Extra `KEY=VALUE` entries for rex, separated by `;`, such as the `REX_HOME` your shell sets. |

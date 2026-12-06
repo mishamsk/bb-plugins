@@ -140,11 +140,15 @@ export function missingKataSettings(config: Config): string[] {
 export type UsageMachine = { raw: string; provider: string | null; machine: string; valid: boolean };
 
 /**
- * Parse `usageMachines`. Only blank input reads every machine: an invalid entry (`provider:` or
- * `:machine`) stays in the list, applies to every provider and matches nothing, and is reported.
+ * Parse `usageMachines`. Only blank input reads every machine: an invalid entry (`provider:`,
+ * `:machine`, or separators alone) stays in the list, applies to every provider and matches
+ * nothing, and is reported.
  */
 export function parseUsageMachines(value: unknown): UsageMachine[] {
-  return commaList(value).map(raw => {
+  const entries = commaList(value);
+  // Separators alone are a mistake, not a request for every machine.
+  if (entries.length === 0 && str(value)) return [{ raw: str(value), provider: null, machine: "", valid: false }];
+  return entries.map(raw => {
     const colon = raw.indexOf(":");
     if (colon < 0) return { raw, provider: null, machine: raw.toLowerCase(), valid: true };
     const provider = raw.slice(0, colon).trim().toLowerCase();
