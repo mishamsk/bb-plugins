@@ -253,8 +253,10 @@ export default async function plugin(bb: BbPluginApi) {
       }, error => {
         threadsUnavailable = true;
         unavailable.push("coordinators");
-        warnings.push(`Reading coordinator threads failed${last ? "; showing their last known state" : ""}: ${error instanceof Error ? error.message : String(error)}`);
-        return lastKnown;
+        // Last known states expire after two cache periods; then the coordinators are unknown.
+        const carry = typeof last?.fetchedAt === "number" && Date.now() - last.fetchedAt <= 2 * config.cacheMs;
+        warnings.push(`Reading coordinator threads failed${carry ? "; showing their last known state" : ""}: ${error instanceof Error ? error.message : String(error)}`);
+        return carry ? lastKnown : new Map<string, Coordinator>();
       });
       ensureCurrent(run);
       const board = buildBoard({

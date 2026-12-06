@@ -15,7 +15,10 @@ export type BoardInput = {
   carried?: BlockedEntry[];
   /** Coordinator state per linked thread id. */
   threads: Map<string, Coordinator>;
-  /** bb could not be read: a thread missing from `threads` is unknown, not a broken link. */
+  /**
+   * bb could not be read: `threads` holds states carried over from the last good board, which add
+   * no Blocked entries, and a thread missing from it is unknown, not a broken link.
+   */
   threadsUnavailable?: boolean;
   unavailable?: UnavailablePart[];
   counters: MissionSnapshot["counters"];
@@ -254,21 +257,19 @@ export function buildBoard(input: BoardInput): Omit<MissionSnapshot, "state" | "
     }
   }
 
-  const coordinatorIds = new Set(nowIssues.map(issue => meta(issue, config.threadKey)).filter(Boolean));
   const now: Initiative[] = nowIssues.map(issue => {
     const ref = issue.qualified_id;
     const show = input.shows.get(ref);
     const threadId = meta(issue, config.threadKey);
     const coordinator = !threadId ? null : input.threads.get(threadId)
       ?? (input.threadsUnavailable ? { threadId, title: null, status: "unknown" as const, detail: null } : classifyThread(threadId, undefined));
-    // A waiting worker that coordinates another Now initiative gets that initiative's entry only.
-    const worker = coordinator?.waitingThreadId;
-    if (coordinator && BB_SIGNAL[coordinator.status] && !(worker && coordinatorIds.has(worker))) {
+    // A state carried over while bb cannot be read counts once, under Waiting, not in Blocked too.
+    if (coordinator && BB_SIGNAL[coordinator.status] && !input.threadsUnavailable) {
       add({
         id: `bb:${coordinator.status}:${ref}`, source: "bb", signal: BB_SIGNAL[coordinator.status]!,
         reason: coordinator.detail ?? BB_REASON[coordinator.status]!,
         itemRef: ref, itemTitle: issue.title, itemUrl: issue.web_url,
-        initiativeRef: ref, initiativeTitle: issue.title, lane: "now", threadId: worker ?? coordinator.threadId,
+        initiativeRef: ref, initiativeTitle: issue.title, lane: "now", threadId: coordinator.waitingThreadId ?? coordinator.threadId,
       });
     }
     let children: Initiative["children"] = null;

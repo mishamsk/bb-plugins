@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { readCoordinators } from "../threads.ts";
+import { readCoordinators, WORKER_LIMIT } from "../threads.ts";
 
 type Row = Record<string, unknown> & { id: string };
 const row = (id: string, fields: Record<string, unknown> = {}): Row => ({
@@ -73,4 +73,15 @@ test("with its workers unread, a coordinator shows only what its own row proves"
   assert.deepEqual([...read.coordinators.values()].map(c => c.status), ["unknown", "waiting", "running", "unknown"]);
   // Its own question decides the waiting coordinator; a running one could still hide a waiting worker.
   assert.deepEqual([[...read.partial], [...read.workersUnread]], [[], ["thr_quiet", "thr_busy", "thr_away"]]);
+});
+
+test("a coordinator with more workers than the cap shows only what its own row proves", async () => {
+  // A running worker among the first ones, and one waiting for input past the cap.
+  const workers = Array.from({ length: WORKER_LIMIT + 1 }, (_, index) => row(`thr_w${index}`, {
+    parentThreadId: "thr_big", ...index === 0 ? running : index === WORKER_LIMIT ? { hasPendingInteraction: true } : {},
+  }));
+  const { sdk } = fakeSdk([row("thr_big"), ...workers]);
+  const read = await readCoordinators(sdk, ["thr_big"], new AbortController().signal);
+  assert.equal(read.coordinators.get("thr_big")?.status, "unknown");
+  assert.deepEqual([...read.workersUnread], ["thr_big"]);
 });

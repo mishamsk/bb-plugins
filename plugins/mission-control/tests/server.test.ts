@@ -26,6 +26,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   let alphaFields: Record<string, unknown> = { status: "active", runtime: { displayStatus: "active", failure: null } };
   let workerFields: Record<string, unknown> | null = null;
   let descendantsFail = false;
+  let listFails = false;
   let usageGate: Promise<void> | null = null;
   let usageDown = false;
   const rexLog = join(dir, "rex.log");
@@ -46,7 +47,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
     },
     sdk: {
       threads: {
-        list: async ({ threadIds }: { threadIds?: readonly string[] }) => [
+        list: async ({ threadIds }: { threadIds?: readonly string[] }) => listFails ? Promise.reject(new Error("bb is down")) : [
           threadRow("thr_alpha", { hasPendingInteraction: alphaPending, ...alphaFields }),
           ...workerFields ? [threadRow("thr_worker", { title: "Alpha worker", parentThreadId: "thr_alpha", ...workerFields })] : [],
         ].filter(row => threadIds?.includes(row.id) ?? true),
@@ -168,6 +169,21 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   workerFields = null;
   alphaFields = {};
   alphaPending = true;
+
+  // With bb unreadable, the last known question counts once, under Waiting and not in Blocked, and
+  // expires after two cache periods.
+  const known = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
+  assert.equal(await lastSaved(), known.fetchedAt);
+  listFails = true;
+  const carried = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
+  assert.deepEqual([coordinatorOf(carried), carried.summary.waiting, carried.blocked.filter(entry => entry.source === "bb").length],
+    [["waiting", "Ship on Friday?"], 1, 0]);
+  const clock = Date.now;
+  Date.now = () => known.fetchedAt! + 2 * 60_000 + 1;
+  const aged = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
+  Date.now = clock;
+  assert.deepEqual([coordinatorOf(aged), aged.summary.waiting, aged.summary.other], [["unknown", null], 0, 1]);
+  listFails = false;
 
   // A last page that says it is incomplete leaves the Now lane cut off, which never becomes the last good board.
   const good = (await bb.storage.kv.get<{ value: MissionSnapshot }>("last-snapshot"))?.value.fetchedAt;

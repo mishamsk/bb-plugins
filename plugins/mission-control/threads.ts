@@ -41,7 +41,7 @@ async function listRows(sdk: Sdk, threadIds: string[], archived: boolean | undef
 
 /** How far below a coordinator a worker may sit: children, grandchildren and their children. */
 export const WORKER_DEPTH = 3;
-/** Descendants read per coordinator, children first; more than this leaves an idle coordinator unknown. */
+/** Descendants read per coordinator; with more, it shows only what its own row proves. */
 export const WORKER_LIMIT = 200;
 
 /**
@@ -139,7 +139,8 @@ export async function readCoordinators(sdk: Sdk, threadIds: readonly string[], s
       extra.workers = workers.get(id) ?? null;
       const ownDecides = row.hasPendingInteraction || row.status === "error" || row.runtime.displayStatus === "error";
       if ((!extra.workers || cutOff.has(id)) && !ownDecides) workersUnread.add(id);
-      if (cutOff.has(id) && extra.workers && extra.workers.running === 0 && extra.workers.waiting.length === 0) extra.workers = null;
+      // Past the cap, a worker beyond it may outrank anything the first ones show.
+      if (cutOff.has(id)) extra.workers = null;
     }
     if (row && row.archivedAt === null && row.hasPendingInteraction) {
       extra.pending = await sdk.threads.interactions.list({ threadId: id, signal }).then(summarizeInteraction, failed);

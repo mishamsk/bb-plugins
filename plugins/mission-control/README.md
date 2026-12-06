@@ -91,28 +91,32 @@ command such as a thread wait, or a workflow); the tooltip says e.g. "2
 workers running". Running workers also outrank a coordinator that is only
 offline or queued ("coordinator offline · 2 workers running"). A worker
 waiting for input makes its coordinator **waiting**: the reason names the
-worker and Blocked opens the worker's thread, unless that worker coordinates
-another Now initiative, which then has the only entry. The coordinator's own
-pending question and failure come first, and its own question comes before
-work that only runs elsewhere.
+worker and Blocked opens the worker's thread. A worker that coordinates
+another Now initiative can so appear twice in Blocked, once per initiative.
+The coordinator's own pending question and failure come first, and its own
+question comes before work that only runs elsewhere.
 
-A refresh reads bb with a fixed number of calls for all coordinators
-together: one list call per 200 coordinators (and one more when some are archived), one descendant listing per 200
-coordinators, and one list call per 200 distinct descendants, plus a call per
-coordinator with a pending question or an unread last reply. bb returns each
-coordinator's whole tree, so the depth limit and the cap of 200 descendants
-per coordinator apply after the listing; a large tree costs more list calls,
-not more listings.
+A refresh reads bb with a bounded number of calls, shared by all
+coordinators: one list call per 200 coordinators, one archive lookup per 200
+ids that list left out, one descendant listing per 200 coordinators, and one
+list call per 200 distinct descendants, plus a call per coordinator with a
+pending question or an unread last reply. bb returns each coordinator's whole
+tree, so the depth limit and the cap of 200 descendants per coordinator apply
+after the listing; a large tree costs more list calls, not more listings. A
+coordinator with more than 200 descendants shows only what its own thread
+proves, like one whose workers could not be read.
 
 When part of the board cannot be read, the page says so instead of showing it
 as empty. Failed attention reads keep that value's entries from the last good
-board, and when bb cannot be read at all the coordinators keep their last known
-state or show as unknown. A coordinator read only partly, such as one whose
-workers could not be read, shows only what its own thread proves (its pending
-question, failure, running turn or background work, or question) and is
-otherwise unknown; an old state is never carried over. Such a partial board
-never replaces the last good one, except when only workers were unread, and
-the page never shows "All clear" or "Nothing is blocked" for it.
+board. When bb cannot be read at all, the coordinators keep their last known
+state for up to two cache periods (`cacheSeconds`) after that board, counted
+in the In flight tile but not added to Blocked, and show as unknown after
+that. A coordinator read only partly, such as one whose workers could not be
+read, shows only what its own thread proves (its pending question, failure,
+running turn or background work, or question) and is otherwise unknown; an old
+state is never carried over. Such a partial board never replaces the last good
+one, except when only workers were unread, and the page never shows "All
+clear" or "Nothing is blocked" for it.
 
 ## Settings
 

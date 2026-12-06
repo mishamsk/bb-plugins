@@ -91,6 +91,20 @@ test("maps children, attention and open blockers to their initiative", () => {
   assert.deepEqual(board.summary, { inFlight: 2, running: 1, waiting: 0, failed: 0, idle: 0, unstaffed: 1, other: 0, blocked: 6 });
 });
 
+test("a worker waiting for input blocks its coordinator's initiative, even when it coordinates another", () => {
+  // The nested coordinator was read idle, then asked before its parent's workers were read.
+  const threads = new Map([
+    ["thr_lead", { threadId: "thr_lead", title: "Lead", status: "waiting" as const, detail: "Worker “Nested” is waiting for your input.", waitingThreadId: "thr_nested" }],
+    ["thr_nested", { threadId: "thr_nested", title: "Nested", status: "idle" as const, detail: null }],
+  ]);
+  const board = buildBoard({
+    config, fetchedAt: 1, shows: new Map(), attention: [], threads, counters: { triage: null, decay: null }, next: list([]),
+    now: list([issue("acme#lead", { metadata: { thread: "thr_lead" } }), issue("acme#nested", { metadata: { thread: "thr_nested" } })]),
+  });
+  assert.deepEqual(board.blocked.map(entry => [entry.initiativeRef, entry.signal, entry.threadId]), [["acme#lead", "waiting for input", "thr_nested"]]);
+  assert.deepEqual([board.summary.waiting, board.summary.blocked], [1, 1]);
+});
+
 test("parses kata's show and list envelopes", () => {
   const parsed = show("acme#one", { children: [issue("acme#kid", { parent: { qualified_id: "acme#one" } })] });
   assert.equal(parsed.issue.qualified_id, "acme#one");
