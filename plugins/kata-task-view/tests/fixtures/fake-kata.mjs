@@ -18,10 +18,18 @@ if (env.FAKE_KATA_LEAK) {
 }
 if (env.KATA_SERVER !== "https://kata.example" || env.KATA_DAEMON) fail(7, "daemon_unavailable", "no explicit daemon");
 if (env.FAKE_KATA_DOWN_FILE && existsSync(env.FAKE_KATA_DOWN_FILE)) fail(7, "daemon_unavailable", "selected daemon refused the connection");
-// With the slow file, `ready` holds kata's queue until the file is removed (at most 10s).
-if (args[0] === "ready" && env.FAKE_KATA_SLOW_FILE) {
+/** Wait while `file` exists (at most 10s). */
+const hold = file => {
   const until = Date.now() + 10_000;
-  while (existsSync(env.FAKE_KATA_SLOW_FILE) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  while (file && existsSync(file) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+};
+// With the slow file, `ready` holds kata's queue until the file is removed.
+if (args[0] === "ready") hold(env.FAKE_KATA_SLOW_FILE);
+// With the connect file, a comment without the DNS fallback waits for the hold file, then times
+// out while connecting (nothing sent), so the client retries with the fallback.
+if (args[0] === "comment" && env.FAKE_KATA_CONNECT_FILE && existsSync(env.FAKE_KATA_CONNECT_FILE) && !(env.GODEBUG ?? "").includes("netdns=go")) {
+  hold(env.FAKE_KATA_HOLD_FILE);
+  fail(7, "daemon_unavailable", "kata timed out while connecting to the daemon");
 }
 
 const now = Date.now();

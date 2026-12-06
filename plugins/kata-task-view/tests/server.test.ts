@@ -19,7 +19,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
     pluginId: "kata-task-view",
     settings: {
       kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example",
-      kataEnv: `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}`,
+      kataEnv: `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}`,
       excludedProjects: "plans", excludedLabels: "scratch", initiativeProject: "plans", initiativeLabel: "initiative",
       laneKey: "lane", initiativeLaneValues: "now,next", threadKey: "thread",
       attentionKey: "attention", attentionValues: "needs-help,stuck", attentionMessageKey: "attention_msg", somedayKey: "someday",
@@ -163,6 +163,19 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   await held;
   assert.deepEqual([late.status, late.posted], ["error", "no"]);
   assert.equal(logLines(kataLog).some(entry => entry.args.includes("bb-ktv-req-0010")), false);
+  await harness.behavior.setSettings({ writeActor: "tester" });
+
+  // Regression: the connect-timeout retry checks the settings again before it launches.
+  writeFileSync(join(dir, "connect"), "");
+  writeFileSync(join(dir, "hold"), "");
+  const launches = () => logLines(kataLog).filter(entry => entry.args.includes("bb-ktv-req-0011")).length;
+  const retried = call("comment", { ref: "acme#a1", body: "Retry.", requestId: "req-0011" });
+  while (launches() === 0) await delay(10);
+  await harness.behavior.setSettings({ writeActor: null });
+  rmSync(join(dir, "hold"));
+  const notRetried = await retried;
+  rmSync(join(dir, "connect"));
+  assert.deepEqual([notRetried.status, notRetried.posted, launches()], ["error", "no", 1]);
   await harness.behavior.setSettings({ writeActor: "tester" });
 
   // Kata going down keeps the last good data, marked stale.
