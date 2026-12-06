@@ -1,0 +1,209 @@
+import { UrlLink, useSdk } from "@get-bb/plugin-sdk/app";
+import { CardGlyph } from "bb-kata-decision-card/glyphs.tsx";
+import { CardText, DecisionPanel, WriteOutcome } from "bb-kata-decision-card/panel.tsx";
+import { useWriteEntry } from "bb-kata-decision-card/react.ts";
+import { Component, useCallback, useEffect, useId, useMemo, useRef, useState, type ErrorInfo, type KeyboardEvent, type ReactNode } from "react";
+import { z } from "zod";
+import type { DecisionEntry } from "../contract.ts";
+import { loadCard, replyVia, TASK_VIEW, type CallTaskView, type CardView } from "./card.ts";
+import { ago, cx, type TaskViewLinks } from "./format.ts";
+import { Glyph } from "./icons.tsx";
+import { ErrorBanner, SkeletonRows } from "./primitives.tsx";
+
+const FOCUSABLE = "a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex='-1'])";
+
+/**
+ * Keep keyboard focus inside the dialog: Tab and Shift+Tab move through its controls in order
+ * and wrap around. The dialog moves focus itself, because WebKit's own Tab skips buttons and
+ * links unless the user turned that on, and would leave the dialog from its last text box.
+ */
+export function trapTab(event: KeyboardEvent<HTMLElement>, dialog: HTMLElement) {
+  if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+  event.preventDefault();
+  const items = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(element => element.getClientRects().length > 0);
+  if (items.length === 0) { dialog.focus(); return; }
+  const index = items.indexOf(document.activeElement as HTMLElement);
+  const next = event.shiftKey ? (index <= 0 ? items.length - 1 : index - 1) : (index < 0 || index === items.length - 1 ? 0 : index + 1);
+  items[next]!.focus();
+}
+
+/** A failure inside the modal stays there, with Retry and Close, instead of losing the board. */
+class ModalBoundary extends Component<{ resetKey: string; onRetry: () => void; onClose: () => void; children: ReactNode }, { error: Error | null; resetKey: string }> {
+  override state = { error: null as Error | null, resetKey: this.props.resetKey };
+  static getDerivedStateFromError(error: unknown) { return { error: error instanceof Error ? error : new Error(String(error)) }; }
+  static getDerivedStateFromProps(props: { resetKey: string }, state: { resetKey: string }) {
+    return props.resetKey === state.resetKey ? null : { error: null, resetKey: props.resetKey };
+  }
+  override componentDidCatch(error: Error, info: ErrorInfo) { console.warn(`[mission-control] the card could not be shown: ${error.message}`, info.componentStack); }
+  override render() {
+    if (!this.state.error) return this.props.children;
+    const button = "rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+    return <div className="p-5"><ErrorBanner title="The card could not be shown">
+      <p className="break-words">{this.state.error.message}</p>
+      <div className="mt-2 flex gap-2">
+        <button type="button" className={button} onClick={() => { this.props.onRetry(); this.setState({ error: null }); }}>Retry</button>
+        <button type="button" className={button} onClick={this.props.onClose}>Close</button>
+      </div>
+    </ErrorBanner></div>;
+  }
+}
+
+/** Calls the task view's RPCs as this page's client; the output is checked by the card itself. */
+function useCallTaskView(): CallTaskView {
+  const sdk = useSdk();
+  return useCallback((method, input) => sdk.plugins.callRpc({ pluginId: TASK_VIEW, method, input: input as Parameters<typeof sdk.plugins.callRpc>[0]["input"], outputSchema: z.unknown() }), [sdk]);
+}
+
+/** The card as the task view reads it, read again on demand; the last card stays shown meanwhile. */
+function useCard(ref: string, enabled: boolean) {
+  const call = useCallTaskView();
+  const [view, setView] = useState<CardView>({ kind: "loading" });
+  const [refreshing, setRefreshing] = useState(false);
+  const latest = useRef(0);
+  const load = useCallback(async (refresh: boolean) => {
+    if (!enabled) return;
+    const id = ++latest.current;
+    setRefreshing(true);
+    const next = await loadCard(call, ref, refresh);
+    if (id !== latest.current) return;
+    // A failed read again keeps the card already shown; the failure shows above it.
+    setView(current => current.kind === "card" && next.kind === "unavailable" && next.reason !== "no-task-view" ? current : next);
+    setRefreshing(false);
+  }, [call, ref, enabled]);
+  useEffect(() => { void load(false); return () => { latest.current++; }; }, [load]);
+  return { call, view, refreshing, load };
+}
+
+/**
+ * One decision card over the board: the whole card from the Kata task view (question, options,
+ * recommendation, links, body, comments) with its reply box, full screen on a phone. Reply goes
+ * through the task view's `reply`, the one write path; the board then reads Kata again, so an
+ * answered card leaves Needs you. Drafts live in the card's shared store: one closed and opened
+ * again keeps its text and request id. Without the task view the board's own copy shows read-only.
+ */
+export function CardModal({ entry, links, onClose, onReplied }: {
+  entry: DecisionEntry; links: TaskViewLinks; onClose: () => void;
+  /** A reply settled, whatever it did: the board reads Kata again, so an answered card leaves Needs you. */
+  onReplied: () => void;
+}) {
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const { call, view, refreshing, load } = useCard(entry.ref, links.read);
+  const now = Date.now();
+
+  // Focus moves into the dialog and stays there; on close it goes back to the card's button
+  // (WebKit does not focus a button on click, so that is found by its card when it was not).
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    const dialog = dialogRef.current;
+    dialog?.focus();
+    const keepInside = (event: FocusEvent) => {
+      if (dialog && event.target instanceof Node && !dialog.contains(event.target)) dialog.focus();
+    };
+    document.addEventListener("focusin", keepInside);
+    return () => {
+      document.removeEventListener("focusin", keepInside);
+      requestAnimationFrame(() => {
+        const back = opener?.isConnected ? opener : document.querySelector<HTMLElement>(`[data-card="${CSS.escape(entry.ref)}"]`);
+        back?.focus();
+      });
+    };
+  }, [entry.ref]);
+  // Esc closes, before bb or the page behind sees it; not while an input method composes text.
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+
+  // After a reply, whatever it did: the board reads Kata again (an answered card leaves Needs
+  // you) and the card is read again, so the modal shows what Kata now holds.
+  const reply = useMemo(() => replyVia(call, () => {
+    onReplied();
+    void load(false);
+  }), [call, onReplied, load]);
+
+  // A new reply result is brought into view: on a phone the reply box sits far below it.
+  const { result } = useWriteEntry(entry.ref);
+  const outcomeRef = useRef<HTMLDivElement>(null);
+  const shownResult = useRef(result);
+  useEffect(() => {
+    if (result && result !== shownResult.current) outcomeRef.current?.scrollIntoView({ block: "nearest" });
+    shownResult.current = result;
+  }, [result]);
+
+  const card = view.kind === "card" ? view.detail : null;
+  const item = card?.item ?? null;
+  const url = item?.url ?? entry.url;
+  const cardHref = links.card?.(entry.ref) ?? null;
+
+  return <div className="fixed inset-0 z-50 flex items-stretch justify-center sm:items-center sm:p-6">
+    <div aria-hidden className="absolute inset-0 bg-background/70 backdrop-blur-[2px]" onClick={onClose} />
+    <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
+      onKeyDown={event => { if (dialogRef.current) trapTab(event, dialogRef.current); }}
+      className="relative flex h-full w-full flex-col bg-card outline-none pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] sm:h-auto sm:max-h-[min(90vh,64rem)] sm:max-w-3xl sm:rounded-xl sm:border sm:border-border sm:pb-0 sm:pt-0 sm:shadow-2xl">
+      <header className="flex items-start gap-2 border-b border-border px-5 py-3">
+        <div className="min-w-0 flex-1">
+          <p className="flex flex-wrap items-center gap-x-2 font-mono text-[11px] text-muted-foreground">
+            <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-foreground">Decision</span>
+            {entry.ref}{item ? <span>· {item.status}</span> : null}
+            {card?.state === "stale" ? <span className="text-warning-text">· stale</span> : null}
+          </p>
+          <h2 id={titleId} className="mt-1 text-base font-semibold leading-snug text-foreground wrap-anywhere">{item?.title ?? entry.title}</h2>
+          {entry.initiativeTitle ? <p className="mt-0.5 text-xs text-muted-foreground wrap-anywhere">{entry.initiativeTitle}</p> : null}
+        </div>
+        {links.read ? <button type="button" onClick={() => { void load(true); }} disabled={refreshing} aria-label="Read the card again"
+          className="inline-flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 sm:size-8">
+          <Glyph name="refresh" className={cx("size-4", refreshing && "motion-safe:animate-spin")} />
+        </button> : null}
+        <button type="button" onClick={onClose} aria-label="Close (Esc)"
+          className="inline-flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:size-8">
+          <CardGlyph name="close" className="size-4" />
+        </button>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <ModalBoundary resetKey={`${entry.ref}/${view.kind}`} onRetry={() => { void load(true); }} onClose={onClose}>
+          {!links.known ? <SkeletonRows rows={6} />
+            : !links.read ? <BoardCopy entry={entry} why="Install the Kata task view plugin to see the whole card and reply from here. You can also answer in the decision thread." />
+            : view.kind === "loading" ? <SkeletonRows rows={6} />
+            : view.kind === "unavailable" ? <BoardCopy entry={entry} why={view.message} retry={view.reason === "no-task-view" ? null : () => { void load(true); }} />
+            : <div className="pt-4">
+              {view.detail.state === "error" && view.detail.error ? <div className="mx-5 mb-4"><ErrorBanner tone="warning" title={`Kata could not be read · showing the card from ${ago(view.detail.fetchedAt, now)}`}>{view.detail.error.message}</ErrorBanner></div> : null}
+              <div ref={outcomeRef} className="scroll-mt-4"><WriteOutcome itemRef={view.detail.item.ref} /></div>
+              {view.detail.decision
+                ? <DecisionPanel item={view.detail.item} decision={view.detail.decision} writer={view.detail.item.status !== "closed" ? view.detail.writer : null} writesOff={view.detail.writesOff} reply={reply} />
+                : <p className="mx-5 mb-4 rounded-lg border border-warning/40 p-3 text-xs text-warning-text">The Kata task view does not read this item as a decision card, so it cannot be answered here. Check that both plugins use the same <code className="font-mono">decisionLabel</code>.</p>}
+              <CardText body={view.detail.body} comments={view.detail.comments} commentsTruncated={view.detail.commentsTruncated} ago={at => ago(at, now)} />
+            </div>}
+        </ModalBoundary>
+      </div>
+      {cardHref || url ? <footer className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border px-5 py-2 text-[11px] text-muted-foreground">
+        {cardHref ? <a href={cardHref} className="inline-flex min-h-9 items-center hover:text-foreground hover:underline sm:min-h-0">Open in Tasks</a> : null}
+        {url ? <UrlLink href={url} title="Opens this card in Kata's own web UI, in your browser" className="ml-auto inline-flex min-h-9 items-center gap-1 hover:text-foreground hover:underline sm:min-h-0">
+          Open in Kata web UI<Glyph name="external" className="size-3" />
+        </UrlLink> : null}
+      </footer> : null}
+    </div>
+  </div>;
+}
+
+/** The board's own copy of the card (its question), read-only, with why the full card is missing. */
+function BoardCopy({ entry, why, retry = null }: { entry: DecisionEntry; why: string; retry?: (() => void) | null }) {
+  return <div className="space-y-4 p-5">
+    <section aria-label="Decision" className="rounded-xl border border-destructive/40 bg-surface-destructive/60 p-4">
+      <span className="inline-flex items-center gap-1 rounded bg-surface-destructive px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-destructive-text">
+        <Glyph name="warning" className="size-3" />Needs you
+      </span>
+      <p className="mt-2 text-base font-medium leading-snug text-foreground wrap-anywhere">{entry.question ?? entry.title}</p>
+    </section>
+    <ErrorBanner tone="warning" title="Showing the board's copy only">
+      {why}
+      {retry ? <button type="button" onClick={retry} className="mt-2 block rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-raised">Retry</button> : null}
+    </ErrorBanner>
+  </div>;
+}

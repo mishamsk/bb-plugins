@@ -5,3 +5,7 @@
 - [Kata task view](plugins/kata-task-view) browses task-level Kata work across projects: decisions, ready, in progress, blocked, by initiative, and recently closed, with a comment and resolve path for items that need you and a reply button for decision cards.
 
 The [Justfile](Justfile) provides recipes for local development, installation, and BB Community releases. Run `just` to list them.
+
+## Shared code
+
+[`packages/decision-card`](packages/decision-card) is the decision card UI that Mission control and the Kata task view both build in: the card, its reply box and the reply drafts. It is a source-only local package; each plugin depends on it with `file:../../packages/decision-card`, and its `bb.pluginTailwindContent` lets the plugin build compile its Tailwind classes.

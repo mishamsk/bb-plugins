@@ -1,0 +1,134 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { entryOf, readWriteEntry, writes, type DraftTarget } from "bb-kata-decision-card/store.ts";
+import type { ReplyInput, WriteResult } from "bb-kata-decision-card/types.ts";
+import { cardDetailSchema, loadCard, replyVia, type CallTaskView, type CardDetail } from "../ui/card.ts";
+
+const fixtureUrl = new URL("../node_modules/bb-kata-decision-card/fixtures/detail.json", import.meta.url);
+/** A card exactly as the Kata task view's `detail` sends it (its own tests parse this file with its strict contract). */
+const fixture = () => JSON.parse(readFileSync(fixtureUrl, "utf8")) as CardDetail;
+
+/** A fake task view: answers each RPC from a queue and records what it was asked. */
+function fakeTaskView(answers: { detail?: (input: Record<string, unknown>) => unknown; reply?: (input: Record<string, unknown>) => unknown }) {
+  const calls: { method: string; input: Record<string, unknown> }[] = [];
+  const call: CallTaskView = async (method, input) => {
+    calls.push({ method, input });
+    const answer = answers[method];
+    if (!answer) throw Object.assign(new Error("no such method"), { code: "rpc_method_not_found" });
+    return answer(input);
+  };
+  return { call, calls };
+}
+
+test("the modal reads the whole card from the task view, and says why when it cannot", async () => {
+  // The task view's detail as it is today (0.2.0 included) and with fields it may add later.
+  const { call, calls } = fakeTaskView({ detail: () => ({ ...fixture(), addedLater: true }) });
+  const view = await loadCard(call, "acme#d1x2", false);
+  assert.equal(view.kind, "card");
+  if (view.kind === "card") {
+    assert.equal(view.detail.decision?.question, "Ship the rollout in two stages?");
+    assert.deepEqual(view.detail.decision?.links.map(link => link.kind), ["thread", "file", "url", "text"]);
+    assert.equal(view.detail.writer?.scope, "scope-1");
+  }
+  assert.deepEqual(calls, [{ method: "detail", input: { ref: "acme#d1x2", refresh: false } }]);
+
+  // A cached copy in another build's shape is read again from Kata once, then shown.
+  const stale = fakeTaskView({ detail: input => input.refresh ? fixture() : { state: "ok", item: { ref: "acme#d1x2" } } });
+  assert.equal((await loadCard(stale.call, "acme#d1x2", false)).kind, "card");
+  assert.deepEqual(stale.calls.map(each => each.input.refresh), [false, true]);
+  // Still unknown after that: the modal says so (with Retry) rather than render it.
+  const odd = await loadCard(fakeTaskView({ detail: () => ({ state: "ok" }) }).call, "acme#d1x2", false);
+  assert.deepEqual([odd.kind, odd.kind === "unavailable" && odd.reason], ["unavailable", "shape"]);
+
+  // No task view, one not set up, Kata unreadable: the board's copy shows with the reason.
+  const missing = await loadCard(async () => { throw Object.assign(new Error("not installed"), { code: "plugin_not_found" }); }, "acme#d1x2", false);
+  assert.equal(missing.kind === "unavailable" && missing.reason, "no-task-view");
+  const setup = await loadCard(fakeTaskView({ detail: () => ({ ...fixture(), state: "setup", item: null, decision: null }) }).call, "acme#d1x2", false);
+  assert.equal(setup.kind === "unavailable" && setup.reason, "setup");
+  const kata = await loadCard(fakeTaskView({ detail: () => ({ ...fixture(), state: "error", error: { kind: "daemon_unavailable", message: "Kata is down" }, item: null, decision: null }) }).call, "acme#d1x2", false);
+  assert.deepEqual(kata.kind === "unavailable" && [kata.reason, kata.message], ["kata", "Kata is down"]);
+  // Writes off there: the card still shows, read-only (no writer), with the task view's reason.
+  const readOnly = await loadCard(fakeTaskView({ detail: () => ({ ...fixture(), writer: null, writesOff: "Writes are off." }) }).call, "acme#d1x2", false);
+  assert.deepEqual(readOnly.kind === "card" && [readOnly.detail.writer, readOnly.detail.writesOff], [null, "Writes are off."]);
+  assert.equal(cardDetailSchema.safeParse(fixture()).success, true);
+});
+
+/** What the card's Reply sends for the fixture's card, as the shared reply box builds it. */
+function send(ref: string, reply: (input: ReplyInput) => Promise<WriteResult>, finish = false) {
+  const card = fixture();
+  const target: DraftTarget = { round: card.decision!.round, question: card.decision!.question };
+  return writes.send(ref, "reply", card.writer!.scope, ({ body, requestId, priorRequestIds }) => reply({
+    ref, body, requestId, priorRequestIds, scope: card.writer!.scope, actor: card.writer!.actor, attentionKey: card.writer!.attentionKey,
+    revision: card.item!.revision ?? 0, attention: card.item!.attention, message: card.item!.attentionMessage, round: target.round,
+  }), { target, finish });
+}
+const typed = (ref: string, body: string) => writes.edit(ref, body, fixture().writer!.scope, { round: 1, question: fixture().decision!.question });
+
+test("Reply goes through the task view's reply RPC, then refreshes the board and the card", async () => {
+  const ok: WriteResult = { status: "ok", step: null, posted: "yes", notified: "yes", message: "Replied: answer posted and the flag cleared. The decision thread was told.", fresh: null };
+  const { call, calls } = fakeTaskView({ reply: () => ok });
+  const after: (WriteResult | null)[] = [];
+  const reply = replyVia(call, result => after.push(result));
+
+  // A draft typed in the modal outlives closing it: the store is not the component's.
+  typed("acme#r1", "A: but keep it behind a flag");
+  const requestId = readWriteEntry("acme#r1").draft.requestId;
+  assert.equal(entryOf("acme#r1").draft.body, "A: but keep it behind a flag");
+
+  await send("acme#r1", reply);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], { method: "reply", input: {
+    ref: "acme#r1", body: "A: but keep it behind a flag", requestId, priorRequestIds: [], scope: "scope-1", actor: "someone", attentionKey: "work.attention",
+    revision: 7, attention: "needs-human", message: "Ship the rollout in two stages?", round: 1,
+  } });
+  // The answer is posted: the draft is consumed, the result stays for the modal, the board and card are read again.
+  const entry = readWriteEntry("acme#r1");
+  assert.deepEqual([entry.draft.body, entry.draft.sent, entry.result?.status, entry.busy], ["", "never", "ok", null]);
+  assert.deepEqual(after, [ok]);
+});
+
+test("a partial reply keeps its draft for Reply: finish, and a lost notice is only a soft note", async () => {
+  const partial: WriteResult = { status: "partial", step: "attention", posted: "yes", message: "The answer is posted; press Reply again to finish the remaining step.", fresh: null };
+  const softNotify: WriteResult = { status: "ok", step: null, posted: "yes", notified: "failed", message: "Replied; the decision thread wasn't notified (it will see the answer on its next sweep).", fresh: null };
+  const answers = [partial, softNotify];
+  const { call, calls } = fakeTaskView({ reply: () => answers.shift() });
+  let refreshes = 0;
+  const reply = replyVia(call, () => { refreshes++; });
+
+  typed("acme#r2", "B");
+  await send("acme#r2", reply);
+  const kept = readWriteEntry("acme#r2");
+  assert.deepEqual([kept.draft.body, kept.draft.sent, kept.result?.status], ["B", "posted", "partial"]);
+
+  // Finish reuses the same request, so the task view finds its own answer and posts nothing again.
+  await send("acme#r2", reply, true);
+  assert.equal(calls[1]!.input.requestId, calls[0]!.input.requestId);
+  const done = readWriteEntry("acme#r2");
+  assert.deepEqual([done.draft.sent, done.result?.status, done.result?.notified, done.result?.message.startsWith("Replied;")], ["never", "ok", "failed", true]);
+  assert.equal(refreshes, 2);
+});
+
+test("a reply whose answer is lost, or in a shape this page does not know, is an unknown outcome to check", async () => {
+  let refreshed = 0;
+  const lost = replyVia(async () => { throw new Error("connection lost"); }, () => { refreshed++; });
+  typed("acme#r3", "A");
+  const requestId = readWriteEntry("acme#r3").draft.requestId;
+  await send("acme#r3", lost);
+  const entry = readWriteEntry("acme#r3");
+  // The same request id stays, so a retry posts the answer at most once; the card is still read again.
+  assert.deepEqual([entry.result?.status, entry.draft.sent, entry.draft.requestId, refreshed], ["unknown", "unknown", requestId, 1]);
+
+  const odd = replyVia(async () => ({ message: "Something new." }), () => {});
+  typed("acme#r4", "A");
+  await send("acme#r4", odd);
+  assert.deepEqual([readWriteEntry("acme#r4").result?.status, readWriteEntry("acme#r4").result?.message], ["unknown", "Something new. Reload to check what was written."]);
+});
+
+test("the task view's page and the modal share one draft store per page", async () => {
+  // Each plugin's bundle carries its own copy of the store module; both find the same store.
+  const copy = await import(`${new URL("../node_modules/bb-kata-decision-card/store.ts", import.meta.url).href}?another-bundle`) as typeof import("bb-kata-decision-card/store.ts");
+  typed("acme#r5", "Written in the modal");
+  assert.equal(copy.entryOf("acme#r5").draft.body, "Written in the modal");
+  assert.equal(copy.entryOf("acme#r5").draft.requestId, entryOf("acme#r5").draft.requestId);
+});

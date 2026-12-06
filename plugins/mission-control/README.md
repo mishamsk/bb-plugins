@@ -8,7 +8,8 @@ One page in BB's navigation for what is in flight and what needs you:
   hill position, child-task progress and the bb thread coordinating each one.
 - **Next**: a compact strip of what comes after.
 - **Needs you**: decision cards, the questions only you can answer, grouped by
-  initiative as "Needs you · N", each with its question and a **Reply** button.
+  initiative as "Needs you · N", each with its question and a **Review & reply**
+  button that opens the whole card in a modal over the board.
   See [Needs you](#needs-you).
 - **Blocked**: items Kata flags for attention, open blockers, and coordinator
   threads that wait for your input, failed, or asked a question. The navigation
@@ -36,8 +37,8 @@ rest. The refresh button in the header reloads everything; each disk card also
 has its own refresh.
 
 The plugin is read-only on Kata: it runs `kata list` and `kata show` and never
-writes. Reply on a decision card opens the Kata task view, which writes the
-answer. `kataAuthToken`, `kataEnv` and `rexEnv` are secret settings: they stay on
+writes. Reply in a decision card's modal is the Kata task view's own reply,
+which writes the answer. `kataAuthToken`, `kataEnv` and `rexEnv` are secret settings: they stay on
 the bb server, and their values are removed from any error text the page shows
 or the plugin logs. A value shorter than 4 characters cannot be removed safely,
 so when one appears in a kata error the text is dropped and only the kind of
@@ -99,17 +100,36 @@ and its parts add up to the number of initiatives. Once you answer a card, its
 flag is cleared and it leaves Needs you, even while it stays open in Kata until
 it is acted on.
 
-**Reply** opens the card in the [Kata task view](../kata-task-view)
-(`tasks/decisions/<ref>`), with its question, options, links and reply box;
-the task view posts the answer, clears the flag and tells the thread that
-routes your decisions. Reply shows only when the task view says it can reply
-now (its `replyStatus`: writes on, decision cards set up). That check covers
-the task view's settings, not each card: a card it still cannot answer (an
-unreadable round, a token recorded as another actor) shows Reply, and the
-card it opens says why it has no reply box. Otherwise each card
-has **Open card**, which opens it in the task view read-only, or in Kata
-without a task view. An empty `decisionLabel` treats cards like any other
-flagged item.
+**Review & reply** opens the card in a modal over the board (full screen on a
+phone), so you answer it without leaving the page. The modal shows the whole
+card as the [Kata task view](../kata-task-view) reads it: its question,
+options with the recommended one marked, recommendation, links, description
+and comments, and the same reply box as the task view. Mission control writes
+nothing itself: the modal reads the card through the task view's `detail` RPC
+and answers through its `reply` RPC, so the task view's preflight, answer
+line, idempotency and notice to the thread that routes your decisions all
+apply unchanged. When a reply settles, the board reads Kata again, so an
+answered card leaves Needs you; the modal stays open on the result ("Replied
+…", "Reply: finish" after a partial write, or the soft note when the thread
+was not told). Esc, the close button or a click outside closes it; focus stays
+inside while it is open and returns to the card's button.
+
+A draft typed in the modal is kept when you close it and open it again. Both
+plugins carry the same card code (`packages/decision-card` in this
+repository), and its drafts live in one store per page that both share, so a
+reply started in the modal shows, with the same request, in the task view
+too.
+
+The button reads **Review & reply** when the task view says it can reply now
+(its `replyStatus`: writes on, decision cards set up). That check covers the
+task view's settings, not each card: a card it still cannot answer (an
+unreadable round, a token recorded as another actor) says why in the modal.
+Otherwise the button reads **Review card** and the modal is read-only. Without
+the task view the modal shows the board's own copy of the question and says
+how to get the whole card. Its footer has **Open in Tasks** (the card's page
+in the task view) and a small **Open in Kata web UI ↗**, which opens Kata's
+own web UI in your browser; nothing else leaves bb. An empty `decisionLabel`
+treats cards like any other flagged item.
 
 The task view decides what a decision card is by the same rule: its
 `decisionLabel` in its `initiativeProject`. Set both plugins' `decisionLabel`

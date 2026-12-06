@@ -1,0 +1,52 @@
+{
+  "state": "ok",
+  "error": null,
+  "fetchedAt": 1796580000000,
+  "item": {
+    "ref": "acme#d1x2",
+    "shortId": "d1x2",
+    "project": "acme",
+    "title": "Decide: rollout plan (2 items)",
+    "url": "https://kata.example.test/acme/d1x2",
+    "status": "open",
+    "priority": 1,
+    "owner": "lead",
+    "labels": ["decision"],
+    "attention": "needs-human",
+    "attentionMessage": "Ship the rollout in two stages?",
+    "someday": true,
+    "blockedBy": [],
+    "parent": { "ref": "acme#p001", "title": "Rollout" },
+    "initiative": { "ref": "acme#p001", "title": "Rollout" },
+    "children": null,
+    "revision": 7,
+    "updatedAt": "2026-12-06T12:00:00Z",
+    "close": null
+  },
+  "body": "## Rollout\n\nTwo stages, or one?",
+  "comments": [{ "author": "lead", "body": "Options are on the card.", "at": "2026-12-06T11:00:00Z" }],
+  "commentsTruncated": false,
+  "links": [{ "type": "parent", "direction": "out", "ref": "acme#p001", "title": "Rollout", "status": "open" }],
+  "activity": [{ "actor": "lead", "actions": ["created"] }],
+  "activityDays": 7,
+  "activityError": null,
+  "writer": { "scope": "scope-1", "actor": "someone", "actorFrom": "setting", "attentionKey": "work.attention", "attentionMessageKey": "work.attention_msg", "issue": "start" },
+  "writesOff": null,
+  "decision": {
+    "state": "needs-you",
+    "question": "Ship the rollout in two stages?",
+    "options": [{ "key": "A", "label": "Two stages" }, { "key": "B", "label": "One stage" }],
+    "recommendedKey": "A",
+    "recommendation": null,
+    "links": [
+      { "kind": "thread", "label": "Planning thread", "threadId": "thr_example" },
+      { "kind": "file", "label": "Report", "path": "/tmp/report.md", "hostId": null },
+      { "kind": "url", "label": "Spec", "href": "https://example.test/spec" },
+      { "kind": "text", "label": "Unknown kind" }
+    ],
+    "round": 1,
+    "answered": false,
+    "messageSet": true,
+    "unreadable": []
+  }
+}

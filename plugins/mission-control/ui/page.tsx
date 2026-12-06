@@ -1,12 +1,13 @@
 import { experimental_useRpcQuery as useRpcQuery, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { z } from "zod";
-import { missionSnapshotSchema, rpcContract, type MissionSnapshot } from "../contract.ts";
+import { missionSnapshotSchema, rpcContract, type DecisionEntry, type MissionSnapshot } from "../contract.ts";
 import { BlockedList } from "./blocked.tsx";
-import { NeedsYouList, needsYouByInitiative, type ReplyLink } from "./decisions.tsx";
-import { InitiativeRow, NextStrip, type TasksLink } from "./board.tsx";
+import { CardModal } from "./card-modal.tsx";
+import { NeedsYouList, needsYouByInitiative } from "./decisions.tsx";
+import { InitiativeRow, NextStrip } from "./board.tsx";
 import { DiskPanel } from "./disk.tsx";
-import { ago, cx, tasksLinks, useNow } from "./format.ts";
+import { ago, cx, tasksLinks, useNow, type TaskViewLinks } from "./format.ts";
 import { EmptyState, ErrorBanner, IconButton, Panel, SectionLabel, SetupCard, SkeletonRows, StatTile, StatusMark } from "./primitives.tsx";
 import { UsagePanel } from "./usage.tsx";
 
@@ -131,20 +132,17 @@ function KataBanners({ snapshot, now }: { snapshot: MissionSnapshot; now: number
   </>;
 }
 
-/**
- * Links into the Kata task view when that plugin is installed: an initiative's tasks, and, when
- * its version has Reply, a decision card's detail with the reply box. bb has no navigation call
- * for another plugin's panel, so this builds its documented route.
- */
 const replyStatusSchema = z.object({ reply: z.boolean() }).loose();
 
 /**
- * Links into the Kata task view. Reply shows only when the task view says a reply can go out now
- * (its writes are on and decision cards are set up); otherwise a card opens there read-only.
+ * What the Kata task view offers: links to an initiative's tasks and a card's page (bb has no
+ * navigation call for another plugin's panel, so these are its documented routes), whether the
+ * card modal can read a card through it, and whether it says a reply can go out now (its writes
+ * are on and decision cards are set up).
  */
-function useTasksLinks(): { tasks: TasksLink; reply: ReplyLink; open: ReplyLink } {
+function useTasksLinks(): TaskViewLinks {
   const sdk = useSdk();
-  const [methods, setMethods] = useState<string[]>([]);
+  const [methods, setMethods] = useState<string[] | null>(null);
   const [canReply, setCanReply] = useState(false);
   useEffect(() => {
     let live = true;
@@ -168,7 +166,16 @@ export function MissionControlPage() {
   const usage = useUsage();
   const disk = useDisk();
   const now = useNow();
-  const { tasks: tasksHref, reply: replyHref, open: openHref } = useTasksLinks();
+  const links = useTasksLinks();
+  const tasksHref = links.tasks;
+  // The card open in the modal: a copy of its board entry, so it stays open after a reply takes it off the board.
+  const [reviewing, setReviewing] = useState<DecisionEntry | null>(null);
+  const closeCard = useCallback(() => setReviewing(null), []);
+  // Kata is read again, then the board shows that read (the server also marks it stale).
+  const refetchBoard = snapshot.refetch;
+  const boardAfterReply = useCallback(() => {
+    void rpc.call("missionSnapshot", { refresh: true }).catch(() => {}).finally(() => { void refetchBoard(); });
+  }, [rpc, refetchBoard]);
   const [refreshingMachines, setRefreshingMachines] = useState<ReadonlySet<string>>(new Set());
   const refreshMachine = useCallback(async (label: string) => {
     setRefreshingMachines(current => new Set(current).add(label));
@@ -184,7 +191,9 @@ export function MissionControlPage() {
   const needsYou = useMemo(() => needsYouByInitiative(data?.decisions ?? []), [data]);
   const setup = data?.state === "setup";
   const incompatible = !data && outdated && !snapshot.isFetching;
-  return <div className="@container h-full overflow-y-auto">
+  // The modal sits beside the scrolling board, not in it, so the board behind neither scrolls nor takes focus.
+  return <div className="relative h-full">
+  <div className="@container h-full overflow-y-auto" inert={reviewing !== null}>
     <div className="mx-auto w-full max-w-[96rem] space-y-6 p-4 md:p-6">
       {snapshot.error && !data ? <ErrorBanner title="The board could not be loaded">{snapshot.error.message}</ErrorBanner> : null}
       {/* The read again still has another build's shape: say so, with Retry, rather than load forever. */}
@@ -220,7 +229,7 @@ export function MissionControlPage() {
           <section className="order-1 min-w-0 space-y-6 @min-[900px]:order-2" aria-label="Needs you and Blocked">
             {data && data.decisions.length > 0 ? <div>
               <SectionLabel aside={<span className="font-mono tabular-nums text-destructive-text">{data.decisions.length}</span>}>Needs you</SectionLabel>
-              <NeedsYouList decisions={data.decisions} replyHref={replyHref} openHref={openHref} partial={data.unavailable.includes("attention")} />
+              <NeedsYouList decisions={data.decisions} canReply={links.reply} onReview={setReviewing} partial={data.unavailable.includes("attention")} />
             </div> : null}
             <div>
             <SectionLabel aside={data && data.summary.blocked > 0 ? <span className="font-mono tabular-nums text-destructive-text">{data.summary.blocked}</span> : null}>Blocked</SectionLabel>
@@ -242,6 +251,8 @@ export function MissionControlPage() {
         </section>
       </div>
     </div>
+  </div>
+  {reviewing ? <CardModal entry={reviewing} links={links} onClose={closeCard} onReplied={boardAfterReply} /> : null}
   </div>;
 }
 

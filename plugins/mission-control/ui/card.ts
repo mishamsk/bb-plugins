@@ -1,0 +1,143 @@
+import type { ReplyCall, WriteResult } from "bb-kata-decision-card/types.ts";
+import { z } from "zod";
+
+/**
+ * A decision card read and answered across plugins: Mission control asks the Kata task view's
+ * own RPCs (`detail` to read the card, `reply` to answer it) and writes nothing to Kata itself.
+ * Everything here is free of React, so the modal's states and its reply flow are tested with
+ * fake RPCs.
+ */
+export const TASK_VIEW = "kata-task-view";
+
+/** Calls one of the task view's RPC methods and answers with its raw output. */
+export type CallTaskView = (method: "detail" | "reply", input: Record<string, unknown>) => Promise<unknown>;
+
+// Loose mirrors of the task view's shapes: the fields the card reads are checked, and fields
+// either plugin adds later pass, so one plugin updated before the other keeps working.
+const linkSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("thread"), label: z.string(), threadId: z.string() }).loose(),
+  z.object({ kind: z.literal("thread-storage"), label: z.string(), threadId: z.string(), path: z.string() }).loose(),
+  z.object({ kind: z.literal("file"), label: z.string(), path: z.string(), hostId: z.string().nullable() }).loose(),
+  z.object({ kind: z.literal("url"), label: z.string(), href: z.string() }).loose(),
+  z.object({ kind: z.literal("text"), label: z.string() }).loose(),
+]);
+
+const decisionSchema = z.object({
+  state: z.enum(["needs-you", "answered", "closed"]),
+  question: z.string().nullable(),
+  options: z.array(z.object({ key: z.string(), label: z.string() }).loose()),
+  recommendedKey: z.string().nullable(),
+  recommendation: z.string().nullable(),
+  links: z.array(linkSchema),
+  round: z.number().int().positive(),
+  answered: z.boolean(),
+  messageSet: z.boolean(),
+  unreadable: z.array(z.string()),
+}).loose();
+
+const writerSchema = z.object({
+  scope: z.string(),
+  actor: z.string(),
+  actorFrom: z.enum(["token", "setting"]),
+  attentionKey: z.string(),
+  attentionMessageKey: z.string().nullable(),
+  issue: z.enum(["start", "settings", "expired"]),
+}).loose();
+
+const itemSchema = z.object({
+  ref: z.string(),
+  title: z.string(),
+  url: z.string().nullable(),
+  status: z.string(),
+  attention: z.string().nullable(),
+  attentionMessage: z.string().nullable(),
+  revision: z.number().nullable(),
+  project: z.string(),
+  parent: z.object({ ref: z.string(), title: z.string().nullable() }).loose().nullable(),
+}).loose();
+
+export const cardDetailSchema = z.object({
+  state: z.enum(["ok", "setup", "stale", "error"]),
+  error: z.object({ kind: z.string(), message: z.string() }).loose().nullable(),
+  fetchedAt: z.number().nullable(),
+  item: itemSchema.nullable(),
+  body: z.string().nullable(),
+  comments: z.array(z.object({ author: z.string(), body: z.string(), at: z.string().nullable() }).loose()),
+  commentsTruncated: z.boolean(),
+  writer: writerSchema.nullable(),
+  writesOff: z.string().nullable(),
+  decision: decisionSchema.nullable(),
+}).loose();
+export type CardDetail = z.infer<typeof cardDetailSchema>;
+
+const writeResultSchema = z.object({
+  status: z.enum(["ok", "conflict", "partial", "unknown", "error"]),
+  step: z.enum(["preflight", "comment", "attention", "message"]).nullable(),
+  posted: z.enum(["yes", "no", "unknown"]),
+  message: z.string(),
+  reconcile: z.enum(["mismatch", "scope"]).optional(),
+  wroteAs: z.string().optional(),
+  notified: z.enum(["yes", "failed", "off"]).optional(),
+  fresh: z.object({ revision: z.number(), attention: z.string().nullable(), attentionMessage: z.string().nullable() }).loose().nullable(),
+}).loose();
+
+/**
+ * A reply's answer as the card reads it. One in a shape this page does not know (a task view much
+ * older or newer) is shown by its message alone, as an unknown outcome to check, never as done.
+ */
+export function asWriteResult(raw: unknown): WriteResult {
+  const parsed = writeResultSchema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  const message = typeof (raw as { message?: unknown } | null)?.message === "string" ? (raw as { message: string }).message : "The Kata task view answered in a shape this page does not know.";
+  return { status: "unknown", step: null, posted: "unknown", message: `${message} Reload to check what was written.`, fresh: null };
+}
+
+/** What the modal shows: the card from the task view, or why it cannot. */
+export type CardView =
+  | { kind: "loading" }
+  | { kind: "card"; detail: CardDetail & { item: NonNullable<CardDetail["item"]> } }
+  | { kind: "unavailable"; reason: "no-task-view" | "setup" | "kata" | "shape" | "failed"; message: string };
+
+const errorCode = (error: unknown) => typeof (error as { code?: unknown } | null)?.code === "string" ? (error as { code: string }).code : null;
+const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+/**
+ * Read the card through the task view's `detail`. A copy in a shape this build does not know (a
+ * cached read from another build) is read again from Kata once before the modal says so.
+ */
+export async function loadCard(call: CallTaskView, ref: string, refresh: boolean): Promise<CardView> {
+  let raw: unknown;
+  try {
+    raw = await call("detail", { ref, refresh });
+  } catch (error) {
+    const code = errorCode(error);
+    if (code === "plugin_not_found" || code === "plugin_not_running") return { kind: "unavailable", reason: "no-task-view", message: "The Kata task view is not running, so the full card cannot be read here." };
+    return { kind: "unavailable", reason: "failed", message: `The Kata task view could not read the card: ${errorMessage(error)}` };
+  }
+  const parsed = cardDetailSchema.safeParse(raw);
+  if (!parsed.success) {
+    if (!refresh) return loadCard(call, ref, true);
+    return { kind: "unavailable", reason: "shape", message: "The Kata task view answered in a shape this version of Mission control does not know. Update both plugins, or retry." };
+  }
+  const detail = parsed.data;
+  if (detail.state === "setup") return { kind: "unavailable", reason: "setup", message: "The Kata task view is not connected to Kata yet; set it up to read cards here." };
+  if (!detail.item) return { kind: "unavailable", reason: "kata", message: detail.error?.message ?? "Kata could not be read." };
+  return { kind: "card", detail: { ...detail, item: detail.item } };
+}
+
+/**
+ * Reply through the task view's own `reply` RPC: the one write path, with its preflight, ledger
+ * line, idempotency key and notice. `after` runs once the call settles either way (refresh the
+ * board and the card), and never delays or changes the result.
+ */
+export function replyVia(call: CallTaskView, after: (result: WriteResult | null) => void): ReplyCall {
+  return async input => {
+    let result: WriteResult | null = null;
+    try {
+      result = asWriteResult(await call("reply", { ...input }));
+      return result;
+    } finally {
+      try { after(result); } catch { /* a refresh that fails shows on its own */ }
+    }
+  };
+}

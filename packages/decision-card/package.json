@@ -1,0 +1,11 @@
+{
+  "name": "bb-kata-decision-card",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The Kata decision card UI shared by the kata-task-view and mission-control plugins: the card, its reply box and the reply drafts. Source only; each plugin's build bundles it.",
+  "license": "MIT",
+  "bb": {
+    "pluginTailwindContent": ["*.tsx"]
+  }
+}

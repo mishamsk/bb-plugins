@@ -8,7 +8,7 @@ The page reads your Kata initiatives and the bb threads that coordinate them. Yo
 
 - **Now**: initiatives in progress by rank, with stage, appetite, hill position, child-task progress and the coordinating thread's live state.
 - **Next**: what comes after, at a glance.
-- **Needs you**: decision cards waiting on your answer, grouped by initiative, each with Reply, which opens the card in the Kata task view.
+- **Needs you**: decision cards waiting on your answer, grouped by initiative, each with Review & reply, which opens the whole card in a modal over the board and answers it through the Kata task view.
 - **Blocked**: Kata attention flags, open blockers, and coordinator threads waiting for your input, failed or asking a question. The navigation badge shows the count.
 - **Counters**: ideas waiting for triage and decay candidates.
 - **Usage**: plan windows and reset times for each provider account, merged across machines.

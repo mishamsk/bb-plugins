@@ -11,6 +11,7 @@ import { InitiativeTree, type ChildGap, type ChildGaps } from "./initiatives.tsx
 import { EmptyState, ErrorBanner, IconButton, Panel, SetupCard, SkeletonRows } from "./primitives.tsx";
 import { GroupHeader, groupItems, ItemRow, useRowKeys } from "./rows.tsx";
 import { MISSION_CONTROL, pluginPanelHref } from "./links.ts";
+import { SPLIT } from "./layout.ts";
 import { groupingFor, parseRoute, routePath, TAB_LABEL, usePrefs, type Grouping, type Prefs, type Route } from "./state.ts";
 
 export const PANEL_PATH = "tasks";
@@ -295,7 +296,7 @@ function TaskViewContent({ subPath }: PluginNavPanelProps) {
   return <div className="@container/page flex h-full min-h-0 flex-col">
     <TabStrip idBase={idBase} active={route.tab} counts={counts} tabs={tabs} onSelect={tab => go({ tab, filter: null, open: null })} />
     <div className="flex min-h-0 flex-1">
-      <div ref={listRef} role="tabpanel" id={panelId(idBase)} aria-labelledby={tabId(idBase, route.tab)} className={cx("@container/list flex min-w-0 flex-1 flex-col", route.open && "hidden @min-[900px]/page:flex")}>
+      <div ref={listRef} role="tabpanel" id={panelId(idBase)} aria-labelledby={tabId(idBase, route.tab)} className={cx("@container/list flex min-w-0 flex-col", route.open ? SPLIT.list : "flex-1")}>
         {!setup ? <Toolbar tab={route.tab} prefs={prefs} setPrefs={setPrefs} features={data?.features ?? null} /> : null}
         {route.tab === "initiatives" && route.filter ? <div className="flex items-center gap-2 border-b border-border bg-surface-recessed/40 px-4 py-1.5 text-xs text-muted-foreground">
           <Glyph name="tree" className="size-3.5" />Showing <span className="truncate font-medium text-foreground">{filterTitle}</span>
@@ -313,7 +314,7 @@ function TaskViewContent({ subPath }: PluginNavPanelProps) {
           </p>
         </div>
       </div>
-      {route.open ? <aside ref={detailRef} tabIndex={-1} aria-label="Item detail" className="flex min-h-0 w-full flex-col outline-none border-border bg-card @min-[900px]/page:w-[28rem] @min-[900px]/page:shrink-0 @min-[900px]/page:border-l">
+      {route.open ? <aside ref={detailRef} tabIndex={-1} aria-label="Item detail" className={cx("flex min-h-0 flex-col outline-none border-border bg-card", SPLIT.detail)}>
         <DetailPart key={route.open} itemRef={route.open} onClose={close} onOpen={open} now={now} />
       </aside> : null}
     </div>

@@ -34,8 +34,9 @@ initiative. Clear both keys once it is resolved.
 A flagged item in the board's project that also has the
 `values.decisionLabel` label (default `decision`) is a decision card: the
 board shows it under **Needs you**, grouped by initiative, not under Blocked,
-with a Reply button that opens it in the Kata task view when that view can
-reply. The label must match the task view's `decisionLabel`.
+with a Review & reply button that opens the whole card in a modal over the
+board and answers it through the Kata task view's reply (read-only when that
+view cannot reply). The label must match the task view's `decisionLabel`.
 
 You do not need to flag a pending question or approval in your own thread: the
 board already shows coordinator threads that wait for input, failed, or end

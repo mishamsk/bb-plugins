@@ -61,14 +61,20 @@ export function readState({ hasData, error, isLoading, isFetching }: { hasData: 
 export type RefLink = ((ref: string) => string) | null;
 
 /**
- * Links into the Kata task view, from the methods it publishes and whether it says it can reply
- * now: Reply only then, and Open card (read-only there) whenever its page is there.
+ * What the Kata task view offers this page, from the methods it publishes and whether it says it
+ * can reply now; `methods` is null until it was asked. `known`: it was asked. `read`: the card
+ * modal can read the whole card through its `detail`. `reply`: the modal can also answer it,
+ * through its `reply`. `card`: the card's page in the task view.
  */
-export function tasksLinks(methods: readonly string[], canReply: boolean): { tasks: RefLink; reply: RefLink; open: RefLink } {
-  const card = (ref: string) => `/plugins/kata-task-view/tasks/decisions/${encodeURIComponent(ref)}`;
+export type TaskViewLinks = { known: boolean; tasks: RefLink; card: RefLink; read: boolean; reply: boolean };
+export function tasksLinks(found: readonly string[] | null, canReply: boolean): TaskViewLinks {
+  const methods = found ?? [];
+  const read = methods.includes("detail");
   return {
+    known: found !== null,
     tasks: methods.includes("view") ? ref => `/plugins/kata-task-view/tasks/initiatives/${encodeURIComponent(ref)}` : null,
-    reply: canReply && methods.includes("reply") ? card : null,
-    open: methods.includes("view") ? card : null,
+    card: methods.includes("view") ? ref => `/plugins/kata-task-view/tasks/decisions/${encodeURIComponent(ref)}` : null,
+    read,
+    reply: read && canReply && methods.includes("reply"),
   };
 }

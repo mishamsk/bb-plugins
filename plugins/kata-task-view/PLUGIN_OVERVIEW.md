@@ -17,7 +17,7 @@ Selecting an item opens its body, comments, links and recent activity.
 
 ## Answering items that need you
 
-With a write actor set, an item flagged for attention can be answered from its detail: **Comment** posts a reply as that actor, and **Resolve** posts it and clears the flag, only if the item has not changed since you opened it. A decision card has **Reply** instead: it shows the question, options, recommendation and links, posts your answer, clears the flag under the same guard, and tells the thread that routes your decisions. These are the plugin's only writes to Kata.
+With a write actor set, an item flagged for attention can be answered from its detail: **Comment** posts a reply as that actor, and **Resolve** posts it and clears the flag, only if the item has not changed since you opened it. A decision card has **Reply** instead: it shows the question, options, recommendation and links, posts your answer, clears the flag under the same guard, and tells the thread that routes your decisions. Mission control's card modal sends its replies through this same Reply. These are the plugin's only writes to Kata.
 
 ## Requirements
 

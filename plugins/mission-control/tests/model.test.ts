@@ -190,14 +190,17 @@ test("never presents kept data as current while a read runs or after it failed",
     ["loading", "error", "current", "refreshing", "stale"]);
 });
 
-test("Reply links to the task view's card only when the task view says it can reply now", async () => {
+test("Review & reply only when the task view can read and reply; Review card when it can only read", async () => {
   const { tasksLinks } = await import("../ui/format.ts");
-  const can = tasksLinks(["view", "reply", "replyStatus"], true);
-  assert.deepEqual([can.reply?.("acme#c1"), can.open?.("acme#c1")], ["/plugins/kata-task-view/tasks/decisions/acme%23c1", "/plugins/kata-task-view/tasks/decisions/acme%23c1"]);
-  // Writes off there, or an older task view without replyStatus: Open card only.
-  const off = tasksLinks(["view", "reply", "replyStatus"], false);
-  assert.deepEqual([off.reply, off.open !== null], [null, true]);
-  // No task view: neither; the card falls back to its Kata link.
+  const can = tasksLinks(["view", "detail", "reply", "replyStatus"], true);
+  assert.deepEqual([can.read, can.reply, can.card?.("acme#c1"), can.tasks?.("acme#i1")],
+    [true, true, "/plugins/kata-task-view/tasks/decisions/acme%23c1", "/plugins/kata-task-view/tasks/initiatives/acme%23i1"]);
+  // Writes off there, or an older task view without replyStatus: the modal opens read-only.
+  const off = tasksLinks(["view", "detail", "reply", "replyStatus"], false);
+  assert.deepEqual([off.read, off.reply], [true, false]);
+  // No task view: the modal shows the board's own copy; no links into Tasks.
   const none = tasksLinks([], false);
-  assert.deepEqual([none.reply, none.open, none.tasks], [null, null, null]);
+  assert.deepEqual([none.known, none.read, none.reply, none.card, none.tasks], [true, false, false, null, null]);
+  // Not asked yet: the modal waits rather than say the task view is missing.
+  assert.deepEqual([tasksLinks(null, false).known, tasksLinks(null, false).read], [false, false]);
 });

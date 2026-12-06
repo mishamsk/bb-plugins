@@ -1,23 +1,19 @@
-import { experimental_useRpcQuery as useRpcQuery, Markdown, UrlLink, useRpc } from "@get-bb/plugin-sdk/app";
-import { useEffect, useId, useMemo, useState } from "react";
-import { rpcContract, type Item, type Writer, type WriteResult } from "../contract.ts";
-import { currentDetail } from "./current.ts";
+import { experimental_useRpcQuery as useRpcQuery, UrlLink, useRpc } from "@get-bb/plugin-sdk/app";
+import { CardSection as Section, CardText, DecisionPanel, DraftBlock, WriteOutcome } from "bb-kata-decision-card/panel.tsx";
+import type { ReplyCall } from "bb-kata-decision-card/types.ts";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { rpcContract, type Item, type Writer } from "../contract.ts";
+import { currentDetail, currentWriteResult } from "./current.ts";
 import { ago, cx } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { ErrorBanner, IconButton, SkeletonRows } from "./primitives.tsx";
-import { DecisionPanel, DraftBlock } from "./decisions.tsx";
 import { sendBlock, targetChange, targetOf, writes, useWriteEntry, type Target } from "./draft.ts";
 import { AttentionBadge, PriorityMark } from "./rows.tsx";
 
-
-function Section({ title, aside, children }: { title: string; aside?: React.ReactNode; children: React.ReactNode }) {
-  return <section className="border-t border-border px-5 py-4">
-    <div className="mb-2 flex items-baseline justify-between gap-3">
-      <h3 className="text-[11px] font-medium uppercase tracking-[0.16em] text-muted-foreground">{title}</h3>
-      {aside ? <span className="text-[11px] text-muted-foreground">{aside}</span> : null}
-    </div>
-    {children}
-  </section>;
+/** The card's Reply, through this plugin's own reply RPC; the answer is checked for shape like the reads. */
+function useReplyCall(): ReplyCall {
+  const rpc = useRpc<typeof rpcContract>();
+  return useCallback(async input => currentWriteResult(await rpc.call("reply", input)), [rpc]);
 }
 
 /**
@@ -92,27 +88,6 @@ function Composer({ item, writer }: { item: Item; writer: Writer }) {
   </div>;
 }
 
-const OUTCOME_LABEL: Record<WriteResult["status"], string> = { ok: "Done", conflict: "Item changed", partial: "Partly written", unknown: "Outcome unknown", error: "Not written" };
-
-/** The last write's result for an item; shown outside the composer, so it outlives it. */
-function WriteOutcome({ itemRef }: { itemRef: string }) {
-  const { result } = useWriteEntry(itemRef);
-  const tone = !result ? "" : result.status === "ok" && !result.wroteAs ? "border-success/40 text-success" : result.status === "partial" || result.status === "unknown" || result.wroteAs ? "border-warning/40 text-warning-text" : "border-destructive/40 text-destructive-text";
-  return <div aria-live="polite" role="status" className={result ? "mx-5 mb-4" : undefined}>
-    {result ? <div className={cx("flex items-start gap-2 rounded-lg border px-3 py-2 text-xs", tone)}>
-      <p className="min-w-0 flex-1">
-        {/* A reply's message starts with "Replied" itself. */}
-        {result.notified && result.status === "ok" && !result.wroteAs ? null : <span className="font-medium">{result.wroteAs ? "Written as another actor" : OUTCOME_LABEL[result.status]}: </span>}
-        {result.message}
-        {result.status === "conflict" && result.fresh ? <span className="block opacity-80">Kata now has revision {result.fresh.revision}{result.fresh.attention ? `, ${result.fresh.attention}` : ", no attention flag"}.</span> : null}
-      </p>
-      <button type="button" onClick={() => writes.dismiss(itemRef)} aria-label="Dismiss" className="-my-0.5 shrink-0 rounded p-0.5 opacity-70 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <Glyph name="close" className="size-3" />
-      </button>
-    </div> : null}
-  </div>;
-}
-
 /** One item: header, attention with the composer, body, comments, links and recent activity. */
 export function DetailPane({ itemRef, onClose, onOpen, now }: {
   itemRef: string; onClose: () => void; onOpen: (ref: string) => void; now: number;
@@ -123,6 +98,7 @@ export function DetailPane({ itemRef, onClose, onOpen, now }: {
   const outdated = query.data !== undefined && detail === undefined;
   useEffect(() => { if (outdated) void query.refetch(); }, [outdated]);
   const item = detail?.item ?? null;
+  const reply = useReplyCall();
   return <article className="flex h-full min-h-0 flex-col" aria-label={`Item ${itemRef}`}>
     <header className="flex items-start gap-2 border-b border-border px-5 py-3">
       <button type="button" onClick={onClose} className="-ml-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-surface-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring @min-[900px]/page:hidden">
@@ -135,12 +111,13 @@ export function DetailPane({ itemRef, onClose, onOpen, now }: {
         </p>
         <h2 className="mt-0.5 text-base font-semibold leading-snug text-foreground wrap-anywhere">{item?.title ?? (query.isLoading ? "Loading…" : itemRef)}</h2>
       </div>
-      {item?.url ? <UrlLink href={item.url} className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-surface-raised hover:text-foreground">
-        Open in Kata<Glyph name="external" className="size-3" />
+      {item?.url ? <UrlLink href={item.url} title="Opens this item in Kata's own web UI, in your browser" className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-surface-raised hover:text-foreground">
+        Kata web UI<Glyph name="external" className="size-3" />
       </UrlLink> : null}
       <span className="hidden @min-[900px]/page:inline-flex"><IconButton icon="close" label="Close (Esc)" onClick={onClose} /></span>
     </header>
-    <div className="min-h-0 flex-1 overflow-y-auto">
+    {/* The detail is the wide side of the split: its text keeps a readable measure. */}
+    <div className="min-h-0 flex-1 overflow-y-auto"><div className="max-w-4xl">
       {query.error && !detail ? <div className="p-5"><ErrorBanner title="The item could not be loaded">{query.error.message}</ErrorBanner></div>
         : !detail && outdated && !query.isFetching ? <div className="p-5"><ErrorBanner title="This item's data does not match this version of the page">
           Retry, or reload bb if it stays like this.
@@ -160,7 +137,7 @@ export function DetailPane({ itemRef, onClose, onOpen, now }: {
           {item.close ? <><dt className="text-muted-foreground">Closed</dt><dd className="text-foreground">{item.close.reason ?? "closed"}{item.close.actor ? ` by ${item.close.actor}` : ""}{item.close.evidence.length ? ` · ${item.close.evidence.join(", ")}` : ""}{item.close.message ? <span className="mt-0.5 block text-muted-foreground">{item.close.message}</span> : null}</dd></> : null}
         </dl>
         <WriteOutcome itemRef={item.ref} />
-        {detail?.decision ? <DecisionPanel item={item} decision={detail.decision} writer={item.status !== "closed" ? detail.writer : null} writesOff={detail.writesOff} />
+        {detail?.decision ? <DecisionPanel item={item} decision={detail.decision} writer={item.status !== "closed" ? detail.writer : null} writesOff={detail.writesOff} reply={reply} />
           : item.attention ? <section className="mx-5 mb-4 rounded-xl border border-destructive/40 bg-surface-destructive/60 p-4">
           <div className="flex flex-wrap items-center gap-2"><AttentionBadge value={item.attention} /><span className="text-[11px] text-muted-foreground">revision {item.revision ?? "?"}</span></div>
           <p className="mt-2 text-sm font-medium leading-snug text-foreground">{item.attentionMessage ?? "Flagged without a message."}</p>
@@ -171,15 +148,7 @@ export function DetailPane({ itemRef, onClose, onOpen, now }: {
         {item.blockedBy.length > 0 ? <Section title="Blocked by">
           <ul className="space-y-1">{item.blockedBy.map(peer => <li key={peer.ref}><RefButton refText={peer.ref} title={peer.title} onOpen={onOpen} /></li>)}</ul>
         </Section> : null}
-        <Section title="Description">
-          {detail?.body?.trim() ? <Markdown content={detail.body} className="text-sm" /> : <p className="text-xs text-muted-foreground">No description.</p>}
-        </Section>
-        <Section title="Comments" aside={detail?.comments.length ? `${detail.comments.length}${detail.commentsTruncated ? "+" : ""}` : null}>
-          {detail && detail.comments.length > 0 ? <ol className="space-y-3">{detail.comments.map((comment, index) => <li key={index} className="rounded-lg bg-surface-recessed/60 px-3 py-2">
-            <p className="mb-1 flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground"><span className="font-medium text-foreground">{comment.author || "unknown"}</span><span title={comment.at ?? undefined}>{ago(comment.at, now)}</span></p>
-            <Markdown content={comment.body} className="text-sm" />
-          </li>)}</ol> : <p className="text-xs text-muted-foreground">No comments.</p>}
-        </Section>
+        <CardText body={detail?.body ?? null} comments={detail?.comments ?? []} commentsTruncated={detail?.commentsTruncated ?? false} ago={at => ago(at, now)} />
         {detail && detail.links.length > 0 ? <Section title="Links">
           <ul className="space-y-1">{detail.links.map(link => <li key={`${link.type}:${link.direction}:${link.ref}`} className="flex items-baseline gap-2 text-xs">
             <span className="w-20 shrink-0 text-muted-foreground">{linkLabel(link.type, link.direction)}</span>
@@ -194,7 +163,7 @@ export function DetailPane({ itemRef, onClose, onOpen, now }: {
             </li>)}</ul> : <p className="text-xs text-muted-foreground">No activity in this window.</p>}
         </Section>
       </> : null}
-    </div>
+    </div></div>
   </article>;
 }
 

@@ -23,7 +23,13 @@ installed, and Mission control links each initiative to its tasks here
 
 Every row shows priority, ref, title, owner, labels, the attention flag,
 open blockers, the parent and when it last changed. Selecting a row opens its
-detail: body, comments, links and recent activity. Rows group by project or by
+detail: body, comments, links and recent activity. On every tab, a page 900px
+wide or more gives the detail the room: the list becomes a column of 22rem
+(24rem from 1200px) on the left, where rows switch to their stacked layout,
+and the detail takes the rest, its text kept to a readable width. On a
+narrower page the detail replaces the list as a full sheet with Back. The
+detail's header has **Kata web UI ↗**, which opens the item in Kata's own web
+UI in your browser. Rows group by project or by
 initiative, someday items stay hidden unless you show them, and the page keeps
 your grouping, toggles and density per browser. `j`/`k` or the arrow keys move
 between rows, Enter opens one, and Esc closes the detail.
@@ -360,7 +366,12 @@ bb plugin rpc call kata-task-view view --input-file /tmp/tab.json --json
 
 Mission control calls `replyStatus` (no input) to learn whether a reply can go
 out now: `{"reply": true}` when writes are on and decision cards are set up. It
-never contacts Kata.
+never contacts Kata. Its card modal then reads a card with `detail` and answers
+it with `reply`, the same calls this page makes, so every rule above applies
+to a reply sent from there. The card's UI and its drafts are shared code
+(`packages/decision-card` in this repository) that both plugins build in; the
+drafts live in one store per page, so a reply started in either page shows,
+with the same request, in the other.
 
 ## Requirements
 

@@ -1,5 +1,6 @@
 import type { z } from "zod";
-import { detailSchema, viewSchema, writeResultSchema, type TaskDetail, type TaskView, type WriteResult } from "../contract.ts";
+import type * as Card from "bb-kata-decision-card/types.ts";
+import { detailSchema, viewSchema, writeResultSchema, type Decision, type DecisionLink, type Item, type TaskDetail, type TaskView, type Writer, type WriteResult } from "../contract.ts";
 
 /**
  * bb caches a read by plugin, method and input, not by plugin build. After an update, a page that
@@ -23,3 +24,14 @@ export const currentWriteResult = (result: unknown): WriteResult => {
   const message = typeof (result as { message?: unknown } | null)?.message === "string" ? (result as { message: string }).message : "The plugin answered in a shape this page does not know.";
   return { status: "unknown", step: null, posted: "unknown", message: `${message} Reload to check what was written.`, fresh: null };
 };
+
+/**
+ * The shared card (bb-kata-decision-card) declares these shapes as plain types, for Mission
+ * control too; this fails to compile when the contract and the card drift apart.
+ */
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+type CardShapesMatch = [
+  Same<Decision, Card.Decision>, Same<DecisionLink, Card.DecisionLink>, Same<Writer, Card.Writer>, Same<WriteResult, Card.WriteResult>,
+  Item extends Card.CardItem ? true : false,
+];
+export const cardShapesMatch: CardShapesMatch = [true, true, true, true, true];

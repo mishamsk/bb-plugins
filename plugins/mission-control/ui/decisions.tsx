@@ -1,11 +1,7 @@
-import { UrlLink } from "@get-bb/plugin-sdk/app";
 import type { DecisionEntry } from "../contract.ts";
 import { cx } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { Panel } from "./primitives.tsx";
-
-/** The task view's detail for one decision card; null when that plugin is missing (or, for Reply, cannot reply now). */
-export type ReplyLink = ((ref: string) => string) | null;
 
 type Group = { key: string; title: string; lane: DecisionEntry["lane"]; entries: DecisionEntry[] };
 
@@ -36,34 +32,31 @@ export function NeedsYouTag({ count }: { count: number }) {
   </span>;
 }
 
-function DecisionCard({ entry, replyHref, openHref }: { entry: DecisionEntry; replyHref: ReplyLink; openHref: ReplyLink }) {
-  const reply = replyHref ? replyHref(entry.ref) : null;
-  const open = openHref ? openHref(entry.ref) : null;
+function DecisionCard({ entry, canReply, onReview }: { entry: DecisionEntry; canReply: boolean; onReview: (entry: DecisionEntry) => void }) {
   return <li className="px-4 py-3">
     <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
       <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider text-foreground">Decision</span>
-      {entry.url ? <UrlLink href={entry.url} className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground hover:text-foreground hover:underline">{entry.ref}<Glyph name="external" className="size-3" /></UrlLink>
-        : <span className="font-mono text-[11px] text-muted-foreground">{entry.ref}</span>}
+      <span className="font-mono text-[11px] text-muted-foreground">{entry.ref}</span>
     </div>
     <p className="text-[15px] font-medium leading-snug text-foreground wrap-anywhere">{entry.question ?? entry.title}</p>
     {entry.question ? <p className="mt-0.5 text-xs text-muted-foreground wrap-anywhere">{entry.title}</p> : null}
     <div className="mt-2">
-      {reply
-        ? <a href={reply} className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:py-1.5 sm:text-xs">
-          Reply<span aria-hidden>→</span>
-        </a>
-        : open ? <a href={open} className="inline-flex min-h-11 items-center text-xs text-foreground hover:underline sm:min-h-0">Open card</a>
-        : entry.url ? <UrlLink href={entry.url} className="inline-flex min-h-11 items-center text-xs text-foreground hover:underline sm:min-h-0">Open card</UrlLink> : null}
+      <button type="button" onClick={() => onReview(entry)} aria-haspopup="dialog" data-card={entry.ref}
+        className={cx("inline-flex min-h-11 items-center gap-1.5 rounded-md px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:py-1.5 sm:text-xs",
+          canReply ? "bg-primary text-primary-foreground hover:opacity-90" : "border border-border bg-card text-foreground hover:bg-surface-raised")}>
+        {canReply ? "Review & reply" : "Review card"}
+      </button>
     </div>
   </li>;
 }
 
 /**
- * Decision cards that need the user, grouped as "Needs you · N" per initiative. Reply opens the
- * card in the Kata task view, whose reply box writes the answer; this plugin writes nothing. When
- * the task view cannot reply now, Open card opens it there (or in Kata) instead.
+ * Decision cards that need the user, grouped as "Needs you · N" per initiative. Review & reply
+ * opens the card in a modal over the board, read and answered through the Kata task view's RPCs;
+ * this plugin writes nothing. When the task view cannot reply now, the button reads Review card
+ * and the modal is read-only.
  */
-export function NeedsYouList({ decisions, replyHref, openHref, partial }: { decisions: DecisionEntry[]; replyHref: ReplyLink; openHref: ReplyLink; partial: boolean }) {
+export function NeedsYouList({ decisions, canReply, onReview, partial }: { decisions: DecisionEntry[]; canReply: boolean; onReview: (entry: DecisionEntry) => void; partial: boolean }) {
   const groups = groupDecisions(decisions);
   return <Panel className="overflow-hidden">
     {partial ? <p className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs text-warning-text">
@@ -75,7 +68,7 @@ export function NeedsYouList({ decisions, replyHref, openHref, partial }: { deci
         {group.lane === "next" ? <span className="rounded border border-border px-1.5 text-[10px] uppercase tracking-wider text-muted-foreground">Next</span> : null}
         <span className="ml-auto shrink-0 text-[11px] font-medium text-destructive-text">Needs you · {group.entries.length}</span>
       </div>
-      <ul className="divide-y divide-border border-t border-border">{group.entries.map(entry => <DecisionCard key={entry.id} entry={entry} replyHref={replyHref} openHref={openHref} />)}</ul>
+      <ul className="divide-y divide-border border-t border-border">{group.entries.map(entry => <DecisionCard key={entry.id} entry={entry} canReply={canReply} onReview={onReview} />)}</ul>
     </section>)}
   </Panel>;
 }

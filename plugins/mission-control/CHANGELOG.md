@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0
+
+Author: @mishamsk
+
+- Open a decision card in a modal over the board (full screen on a phone) with **Review & reply**, instead of sending you to the Kata task view: the whole card (question, options, recommendation, links, description, comments) and its reply box. The modal reads and answers the card through the Kata task view's own `detail` and `reply` RPCs, so there is still one write path; after a reply the board reads Kata again and the answered card leaves Needs you. Esc, the close button or a click outside closes it; focus stays inside and returns to the card's button.
+- Share the card's UI and its drafts with the Kata task view (`packages/decision-card`): a draft typed in the modal survives closing it, and shows in the task view too.
+- When the task view cannot reply, the button reads **Review card** and the modal is read-only; without the task view it shows the board's copy of the question and says why.
+- Drop the Kata website link from each card's ref. The modal keeps only a small, labelled **Open in Kata web UI ↗**, beside **Open in Tasks**.
+
 ## 0.3.0
 
 Author: @mishamsk
