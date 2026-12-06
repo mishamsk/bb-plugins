@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+Author: @mishamsk
+
+- Stop Recent, and By initiative with closed children, from always warning that Kata cut a list off once a project has more than 200 closed items. Kata marks every list longer than the row limit as cut off; Recent now reports a cut only when its last row was updated inside the `recentDays` window, the only case where closes in the window can be missing.
+
 ## 0.1.1
 
 Author: @mishamsk

@@ -295,9 +295,11 @@ export default async function plugin(bb: BbPluginApi) {
         else if (issue.updated_at === null || inWindow(issue.updated_at)) out.undated += 1;
       }
       // Rows come newest updated first, and an item is closed no later than its last update: a
-      // full page whose last row was updated in the window may leave closes in the window out.
+      // list cut off (by Kata, or full at the limit) whose last row was updated in the window may
+      // leave closes in the window out. Kata marks every list with more rows than the limit as
+      // truncated, so a cut whose last row is older than the window misses nothing.
       const last = list.issues.at(-1);
-      if (list.truncated || (list.issues.length >= RECENT_LIMIT && last && (last.updated_at === null || inWindow(last.updated_at)))) out.truncated = true;
+      if ((list.truncated || list.issues.length >= RECENT_LIMIT) && (!last || last.updated_at === null || inWindow(last.updated_at))) out.truncated = true;
     }
     const complete = !out.truncated && out.auditFailed.length === 0 && out.undated === 0 && out.projects.error === null;
     return { value: out, complete };

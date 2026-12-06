@@ -179,7 +179,9 @@ if (words === "projects list") {
         issue("acme#c2", { title: "Dropped idea", status: "closed", updated_at: daysAgo(1) }),
         issue("acme#c3", { title: "Undated close", status: "closed", updated_at: daysAgo(1) })]
       : [];
-    print({ issues: closed, complete: true });
+    // Kata marks a list with more rows than --limit as truncated; this cut ends before the window.
+    if (project === "tools") print({ issues: [issue("tools#c9", { title: "Older work", status: "closed", closed_reason: "done", closed_at: daysAgo(30), updated_at: daysAgo(30) })], truncated: true, complete: false });
+    else print({ issues: closed, complete: true });
   } else if (project === "plans") {
     print({ issues: initiatives.filter(item => metas.every(meta => { const [key, value] = meta.split("="); return item.metadata[key] === value; })), complete: true });
   } else {
