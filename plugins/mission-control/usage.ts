@@ -66,8 +66,17 @@ export function usageMachineAllowed(resource: Resource, machines: readonly Usage
   const own = machines.filter(entry => entry.provider === provider);
   const applicable = own.length > 0 ? own : machines.filter(entry => entry.provider === null);
   if (applicable.length === 0) return true;
-  const names = [resource.scope.hostId, resource.scope.hostName, resource.scope.label].filter(Boolean).map(name => name!.toLowerCase());
-  return applicable.some(entry => names.includes(entry.machine));
+  return applicable.some(entry => machineMatches(resource, entry));
+}
+
+const machineMatches = (resource: Resource, entry: UsageMachine) => entry.valid && resource.scope?.kind === "host"
+  && (entry.provider === null || entry.provider === resource.providerId.toLowerCase())
+  && [resource.scope.hostId, resource.scope.hostName, resource.scope.label].some(name => name?.toLowerCase() === entry.machine);
+
+/** usageMachines entries that are invalid or match no listed machine, as messages for the page. */
+function unmatchedEntries(resources: readonly Resource[], machines: readonly UsageMachine[]): string[] {
+  return machines.filter(entry => !resources.some(resource => machineMatches(resource, entry)))
+    .map(entry => maskEmails(entry.valid ? `usageMachines: "${entry.raw}" matches no machine` : `usageMachines: "${entry.raw}" is not valid`));
 }
 
 const accountKeyOf = (reading: Reading) => reading.result?.accountKey ?? reading.resource.accountKey ?? null;
@@ -160,13 +169,16 @@ export async function readProviderUsage(sdk: Sdk, refresh: boolean, signal: Abor
   const listed = await mapLimit(pluginIds, 4, async pluginId => {
     try {
       const { resources } = await sdk.plugins.callRpc({ pluginId, method: LIST, input: {}, outputSchema: listSchema, signal });
-      return resources.filter(resource => usageMachineAllowed(resource, machines)).map(resource => ({ pluginId, resource }));
+      return resources.map(resource => ({ pluginId, resource }));
     } catch (error) {
       errors.push(maskEmails(`${pluginId}: ${error instanceof Error ? error.message : String(error)}`));
       return [];
     }
   });
-  const readings = await mapLimit(listed.flat(), 6, async ({ pluginId, resource }): Promise<Reading> => {
+  const all = listed.flat();
+  const selected = all.filter(({ resource }) => usageMachineAllowed(resource, machines));
+  errors.push(...unmatchedEntries(all.map(({ resource }) => resource), machines));
+  const readings = await mapLimit(selected, 6, async ({ pluginId, resource }): Promise<Reading> => {
     try {
       const result = await sdk.plugins.callRpc({ pluginId, method: GET, input: { resourceId: resource.id, refresh }, outputSchema: getSchema, signal });
       return { pluginId, resource, result, error: null };
@@ -174,5 +186,5 @@ export async function readProviderUsage(sdk: Sdk, refresh: boolean, signal: Abor
       return { pluginId, resource, result: null, error: error instanceof Error ? error.message : String(error) };
     }
   });
-  return { ...mergeReadings(readings), errors, fetchedAt: Date.now() };
+  return { ...mergeReadings(readings), errors, filteredOut: all.length - selected.length, fetchedAt: Date.now() };
 }

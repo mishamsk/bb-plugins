@@ -150,8 +150,11 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
     ["One", "ok", ["Beta"], [], [10]],
     ["Two", "ok", ["Alpha"], [], [10]],
   ]);
-  await harness.behavior.setSettings({ usageMachines: "host_a" });
-  assert.deepEqual(cards(await harness.behavior.callRpc("providerUsage", { refresh: false }) as ProviderUsage).map(card => card[0]), ["Two"]);
+  // An entry that matches nothing is reported; one that selects no machine of a provider hides it.
+  await harness.behavior.setSettings({ usageMachines: "host_a,nowhere" });
+  const selected = await harness.behavior.callRpc("providerUsage", { refresh: false }) as ProviderUsage;
+  assert.deepEqual([cards(selected).map(card => card[0]), selected.errors, selected.filteredOut], [["Two"], ['usageMachines: "nowhere" matches no machine'], 5]);
+  await assert.rejects(harness.behavior.setSettings({ usageMachines: "one:" }));
   // A read still running when usageMachines changes answers with the new selection.
   let open!: () => void;
   usageGate = new Promise(resolve => { open = resolve; });

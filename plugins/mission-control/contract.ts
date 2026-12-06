@@ -127,6 +127,8 @@ export const providerUsageSchema = z.object({
   /** Failed readings that name no account, or one that cannot be told apart. */
   notices: z.array(z.object({ providerId: z.string(), label: z.string(), machine: z.string(), message: z.string().nullable() }).strict()),
   errors: z.array(z.string()),
+  /** Accounts left out because usageMachines does not select their machine. */
+  filteredOut: z.number(),
   fetchedAt: z.number(),
 }).strict();
 export type ProviderUsage = z.infer<typeof providerUsageSchema>;

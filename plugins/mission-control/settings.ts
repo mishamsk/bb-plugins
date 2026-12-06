@@ -19,6 +19,9 @@ const machinesSchema = z.string().refine(value => {
   try { return machineListSchema.safeParse(JSON.parse(value || "[]")).success; } catch { return false; }
 }, 'Use a JSON list with unique labels, such as [{"label":"Laptop","rexHost":"laptop"}]');
 
+const usageMachinesSchema = z.string().refine(value => parseUsageMachines(value).every(entry => entry.valid),
+  "Use machine ids or names, or provider:machine, separated by commas");
+
 /** KATA_SERVER forms kata accepts: an http(s) URL, `unix:///absolute/path`, or `host:port`. */
 const serverSchema = z.string().refine(value => !value.trim() || /^(https?:\/\/\S+|unix:\/\/\/\S+|[\w.-]+:\d+)$/.test(value.trim()),
   "Use an http(s):// URL, unix:///absolute/path/to/socket or host:port");
@@ -54,7 +57,7 @@ export const settingsDescriptors = {
   triageStageValue: text("Triage stage value", "Stage value of ideas waiting for triage."),
   decayKey: text("Decay key", "Metadata key set on decay candidates."),
 
-  usageMachines: text("Usage machines", "Comma-separated bb machines to read provider usage from, by id or name. Prefix an entry with a provider id, as in claude-code:<machine>, to limit only that provider. Empty reads every machine."),
+  usageMachines: { ...text("Usage machines", "Comma-separated bb machines to read provider usage from, by id or name. Prefix an entry with a provider id, as in claude-code:<machine>, to limit only that provider. Empty reads every machine."), experimental_schema: usageMachinesSchema },
 
   cacheSeconds: { type: "number", label: "Cache (seconds)", description: "How long Kata, bb and usage data are cached.", default: 60, experimental_schema: seconds(5, 3600) },
   rexExecutable: { type: "string", label: "Rex executable", description: "Path to rex. A bare name is looked up on PATH, then in Rex's usual install locations.", default: "rex" },
@@ -134,13 +137,18 @@ export function missingKataSettings(config: Config): string[] {
 }
 
 /** A usage machine entry: `machine` applies to every provider, `provider:machine` to one. */
-export type UsageMachine = { provider: string | null; machine: string };
+export type UsageMachine = { raw: string; provider: string | null; machine: string; valid: boolean };
 
+/**
+ * Parse `usageMachines`. Only blank input reads every machine: an invalid entry (`provider:` or
+ * `:machine`) stays in the list, applies to every provider and matches nothing, and is reported.
+ */
 export function parseUsageMachines(value: unknown): UsageMachine[] {
-  return commaList(value).map(entry => {
-    const colon = entry.indexOf(":");
-    return colon > 0
-      ? { provider: entry.slice(0, colon).trim().toLowerCase(), machine: entry.slice(colon + 1).trim().toLowerCase() }
-      : { provider: null, machine: entry.toLowerCase() };
-  }).filter(entry => entry.machine);
+  return commaList(value).map(raw => {
+    const colon = raw.indexOf(":");
+    if (colon < 0) return { raw, provider: null, machine: raw.toLowerCase(), valid: true };
+    const provider = raw.slice(0, colon).trim().toLowerCase();
+    const machine = raw.slice(colon + 1).trim().toLowerCase();
+    return provider && machine ? { raw, provider, machine, valid: true } : { raw, provider: null, machine: "", valid: false };
+  });
 }
