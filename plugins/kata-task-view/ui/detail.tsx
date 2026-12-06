@@ -31,13 +31,14 @@ function Composer({ item, features, now }: { item: Item; features: TaskView["fea
   const fieldId = useId();
   useEffect(() => { setConfirming(false); }, [item.ref]);
   const actor = features.writeActor!;
-  const block = sendBlock(draft, now);
+  const scope = features.writeScope!;
+  const block = sendBlock(draft, now, scope);
   const ready = draft.body.trim().length > 0 && busy === null && block === null;
 
   const send = (kind: "comment" | "resolve") => {
-    void writes.send(item.ref, kind, ({ body, requestId }) => kind === "comment"
-      ? rpc.call("comment", { ref: item.ref, body, requestId })
-      : rpc.call("resolve", { ref: item.ref, body, requestId, revision: item.revision ?? 0, attention: item.attention!, message: item.attentionMessage }))
+    void writes.send(item.ref, kind, scope, ({ body, requestId }) => kind === "comment"
+      ? rpc.call("comment", { ref: item.ref, body, requestId, scope })
+      : rpc.call("resolve", { ref: item.ref, body, requestId, scope, revision: item.revision ?? 0, attention: item.attention!, message: item.attentionMessage }))
       .finally(() => setConfirming(false));
   };
 
@@ -51,6 +52,7 @@ function Composer({ item, features, now }: { item: Item; features: TaskView["fea
     {block ? <div className="rounded-lg border border-warning/40 p-3 text-xs text-warning-text" role="group" aria-label="Check before sending">
       <p>{block === "mismatch"
         ? "An earlier version of this reply was already posted under the same request, so Kata will not take this text under it."
+        : block === "scope" ? "This reply may already be posted under other Kata settings (another server, token or actor), and Kata here cannot tell, so sending it again could post it twice."
         : "This reply may already be posted, and Kata keeps its record of the request for only seven days, so sending it again could post it twice."}
       {" "}Reload and check the comments, then start a new reply to send this text, or discard it.</p>
       <div className="mt-2 flex gap-2">
@@ -64,7 +66,7 @@ function Composer({ item, features, now }: { item: Item; features: TaskView["fea
       <ol className="list-decimal space-y-1 pl-4 text-muted-foreground">
         <li>A comment on <code className="font-mono text-foreground">{item.ref}</code> as <code className="font-mono text-foreground">{actor}</code>.</li>
         <li>Clear <code className="font-mono text-foreground">{features.attentionKey}</code> (now <code className="font-mono text-foreground">{item.attention}</code>), only if the item is still at revision {item.revision ?? "?"}.</li>
-        {item.attentionMessage && features.attentionMessageKey ? <li>Clear <code className="font-mono text-foreground">{features.attentionMessageKey}</code>, only if it still holds the message shown.</li> : null}
+        {features.attentionMessageKey ? <li>Clear <code className="font-mono text-foreground">{features.attentionMessageKey}</code>, if it is set, only if it still holds the value read.</li> : null}
       </ol>
       <p className="mt-2 text-muted-foreground">If the item changed since you opened it, nothing is cleared.</p>
       <div className="mt-3 flex gap-2">

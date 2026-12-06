@@ -97,6 +97,8 @@ export const viewSchema = z.object({
     attentionKey: z.string().nullable(),
     attentionMessageKey: z.string().nullable(),
     recentDays: z.number(),
+    /** Where and as whom writes land; writes send it back and run only under it. Null when read-only. */
+    writeScope: z.string().nullable(),
   }).strict(),
   items: z.array(itemSchema),
   initiatives: z.array(initiativeNodeSchema),
@@ -133,8 +135,12 @@ export const writeResultSchema = z.object({
   /** Whether the comment reached Kata; `unknown` when Kata did not answer the comment itself. */
   posted: z.enum(["yes", "no", "unknown"]),
   message: z.string(),
-  /** Kata already holds a different comment under this request id: an earlier version was posted. */
-  mismatch: z.literal(true).optional(),
+  /**
+   * Why this request id cannot be sent again until you check the comments: Kata holds an earlier
+   * version under it (`mismatch`), it was first sent too long ago for Kata to remember it
+   * (`expired`), or under other Kata settings (`scope`).
+   */
+  reconcile: z.enum(["expired", "mismatch", "scope"]).optional(),
   /** The item's attention as last read from Kata, when it was read. */
   fresh: z.object({ revision: z.number(), attention: z.string().nullable(), attentionMessage: z.string().nullable() }).strict().nullable(),
 }).strict();
@@ -144,6 +150,14 @@ const refInput = z.string().regex(/^[A-Za-z0-9][\w.-]*#[A-Za-z0-9]+$/, "Use a Ka
 const bodyInput = z.string().max(20_000).refine(value => value.trim().length > 0, "Write a comment");
 /** Reused when retrying the same write, so Kata posts the comment once. */
 const requestIdInput = z.string().regex(/^[A-Za-z0-9-]{8,64}$/);
+/** The view's `features.writeScope`: the write runs only if the settings still give it. */
+const scopeInput = z.string().min(1).max(64);
+
+/**
+ * Kata remembers an idempotency key for seven days. A retry after that could post the reply a
+ * second time, so retries of a request id stop a day early, counted from its first send.
+ */
+export const RECEIPT_RETRY_MS = 6 * 86_400_000;
 
 /** `null` (what `bb plugin rpc call` sends without an input file) reads the cache. */
 const viewInput = z.object({
@@ -173,13 +187,13 @@ export const rpcContract = defineRpcContract({
   },
   comment: {
     experimental_description: "Post a comment as the configured write actor on an item flagged for attention.",
-    input: z.object({ ref: refInput, body: bodyInput, requestId: requestIdInput }).strict(),
+    input: z.object({ ref: refInput, body: bodyInput, requestId: requestIdInput, scope: scopeInput }).strict(),
     output: writeResultSchema,
   },
   resolve: {
     experimental_description: "Post a comment and clear the item's attention flag and message, only if the item has not changed since it was read.",
     input: z.object({
-      ref: refInput, body: bodyInput, requestId: requestIdInput,
+      ref: refInput, body: bodyInput, requestId: requestIdInput, scope: scopeInput,
       /** The revision, attention value and message the user saw. */
       revision: z.number().int().nonnegative(), attention: z.string().min(1), message: z.string().nullable(),
     }).strict(),

@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { certainlyNotWritten, KataClient, KataConnections, KataError, writeArgs, type KataSettings } from "../kata.ts";
+import { certainlyNotWritten, kataFailure, KataClient, KataConnections, KataError, writeArgs, type KataSettings } from "../kata.ts";
 
 const fakeKata = fileURLToPath(new URL("./fixtures/fake-kata.mjs", import.meta.url));
 const settings = (env: Record<string, string> = {}): KataSettings => ({
@@ -45,23 +45,36 @@ test("only the allowed kata commands run, and writes only as the write actor", a
   assert.deepEqual(calls.at(-1), ["comment", "acme#a1", "--body=--looks like a flag", "--as", "tester", "--idempotency-key", "bb-ktv-12345678", "--json"]);
 });
 
-test("a failed write counts as not written only when it certainly never reached Kata", () => {
+test("a failed write counts as not written only when kata's raw output says it never reached Kata", () => {
+  const envelope = (code: number, kind: string, message: string) => JSON.stringify({ error: { code: kind, message, exit_code: code } });
   const notSent = [
     new KataError("refused", "not allowed"),
-    new KataError("conflict", "revision mismatch", 5),
-    new KataError("failed", "invalid flag", 2),
-    new KataError("daemon_unavailable", "kata timed out while connecting to the daemon", 7),
-    new KataError("daemon_unavailable", "selected daemon refused the connection", 7),
+    kataFailure(5, envelope(5, "conflict", "revision mismatch")),
+    kataFailure(2, "invalid flag"),
+    kataFailure(7, envelope(7, "daemon_unavailable", "kata timed out while connecting to the daemon")),
+    kataFailure(7, envelope(7, "daemon_unavailable", "selected daemon refused the connection")),
   ];
   const mayHaveLanded = [
-    new KataError("daemon_unavailable", "timed out awaiting response headers", 7),
+    kataFailure(7, envelope(7, "daemon_unavailable", "timed out awaiting response headers")),
     new KataError("daemon_unavailable", "kata did not answer within 20s"),
-    new KataError("failed", "internal error", 1),
+    kataFailure(1, "internal error"),
     new KataError("failed", "kata comment printed output that is not JSON"),
     new Error("socket hang up"),
+    kataFailure(7, envelope(7, "daemon_unavailable", "kata timed out while connecting to the daemon; mutation result may be unknown")),
+    // Regression: classified before redaction, so a configured value such as "mutation" cannot hide the marker.
+    kataFailure(7, envelope(7, "daemon_unavailable", "kata timed out while connecting to the daemon; mutation result may be unknown"), { secrets: ["mutation"] }),
+    // A connect timeout in a preamble does not make a response timeout "not sent".
+    kataFailure(7, `retrying after: timed out while connecting\n${envelope(7, "daemon_unavailable", "timed out awaiting response headers")}`),
   ];
   assert.deepEqual(notSent.map(certainlyNotWritten), notSent.map(() => true));
   assert.deepEqual(mayHaveLanded.map(certainlyNotWritten), mayHaveLanded.map(() => false));
+});
+
+test("the plugin's own errors are never withheld, even with a short configured value", async () => {
+  const client = new KataClient({ ...settings({ FAKE_KATA_FLAG: "at" }), kata: { ...settings({ FAKE_KATA_FLAG: "at" }).kata, executable: "/nonexistent/kata" } }, new KataConnections());
+  const error = await client.run(["show", "acme#a1", "--json"]).catch((caught: unknown) => caught);
+  assert.ok(error instanceof KataError && error.kind === "executable_missing");
+  assert.match(error.message, /kata was not found at "\/nonexistent\/kata"/);
 });
 
 test("kata diagnostics from a write never keep any part of an inherited token", async () => {

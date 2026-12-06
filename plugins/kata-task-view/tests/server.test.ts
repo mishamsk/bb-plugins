@@ -19,7 +19,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
     pluginId: "kata-task-view",
     settings: {
       kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example",
-      kataEnv: `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}`,
+      kataEnv: `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}; FAKE_KATA_WORD=mutation`,
       excludedProjects: "plans", excludedLabels: "scratch", initiativeProject: "plans", initiativeLabel: "initiative",
       laneKey: "lane", initiativeLaneValues: "now,next", threadKey: "thread",
       attentionKey: "attention", attentionValues: "needs-help,stuck", attentionMessageKey: "attention_msg", somedayKey: "someday",
@@ -39,7 +39,8 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   const ready = await view("ready");
   assert.equal(ready.state, "ok");
   assert.deepEqual(ready.items.map(item => [item.ref, item.blockedBy.length]), [["acme#a4", 0]]);
-  assert.deepEqual(ready.features, { attention: true, someday: true, initiatives: true, writeActor: "tester", attentionKey: "attention", attentionMessageKey: "attention_msg", recentDays: 7 });
+  const scope = ready.features.writeScope!;
+  assert.deepEqual(ready.features, { attention: true, someday: true, initiatives: true, writeActor: "tester", attentionKey: "attention", attentionMessageKey: "attention_msg", recentDays: 7, writeScope: scope });
 
   const progress = await view("in-progress");
   assert.deepEqual(progress.items.map(item => [item.ref, item.owner, item.initiative?.title]), [["tools#t1", "bo", "Faster onboarding"], ["acme#a1", "ana", "Faster onboarding"]]);
@@ -74,7 +75,8 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
 
   // Comment, then Resolve with what the page showed. A comment leaves the revision as it was, so
   // the revision shown guards the first clear and the revision that clear returns guards the second.
-  const call = async (method: string, input: Record<string, unknown>) => await harness.behavior.callRpc(method, input) as WriteResult;
+  // Writes send back the write scope the page showed.
+  const call = async (method: string, input: Record<string, unknown>) => await harness.behavior.callRpc(method, { scope, ...input }) as WriteResult;
   assert.equal((await call("comment", { ref: "acme#a1", body: "Friday it is.", requestId: "req-0001" })).status, "ok");
   const shown = (await harness.behavior.callRpc("detail", { ref: "acme#a1" }) as TaskDetail).item!;
   assert.deepEqual([shown.revision, shown.attention], [7, "needs-help"]);
@@ -127,7 +129,8 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   assert.deepEqual(writesSince(before), ["comment acme#a1 --body=Done. --as", "meta unset acme#a1 attention"]);
 
   // Regression: when Kata's diagnostic says the mutation may have landed, the outcome stays
-  // unknown and the connect-timeout retry does not run.
+  // unknown and the connect-timeout retry does not run, even though a kataEnv value ("mutation")
+  // is redacted from the diagnostic: the outcome is read before redaction.
   flag(60);
   writeFileSync(join(dir, "maybe"), "");
   before = logLines(kataLog).length;
@@ -147,8 +150,49 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   flag(80);
   assert.equal((await call("comment", { ref: "acme#a1", body: "First.", requestId: "req-0009" })).status, "ok");
   const mismatch = await call("comment", { ref: "acme#a1", body: "Second.", requestId: "req-0009" });
-  assert.deepEqual([mismatch.status, mismatch.posted, mismatch.mismatch], ["error", "no", true]);
+  assert.deepEqual([mismatch.status, mismatch.posted, mismatch.reconcile], ["error", "no", "mismatch"]);
   assert.equal((await call("comment", { ref: "acme#a1", body: "First.", requestId: "req-0009" })).status, "ok");
+
+  // Regression: a message of only spaces is still cleared, with its raw value as the guard.
+  writeFileSync(join(dir, "state.json"), JSON.stringify({ revision: 75, metadata: { attention: "stuck", attention_msg: "   " } }));
+  before = logLines(kataLog).length;
+  const blank = await call("resolve", { ref: "acme#a1", body: "Done.", requestId: "req-0016", revision: 75, attention: "stuck", message: null });
+  assert.deepEqual([blank.status, state().metadata], ["ok", {}]);
+  assert.deepEqual(logLines(kataLog).slice(before).map(entry => entry.args).filter(isWrite).at(-1),
+    ["meta", "unset", "acme#a1", "attention_msg", "--if-match", "76", "--if-value=   ", "--as", "tester", "--json"]);
+
+  // Regression: the comment RPC refuses a request id first sent more than six days ago, as
+  // Kata may have forgotten it, without launching kata.
+  flag(85);
+  const receipts = await bb.storage.kv.get<Record<string, unknown>>("receipts:v1") ?? {};
+  await bb.storage.kv.set("receipts:v1", { ...receipts, "req-old1": { at: Date.now() - 7 * 86_400_000, scope } });
+  const expired = await call("comment", { ref: "acme#a1", body: "Old.", requestId: "req-old1" });
+  assert.deepEqual([expired.status, expired.posted, expired.reconcile], ["error", "no", "expired"]);
+  assert.equal(logLines(kataLog).some(entry => entry.args.includes("bb-ktv-req-old1")), false);
+
+  // Regression: writes queued while the settings change to another target write nothing: the
+  // one waiting in kata's queue is stopped at launch, the one behind it never starts there.
+  writeFileSync(join(dir, "slow"), "");
+  before = logLines(kataLog).length;
+  const blocking = view("ready", { refresh: true }).catch(() => null);
+  while (!logLines(kataLog).slice(before).some(entry => entry.args[0] === "ready")) await delay(10);
+  const first = call("comment", { ref: "acme#a1", body: "As tester.", requestId: "req-0012" });
+  const second = call("comment", { ref: "acme#a1", body: "Also as tester.", requestId: "req-0013" });
+  await delay(100);
+  await harness.behavior.setSettings({ writeActor: "bob" });
+  rmSync(join(dir, "slow"));
+  assert.deepEqual((await Promise.all([first, second])).map(result => [result.status, result.posted]), [["error", "no"], ["error", "no"]]);
+  await blocking;
+  assert.equal(logLines(kataLog).some(entry => entry.args.includes("bob") || entry.args.includes("bb-ktv-req-0012") || entry.args.includes("bb-ktv-req-0013")), false);
+  await harness.behavior.setSettings({ writeActor: "tester" });
+
+  // Regression: a request id that reached Kata under one target is never sent under another.
+  await harness.behavior.setSettings({ kataAuthToken: "other-token" });
+  const otherScope = (await view("blocked")).features.writeScope;
+  assert.notEqual(otherScope, scope);
+  const moved = await call("comment", { ref: "acme#a1", body: "First.", requestId: "req-0009", scope: otherScope });
+  assert.deepEqual([moved.status, moved.posted, moved.reconcile], ["error", "no", "scope"]);
+  await harness.behavior.setSettings({ kataAuthToken: null });
 
   // Regression: a write queued behind a slow read does not launch once writes are turned off.
   writeFileSync(join(dir, "slow"), "");

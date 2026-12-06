@@ -131,11 +131,11 @@ const EMPTY: Record<Tab, { title: string; hint: string }> = {
 
 /** Empty, but the reads could not establish the whole list: say only what they found. */
 const EMPTY_INCOMPLETE: Record<Tab, { title: string; hint: string }> = {
-  ready: { title: "No ready work found", hint: "Kata cut the list off, so some may be missing; see the warning above." },
-  "in-progress": { title: "No claimed work found", hint: "Kata cut the list off, so some may be missing; see the warning above." },
-  blocked: { title: "No blocked work found", hint: "Kata cut the list off, so some may be missing; see the warning above." },
-  initiatives: { title: "No initiatives found", hint: "Kata cut the lane list off, so some may be missing." },
-  recent: { title: "No dated closes found", hint: "Some closed items could not be dated or the list was cut off, so this may not be complete; see the warning above." },
+  ready: { title: "No ready work found", hint: "This list was cut off or is an older copy, so some may be missing; see above." },
+  "in-progress": { title: "No claimed work found", hint: "This list was cut off or is an older copy, so some may be missing; see above." },
+  blocked: { title: "No blocked work found", hint: "This list was cut off or is an older copy, so some may be missing; see above." },
+  initiatives: { title: "No initiatives found", hint: "The lane list was cut off or is an older copy, so some may be missing." },
+  recent: { title: "No dated closes found", hint: "Some closed items could not be dated, or the list was cut off or is an older copy, so this may not be complete; see above." },
 };
 
 /** Whether the open and (when shown) recently closed reads behind the initiative children are whole. */
@@ -224,7 +224,7 @@ export function TaskViewPage({ subPath }: PluginNavPanelProps) {
   } else if (route.tab === "initiatives") {
     const lanesCut = !data.complete;
     const [title, hint] = data.state === "error" ? ["Initiatives are unavailable", "Kata could not be read."]
-      : route.filter ? (lanesCut ? ["This initiative was not found", "Kata cut the lane list off, so it may still be in a lane."] : ["This initiative is not in the lanes", "It may have moved lanes or closed."])
+      : route.filter ? (lanesCut ? ["This initiative was not found", "The lane list was cut off or is an older copy, so it may still be in a lane."] : ["This initiative is not in the lanes", "It may have moved lanes or closed."])
       : [(lanesCut ? EMPTY_INCOMPLETE : EMPTY).initiatives.title, (lanesCut ? EMPTY_INCOMPLETE : EMPTY).initiatives.hint];
     body = nodes.length === 0
       ? <EmptyState icon={data.state === "error" ? "warning" : "inbox"} title={title}>{hint}</EmptyState>

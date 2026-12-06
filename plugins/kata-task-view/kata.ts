@@ -166,24 +166,33 @@ export class KataError extends Error {
   readonly exitCode: number | null;
   /** The code in kata's error envelope, such as `idempotency_mismatch`. */
   readonly code: string | null;
-  constructor(kind: KataErrorKind, message: string, exitCode: number | null = null, code: string | null = null) {
+  /** kata said a mutation may have reached the daemon ("mutation result may be unknown"). */
+  readonly maybeSent: boolean;
+  /** kata could not connect, so nothing was sent: it timed out connecting, or was refused. */
+  readonly connect: "timeout" | "refused" | null;
+  constructor(kind: KataErrorKind, message: string, exitCode: number | null = null, code: string | null = null,
+    signals: { maybeSent?: boolean; connect?: "timeout" | "refused" | null } = {}) {
     super(message);
     this.kind = kind;
     this.exitCode = exitCode;
     this.code = code;
+    this.maybeSent = signals.maybeSent ?? false;
+    this.connect = signals.connect ?? null;
     this.name = "KataError";
   }
 }
 
+const copyOf = (error: KataError) => new KataError(error.kind, error.message, error.exitCode, error.code, { maybeSent: error.maybeSent, connect: error.connect });
+
 /** kata's marker for a mutation that may have reached the daemon before the failure. */
 const MAYBE_SENT = /mutation result may be unknown/i;
-/** kata timed out connecting, before sending anything. */
+/** kata timed out connecting, before sending anything; read from kata's error line only. */
 const CONNECT_TIMEOUT = /timed out while connecting/i;
 const CONNECT_REFUSED = /connection refused|refused the connection/i;
 
 /** Kata already holds a different comment under this idempotency key (kept for seven days). */
 export function isIdempotencyMismatch(error: unknown): boolean {
-  return error instanceof KataError && (error.code === "idempotency_mismatch" || /idempotency_mismatch/.test(error.message));
+  return error instanceof KataError && error.code === "idempotency_mismatch";
 }
 
 /** kata answered with a usage, validation, not-found, conflict or confirmation error: the daemon did nothing. */
@@ -198,10 +207,10 @@ const ANSWERED_EXIT_CODES = new Set([2, 3, 4, 5, 6]);
 export function certainlyNotWritten(error: unknown): boolean {
   if (!(error instanceof KataError)) return false;
   // kata adds this to any failure after a mutation may have reached the daemon, whatever else it says.
-  if (MAYBE_SENT.test(error.message)) return false;
+  if (error.maybeSent) return false;
   if (error.kind === "refused" || error.kind === "executable_missing" || error.kind === "conflict") return true;
   if (error.exitCode !== null && ANSWERED_EXIT_CODES.has(error.exitCode)) return true;
-  return error.kind === "daemon_unavailable" && (CONNECT_TIMEOUT.test(error.message) || CONNECT_REFUSED.test(error.message));
+  return error.kind === "daemon_unavailable" && error.connect !== null;
 }
 
 export type ListFilters = {
@@ -486,7 +495,7 @@ export class KataClient {
    */
   async run(args: string[], signal?: AbortSignal): Promise<unknown> {
     const config = this.config;
-    if (this.down) throw new KataError(this.down.kind, this.down.message);
+    if (this.down) throw copyOf(this.down);
     try {
       return await this.connections.serial(() => {
         if (this.down) throw this.down;
@@ -496,11 +505,12 @@ export class KataClient {
       if (!(error instanceof Error)) throw error;
       const secrets = effectiveSecrets(this.env(config, false), config.kata.env);
       let failure: KataError;
-      if (error instanceof KataError) failure = new KataError(error.kind, scrub(error.message, secrets, args), error.exitCode, error.code);
+      // A KataError's text is the plugin's own, or kata's output already redacted or withheld.
+      if (error instanceof KataError) failure = error;
       else if (signal?.aborted && (signal.reason as Error | undefined)?.name === "TimeoutError") {
         failure = new KataError("daemon_unavailable", "Kata did not finish reading in time");
       } else if (error.name === "AbortError" || signal?.aborted) throw error;
-      else failure = new KataError("failed", scrub(error.message, secrets, args));
+      else failure = new KataError("failed", redact(error.message, secrets));
       // Once Kata is unavailable, the rest of the run does not wait for it again.
       if (failure.kind === "daemon_unavailable") this.down = failure;
       throw failure;
@@ -521,7 +531,7 @@ export class KataClient {
       // Only a pure connect failure is retried: with kata's "may be unknown" marker the first try
       // may have landed, and a retry could repeat or misreport it.
       const connectTimeout = error instanceof KataError && error.kind === "daemon_unavailable"
-        && CONNECT_TIMEOUT.test(error.message) && !MAYBE_SENT.test(error.message);
+        && error.connect === "timeout" && !error.maybeSent;
       if (!connectTimeout) throw error;
       if (useFallback || configuredGodebug) await pause(RETRY_PAUSE_MS, signal);
       const result = await this.attempt(config, args, !configuredGodebug, signal);
@@ -548,16 +558,8 @@ export class KataClient {
     // A timeout goes first: output cut off by it is still Kata not answering, which stops the run early.
     if (result.timedOut) throw new KataError("daemon_unavailable", `kata did not answer within ${Math.round(config.kata.timeoutMs / 1000)}s`);
     if (result.truncated) throw new KataError("failed", `kata ${args[0]} output was too large or incomplete`);
-    // Only diagnostics are redacted, before anything shortens them; parsed output stays as printed.
-    if (result.code !== 0) {
-      const diagnostic = result.stderr || result.stdout;
-      const secrets = effectiveSecrets(env, config.kata.env);
-      if (holdsShortSecret(diagnostic, secrets)) {
-        const failure = kataFailure(result.code, diagnostic);
-        throw new KataError(failure.kind, withheld(args, diagnostic), result.code, failure.code);
-      }
-      throw kataFailure(result.code, redact(diagnostic, secrets));
-    }
+    // Only diagnostics are redacted, after kata's failure is classified on them; parsed output stays as printed.
+    if (result.code !== 0) throw kataFailure(result.code, result.stderr || result.stdout, { command: commandOf(args), secrets: effectiveSecrets(env, config.kata.env) });
     try {
       return JSON.parse(result.stdout);
     } catch {
@@ -568,18 +570,6 @@ export class KataClient {
 
 /** The kata command, without its values: those may be the user's text. */
 const commandOf = (args: readonly string[]) => (["meta", "audit", "projects"].includes(args[0]!) ? args.slice(0, 2) : args.slice(0, 1)).join(" ");
-/**
- * What is left of a diagnostic that holds a secret too short to redact: the command, and kata's
- * fixed phrases that say whether anything was sent, so the retry and the outcome stay right.
- */
-const withheld = (args: readonly string[], diagnostic: string) => {
-  const phrases = [CONNECT_TIMEOUT.test(diagnostic) ? "timed out while connecting" : null, CONNECT_REFUSED.test(diagnostic) ? "connection refused" : null,
-    MAYBE_SENT.test(diagnostic) ? "mutation result may be unknown" : null].filter(Boolean);
-  return `kata ${commandOf(args)} failed${phrases.length ? ` (${phrases.join("; ")})` : ""}; its diagnostic was withheld because it may contain a credential too short to redact`;
-};
-/** Redact a diagnostic, or drop it when it holds a secret too short to redact. */
-const scrub = (text: string, secrets: string[], args: readonly string[]) => holdsShortSecret(text, secrets) ? withheld(args, text) : redact(text, secrets);
-
 function parseOutput<T>(schema: z.ZodType<T>, raw: unknown, command: string): T {
   const parsed = schema.safeParse(raw);
   if (!parsed.success) throw new KataError("failed", `kata ${command} printed JSON in an unexpected shape`);
@@ -591,19 +581,38 @@ export function connectSeconds(timeoutMs: number): number {
   return Math.max(1, Math.min(5, Math.floor(timeoutMs / 2000)));
 }
 
-/** Map kata's error envelope (`{"error":{code,message,exit_code}}` on stderr) to a KataError. Exit 5 is a conflict. */
-export function kataFailure(code: number | null, output: string): KataError {
-  let message = output.trim().split("\n").slice(-3).join(" ").slice(0, 400) || `kata exited with ${code}`;
+/**
+ * Map kata's failure to a KataError. Exit 5 is a conflict. The outcome is classified on kata's raw
+ * output, before any redaction, since a configured value can be any word: the "may be unknown"
+ * marker anywhere in it, and a connect failure only in kata's error (the envelope's message, or
+ * else its last line), never in a preamble. Only the text shown is redacted, before anything
+ * shortens it, or withheld whole when it holds a secret too short to redact.
+ */
+export function kataFailure(code: number | null, output: string, shown: { command?: string; secrets?: string[] } = {}): KataError {
   let kind: KataErrorKind = code === 7 ? "daemon_unavailable" : code === 5 ? "conflict" : "failed";
   let envelopeCode: string | null = null;
+  let envelopeMessage: string | null = null;
   const start = output.indexOf("{");
   if (start >= 0) {
     try {
       const envelope = JSON.parse(output.slice(start)) as { error?: { code?: string; message?: string } };
-      if (envelope.error?.message) message = envelope.error.message;
+      if (envelope.error?.message) envelopeMessage = envelope.error.message;
       if (typeof envelope.error?.code === "string") envelopeCode = envelope.error.code;
       if (envelope.error?.code === "daemon_unavailable") kind = "daemon_unavailable";
     } catch { /* keep the text */ }
   }
-  return new KataError(kind, message, code, envelopeCode);
+  const errorLine = envelopeMessage ?? output.trim().split("\n").at(-1) ?? "";
+  const connect = CONNECT_TIMEOUT.test(errorLine) ? "timeout" as const : CONNECT_REFUSED.test(errorLine) ? "refused" as const : null;
+  const maybeSent = MAYBE_SENT.test(output);
+  const secrets = shown.secrets ?? [];
+  const text = envelopeMessage ?? output;
+  let message: string;
+  if (holdsShortSecret(text, secrets)) {
+    const phrases = [connect === "timeout" ? "timed out while connecting" : connect === "refused" ? "connection refused" : null, maybeSent ? "mutation result may be unknown" : null].filter(Boolean);
+    message = `kata ${shown.command ?? "command"} failed${phrases.length ? ` (${phrases.join("; ")})` : ""}; its diagnostic was withheld because it may contain a credential too short to redact`;
+  } else {
+    const clean = redact(text, secrets);
+    message = envelopeMessage !== null ? clean : clean.trim().split("\n").slice(-3).join(" ").slice(0, 400) || `kata exited with ${code}`;
+  }
+  return new KataError(kind, message, code, envelopeCode, { maybeSent, connect });
 }

@@ -37,7 +37,7 @@ export type ChildGap = "unavailable" | "incomplete" | null;
 export type ChildGaps = { open: ChildGap; closed: ChildGap; closedShown: boolean; stale: boolean };
 
 const gapParts = (gaps: ChildGaps) => [
-  gaps.open === "unavailable" ? "open tasks could not be read" : gaps.open === "incomplete" ? "Kata cut the open list off" : null,
+  gaps.open === "unavailable" ? "open tasks could not be read" : gaps.open === "incomplete" ? "the open list was cut off or is an older copy" : null,
   gaps.closed === "unavailable" ? "recently closed tasks could not be read" : gaps.closed === "incomplete" ? "the list of recently closed tasks is incomplete" : null,
 ].filter((part): part is string => part !== null);
 

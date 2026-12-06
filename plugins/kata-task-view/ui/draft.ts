@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { WriteResult } from "../contract.ts";
+import { RECEIPT_RETRY_MS, type WriteResult } from "../contract.ts";
 
 /**
  * A reply being written. Its request id is Kata's idempotency key: every send of the draft uses
@@ -12,22 +12,19 @@ export type Draft = {
   sent: "never" | "no" | "unknown";
   /** When the first send under this request id started (ms since epoch). */
   firstSentAt: number | null;
+  /** The write scope (Kata server, token and actor) the first send went to. */
+  scope: string | null;
   /**
    * Why sending again needs you to check first: Kata no longer remembers the request (so a retry
-   * could post twice), or it holds an earlier version of the reply under this request.
+   * could post twice), it holds an earlier version of the reply under this request, or the reply
+   * may have been posted under other Kata settings, whose receipts do not protect a retry here.
    */
-  reconcile: "expired" | "mismatch" | null;
+  reconcile: NonNullable<WriteResult["reconcile"]> | null;
 };
-
-/**
- * Kata remembers an idempotency key for seven days. A retry after that could post the reply a
- * second time, so retries stop a day early, counted from the first send.
- */
-export const RETRY_WINDOW_MS = 6 * 86_400_000;
 
 export const newRequestId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9-]/g, "").slice(0, 64);
 
-export const newDraft = (requestId = newRequestId(), body = ""): Draft => ({ body, requestId, sent: "never", firstSentAt: null, reconcile: null });
+export const newDraft = (requestId = newRequestId(), body = ""): Draft => ({ body, requestId, sent: "never", firstSentAt: null, scope: null, reconcile: null });
 
 /**
  * The text changed. The request id stays, unless a send under it certainly posted nothing: only
@@ -39,17 +36,19 @@ export function editDraft(draft: Draft, body: string, nextId = newRequestId): Dr
   return { ...draft, body };
 }
 
-/** Why the draft cannot be sent as it is, or null. */
-export function sendBlock(draft: Draft, now: number): Draft["reconcile"] {
+/** Why the draft cannot be sent as it is under `scope`, or null. */
+export function sendBlock(draft: Draft, now: number, scope: string): Draft["reconcile"] {
   if (draft.reconcile) return draft.reconcile;
-  if (draft.sent === "unknown" && draft.firstSentAt !== null && now - draft.firstSentAt >= RETRY_WINDOW_MS) return "expired";
+  if (draft.sent !== "unknown") return null;
+  if (draft.scope !== null && draft.scope !== scope) return "scope";
+  if (draft.firstSentAt !== null && now - draft.firstSentAt >= RECEIPT_RETRY_MS) return "expired";
   return null;
 }
 
 /** A send finished. A posted comment consumes the draft: the next reply is a new, empty draft. */
-export function settleDraft(draft: Draft, result: Pick<WriteResult, "posted" | "mismatch">, nextId = newRequestId): Draft {
-  // An earlier version of this reply was posted under its request id; you check before going on.
-  if (result.mismatch) return { ...draft, sent: "unknown", reconcile: "mismatch" };
+export function settleDraft(draft: Draft, result: Pick<WriteResult, "posted" | "reconcile">, nextId = newRequestId): Draft {
+  // The reply may have been posted under its request id already; you check before going on.
+  if (result.reconcile) return { ...draft, sent: "unknown", reconcile: result.reconcile };
   const { posted } = result;
   if (posted === "yes") return newDraft(nextId());
   if (posted === "unknown" || draft.sent === "unknown") return { ...draft, sent: "unknown" };
@@ -89,12 +88,14 @@ export const writes = {
   startNew: (ref: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: newDraft(newRequestId(), entry.draft.body) }),
   discard: (ref: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: newDraft() }),
   /** Send the draft once; a second send while one is in flight is ignored, and so is a blocked draft. */
-  async send(ref: string, kind: "comment" | "resolve", call: (draft: Draft) => Promise<WriteResult>, now = Date.now()) {
-    const { draft, busy } = entryOf(ref);
-    if (busy || draft.body.trim() === "") return;
-    const block = sendBlock(draft, now);
+  async send(ref: string, kind: "comment" | "resolve", scope: string, call: (draft: Draft) => Promise<WriteResult>, now = Date.now()) {
+    const { draft: current, busy } = entryOf(ref);
+    if (busy || current.body.trim() === "") return;
+    const block = sendBlock(current, now, scope);
     if (block) { update(ref, entry => ({ ...entry, draft: { ...entry.draft, reconcile: block } })); return; }
-    const sending = { ...draft, firstSentAt: draft.firstSentAt ?? now };
+    // Nothing was posted under the old settings, so the text goes out as a new request here.
+    const draft = current.scope !== null && current.scope !== scope ? newDraft(newRequestId(), current.body) : current;
+    const sending = { ...draft, firstSentAt: draft.firstSentAt ?? now, scope: draft.scope ?? scope };
     update(ref, entry => ({ ...entry, busy: kind, draft: sending }));
     let result: WriteResult;
     try {

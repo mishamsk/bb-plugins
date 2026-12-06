@@ -50,7 +50,7 @@ in.
 
 Each tab reads only what it needs when you open it. When part of a tab cannot
 be read, the page says so instead of showing it as empty, and an empty list
-from a read that was cut off or incomplete says what was found, not that
+from a read that was cut off, incomplete or an older copy says what was found, not that
 nothing exists.
 
 ## Writes
@@ -87,12 +87,16 @@ and what is not known. When Kata may have received a write but did not answer
 (a timeout after connecting, a dropped connection, output that cannot be read),
 the outcome is reported as unknown, never as not written; only a refused
 connection or a timeout while connecting counts as nothing sent, and never when
-kata's diagnostic says "mutation result may be unknown".
+kata's diagnostic says "mutation result may be unknown". The outcome is read from
+kata's raw output before anything is redacted, and a connect failure only from
+kata's error itself, not from earlier lines.
 
-Writes wait in the same queue as reads. Right before each kata process starts,
-retries included, the write checks that the settings have not changed, that
-writes are still on and that the actor is the same; otherwise nothing more is
-sent.
+Every write carries the write scope the page was read under (`features.writeScope`
+in the view): the Kata server, token, environment and conventions, the actor,
+and whether writes are on. A write whose scope no longer matches the settings
+writes nothing. Writes wait in the same queue as reads; right before each kata
+process starts, retries included, the write checks the scope again, and stops
+if the settings changed.
 
 Each reply draft has one idempotency key. Retries reuse it, so Kata posts a
 draft at most once; it changes only when you edit the text after a send that
@@ -101,7 +105,12 @@ the box starts empty. Kata remembers a key for seven days, so a reply whose
 outcome is unknown is retried for six days from its first send; after that, or
 when Kata says it already holds an earlier version of the reply under the key
 (`idempotency_mismatch`), the page asks you to check the comments and then
-start a new reply (a new key) or discard the draft. Results stay on the item, also after Resolve hides the
+start a new reply (a new key) or discard the draft. A reply that may have been
+posted under another write scope (another server, token or actor) is never
+sent again under its key either. The plugin enforces this too: it records when
+and under which scope each request id first reached the comment step, and
+refuses a retry after six days or under another scope (records are kept 90
+days). Results stay on the item, also after Resolve hides the
 composer. Writes run one at a time and are never cancelled
 once started. Logs name the command, the item and the outcome, never the text.
 
@@ -172,7 +181,9 @@ can still set them. `kataAuthToken`, `kataEnv` and other credentials in kata's e
 are removed from any error text the page shows or the plugin logs. A value
 shorter than 4 characters cannot be removed safely, so when one appears in an
 error the text is dropped and only the kind of error, the command and kata's
-fixed phrases about whether anything was sent remain.
+fixed phrases about whether anything was sent remain. This applies only to
+kata's own output; the plugin's own messages, such as where kata was not
+found, always show.
 
 When Kata is unreachable, each list keeps its last complete copy and the page
 says how old it is. Copies are tied to the settings they were read with and to the version of

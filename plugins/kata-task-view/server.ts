@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
+import { RECEIPT_RETRY_MS } from "./contract.ts";
 import { certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
 import { buildInitiatives, classifyThread, detailLinks, issueActivity, ItemBuilder, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
 import { missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
@@ -36,6 +37,15 @@ type Recent = {
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
 /** Everything that changes what Kata returns or how it is filtered. Hashed, as it includes the token. */
 const kataScope = (config: Config) => hash({ ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, writeActor: "" });
+/**
+ * Where and as whom a write lands: the Kata scope (server, token, environment and conventions),
+ * the actor, and whether writes are on. A write runs only under the scope the page showed.
+ */
+const writeScope = (config: Config) => hash({ kata: kataScope(config), actor: config.writeActor, on: writesEnabled(config) });
+/** Request ids seen by the comment step, with when and under which write scope; kept 90 days. */
+const RECEIPTS_KEY = "receipts:v1";
+const RECEIPTS_KEEP_MS = 90 * 86_400_000;
+type Receipts = Record<string, { at: number; scope: string }>;
 
 /**
  * One read: the settings and the generation they were read in, captured together, a signal that
@@ -285,6 +295,7 @@ export default async function plugin(bb: BbPluginApi) {
       someday: Boolean(config?.somedayKey),
       initiatives: config ? missingInitiativeSettings(config).length === 0 : false,
       writeActor: config && writesEnabled(config) ? config.writeActor : null,
+      writeScope: config && writesEnabled(config) ? writeScope(config) : null,
       attentionKey: config?.attentionKey || null,
       attentionMessageKey: config?.attentionMessageKey || null,
       recentDays: config?.recentDays ?? 7,
@@ -340,8 +351,10 @@ export default async function plugin(bb: BbPluginApi) {
       const states: Pick<Loaded<unknown>, "state" | "error" | "fetchedAt">[] = [...loaded.values()];
       if (recentValue?.projects.error) states.push({ state: "stale", error: recentValue.projects.error, fetchedAt: recentValue.projects.fetchedAt });
       const cut = needs.map(need => need.part).filter(part => (value<{ truncated: boolean }>(part))?.truncated);
-      // Parts that may miss items: cut off by Kata, or Recent with closes it could not date.
-      const incomplete = recentValue && recentValue.undated > 0 && !cut.includes("recent") ? [...cut, "recent" as const] : cut;
+      // Parts that may miss items: cut off by Kata, an older copy kept after a failed read (or
+      // Recent read from an older project list), or Recent with closes it could not date.
+      const incomplete = needs.map(need => need.part).filter(part => cut.includes(part) || loaded.get(part)!.state === "stale"
+        || (part === "recent" && Boolean(recentValue && (recentValue.undated > 0 || recentValue.projects.error))));
       const truncated = cut.length > 0;
       if (truncated) warnings.push("Kata cut a list off at its row limit; some items may be missing.");
       const stale = states.find(part => part.state === "stale");
@@ -448,8 +461,25 @@ export default async function plugin(bb: BbPluginApi) {
   // Writes: a comment, and Resolve (the comment, then clearing the attention value and message
   // with --if-match). They run one at a time, are never aborted once started, and check the
   // settings generation between steps instead.
-  type WriteRequest = { kind: "comment"; ref: string; body: string; requestId: string }
-    | { kind: "resolve"; ref: string; body: string; requestId: string; revision: number; attention: string; message: string | null };
+  type WriteRequest = { kind: "comment"; ref: string; body: string; requestId: string; scope: string }
+    | { kind: "resolve"; ref: string; body: string; requestId: string; scope: string; revision: number; attention: string; message: string | null };
+
+  /**
+   * Record the first time a request id reaches the comment step, under its write scope. Kata
+   * remembers an idempotency key for seven days, so a retry of the same id is refused after six
+   * (it could post twice), and under another scope (another server's receipts do not protect it).
+   * Returns why the id cannot be sent, or null. Writes run one at a time, so this cannot race.
+   */
+  async function claimReceipt(requestId: string, scope: string): Promise<"expired" | "scope" | "unrecorded" | null> {
+    const now = Date.now();
+    let receipts: Receipts;
+    try { receipts = await bb.storage.kv.get<Receipts>(RECEIPTS_KEY) ?? {}; } catch { return "unrecorded"; }
+    const seen = receipts[requestId];
+    if (seen) return seen.scope !== scope ? "scope" : now - seen.at >= RECEIPT_RETRY_MS ? "expired" : null;
+    const kept = Object.fromEntries(Object.entries(receipts).filter(([, entry]) => now - entry.at < RECEIPTS_KEEP_MS));
+    try { await bb.storage.kv.set(RECEIPTS_KEY, { ...kept, [requestId]: { at: now, scope } }); } catch { return "unrecorded"; }
+    return null;
+  }
   let writeQueue: Promise<unknown> = Promise.resolve();
   function write(request: WriteRequest): Promise<WriteResult> {
     const job = writeQueue.then(() => runWrite(request));
@@ -464,16 +494,21 @@ export default async function plugin(bb: BbPluginApi) {
     if (!writesEnabled(config)) {
       return { status: "error", step: null, posted: "no", message: "Writes are off: set writeActor, attentionKey and attentionValues.", fresh: null };
     }
+    // The write lands only where, and as whom, the page showed: a write queued behind others, or
+    // sent from a page read under other settings, writes nothing.
+    if (writeScope(config) !== request.scope) {
+      return { status: "error", step: null, posted: "no", message: "Nothing was written: the Kata settings changed since the page was read. Reload and check before sending again.", fresh: null };
+    }
     /** Raised by the launch check below, before kata starts, so that step certainly did not run. */
     const settingsChanged = new KataError("refused", "the settings changed during the write");
     // Writes wait in kata's shared queue behind reads. Right before each kata process starts
-    // (retries included), the write's settings must still be current, with writes still on and
-    // the same actor; otherwise nothing more is sent.
+    // (retries included), the settings must still be current and give the same write scope:
+    // the same server, token, environment and actor, with writes on. Otherwise nothing more is sent.
     const kata = new KataClient(config, kataConnections, {
       beforeLaunch: async () => {
         if (!isCurrent(run)) throw settingsChanged;
         const now = await readConfig();
-        if (!isCurrent(run) || !writesEnabled(now) || now.writeActor !== config.writeActor) throw settingsChanged;
+        if (!isCurrent(run) || writeScope(now) !== request.scope) throw settingsChanged;
       },
     });
     /** Trimmed for display and for comparing with what the page showed; guards use the raw values. */
@@ -505,7 +540,7 @@ export default async function plugin(bb: BbPluginApi) {
       // reply was posted, with other text. This send posted nothing.
       if (step === "comment" && isIdempotencyMismatch(error)) {
         return {
-          status: "error", step, posted: "no", mismatch: true, fresh,
+          status: "error", step, posted: "no", reconcile: "mismatch", fresh,
           message: "Kata already has an earlier version of this reply, sent under the same request, so that version was posted and this one was not. Reload and check the comments, then start a new reply if you still need to.",
         };
       }
@@ -540,7 +575,21 @@ export default async function plugin(bb: BbPluginApi) {
         log("preflight", "changed");
         return { status: "conflict", step: "preflight", posted: "no", message: "The item changed since it was read. Nothing was written; review it and try again.", fresh };
       }
-      if (request.kind === "resolve") planned = ["comment", "attention", ...message && config.attentionMessageKey ? ["message" as const] : []];
+      // Whether there is a message to clear is decided on the raw value: one of only spaces is cleared too.
+      if (request.kind === "resolve") planned = ["comment", "attention", ...rawMessage !== undefined && config.attentionMessageKey ? ["message" as const] : []];
+
+      const receipt = await claimReceipt(request.requestId, request.scope);
+      if (receipt) {
+        log("comment", `refused (${receipt})`);
+        return receipt === "unrecorded"
+          ? { status: "error", step: "comment", posted: "no", message: "Nothing was written: the request could not be recorded, so a retry could not be checked. Try again.", fresh }
+          : {
+            status: "error", step: "comment", posted: "no", reconcile: receipt, fresh,
+            message: receipt === "expired"
+              ? "Not sent: this reply was first sent more than six days ago, and Kata may no longer remember it, so sending it again could post it twice. Reload and check the comments, then start a new reply."
+              : "Not sent: this reply was first sent under other Kata settings, where it may have been posted. Check the comments there, then start a new reply.",
+          };
+      }
 
       try { await kata.comment(ref, request.body, request.requestId); } catch (error) { return stop("comment", error); }
       done.push("comment");
@@ -598,7 +647,7 @@ export default async function plugin(bb: BbPluginApi) {
       const methods = await bb.sdk.plugins.experimental_discoverRpc({ pluginId: "mission-control" }).catch(() => []);
       return { missionControl: methods.some(method => method.pluginId === "mission-control") };
     },
-    comment: ({ ref, body, requestId }) => write({ kind: "comment", ref, body, requestId }),
+    comment: input => write({ kind: "comment", ...input }),
     resolve: input => write({ kind: "resolve", ...input }),
   }, { experimental_discoverable: true });
 
