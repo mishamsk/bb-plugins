@@ -79,7 +79,7 @@ test("a failed write counts as not written only when kata's error envelope says 
   assert.deepEqual(mayHaveLanded.map(certainlyNotWritten), mayHaveLanded.map(() => false));
 });
 
-test("a retry refused before it starts keeps the first try's outcome", async () => {
+test("a failed or refused retry keeps the first try's outcome", async () => {
   // Regression: the first try's plain-text connect diagnostic is no proof that nothing was sent,
   // so a retry the scope check refuses leaves the comment unknown, not "not written".
   let launches = 0;
@@ -89,6 +89,11 @@ test("a retry refused before it starts keeps the first try's outcome", async () 
   const error = await client.comment("acme#a1", "Friday", "12345678").catch((caught: unknown) => caught);
   assert.ok(error instanceof KataError);
   assert.deepEqual([launches, error.kind, error.connect, certainlyNotWritten(error)], [2, "daemon_unavailable", "timeout", false]);
+
+  // Regression: a retry that runs and fails with Kata's answer leaves the first try unknown too.
+  const retried = await new KataClient(settings({ FAKE_KATA_PLAIN_CONNECT: "1" }), new KataConnections()).comment("acme#a1", "Friday", "12345678").catch((caught: unknown) => caught);
+  assert.ok(retried instanceof KataError);
+  assert.deepEqual([retried.connect, certainlyNotWritten(retried)], ["timeout", false]);
 });
 
 test("the plugin's own errors are never withheld, but every configured secret in them is redacted", async () => {

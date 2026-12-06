@@ -172,7 +172,7 @@ export function DetailPane({ itemRef, onClose, onOpen, now }: {
           <p className="mt-2 text-sm font-medium leading-snug text-foreground">{item.attentionMessage ?? "Flagged without a message."}</p>
           {detail?.writer && item.status !== "closed" ? <Composer item={item} writer={detail.writer} />
             : detail?.writesOff ? <p className="mt-2 text-xs text-warning-text">{detail.writesOff}</p>
-            : <p className="mt-2 text-xs text-muted-foreground">Read-only: set <code className="font-mono">writeActor</code>, or use a Kata token with an identity, to answer from here.</p>}
+            : <p className="mt-2 text-xs text-muted-foreground">Read-only: set <code className="font-mono">writeActor</code> to answer from here.</p>}
         </section> : null}
         {item.blockedBy.length > 0 ? <Section title="Blocked by">
           <ul className="space-y-1">{item.blockedBy.map(peer => <li key={peer.ref}><RefButton refText={peer.ref} title={peer.title} onOpen={onOpen} /></li>)}</ul>

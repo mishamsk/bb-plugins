@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { parseEnv } from "./exec.ts";
-import type { KataSettings } from "./kata.ts";
+import { isValidActor, type KataSettings } from "./kata.ts";
 
 const envSchema = z.string().refine(value => {
   try { parseEnv(value); return true; } catch { return false; }
@@ -11,7 +11,8 @@ const serverSchema = z.string().refine(value => !value.trim() || /^(https?:\/\/\
   "Use an http(s):// URL, unix:///absolute/path/to/socket or host:port");
 
 /** An actor name kata accepts as `--as`; it never starts with a dash. */
-const actorSchema = z.string().refine(value => !value.trim() || /^[A-Za-z0-9][\w.@-]*$/.test(value.trim()), "Use letters, digits, . _ @ or -");
+/** Kata's own actor rule: anything but blank or the reserved "bootstrap" (and not starting with "-"). */
+const actorSchema = z.string().refine(value => !value.trim() || isValidActor(value.trim()), "Use a Kata actor: not \"bootstrap\", and not starting with \"-\"");
 
 const int = (min: number, max: number) => z.number().int().min(min).max(max);
 const text = (label: string, description: string) => ({ type: "string" as const, label, description, default: "" });
@@ -37,7 +38,7 @@ export const settingsDescriptors = {
   attentionMessageKey: text("Attention message key", "Metadata key with the attention reason."),
   somedayKey: text("Someday key", "Metadata key that parks an item; parked items are hidden unless you show them."),
   recentDays: { type: "number", label: "Recent window (days)", description: "How far back Recent and the closed toggle look.", default: 7, experimental_schema: int(1, 30) },
-  writeActor: { ...text("Write actor", "Kata actor that comments and resolves are posted as (--as). When the Kata token carries an identity, Kata uses that instead: leave this empty or set it to the same actor. Empty, with a token without an identity, keeps the page read-only."), experimental_schema: actorSchema },
+  writeActor: { ...text("Write actor", "Kata actor that comments and resolves are posted as (--as). Empty keeps the page read-only. When the Kata token carries an identity, it must be this actor, or writes stay off."), experimental_schema: actorSchema },
 } as const;
 
 export type RawSettings = { [Key in keyof typeof settingsDescriptors]?: string | number | boolean | undefined };
@@ -86,7 +87,7 @@ export function parseConfig(raw: RawSettings): Config {
     attentionMessageKey: str(raw.attentionMessageKey),
     somedayKey: str(raw.somedayKey),
     recentDays: Math.min(30, Math.max(1, Math.round(num(raw.recentDays, 7)))),
-    writeActor: /^[A-Za-z0-9][\w.@-]*$/.test(actor) ? actor : "",
+    writeActor: isValidActor(actor) ? actor : "",
   };
 }
 
@@ -102,7 +103,7 @@ export function missingInitiativeSettings(config: Config): string[] {
 }
 
 /**
- * Comment and Resolve need the attention keys they answer and clear. The actor comes from the
- * Kata token's identity or `writeActor`; the server works out which (see the detail's writer).
+ * Comment and Resolve need the actor they post as and the attention keys they answer and clear.
+ * The server also checks that Kata would record them as that actor (see the detail's writer).
  */
-export const writesEnabled = (config: Config) => Boolean(config.attentionKey && config.attentionValues.length > 0);
+export const writesEnabled = (config: Config) => Boolean(config.writeActor && config.attentionKey && config.attentionValues.length > 0);

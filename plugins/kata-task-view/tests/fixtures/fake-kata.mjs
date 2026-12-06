@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Fake kata for tests: prints fixture JSON chosen by its arguments. Fictional data only.
 // Projects: acme (1), tools (2), plans (3, holds initiatives). Writes change a state file.
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
 const env = process.env;
@@ -11,8 +11,9 @@ const fail = (code, kind, message) => {
   process.stderr.write(JSON.stringify({ error: { kind, code: kind, message, exit_code: code } }));
   process.exit(code);
 };
-// A diagnostic long enough that cutting it to size would keep part of the inherited token.
-if (env.FAKE_KATA_LEAK) {
+// A diagnostic long enough that cutting it to size would keep part of the inherited token. The
+// status check before a write still passes, so the write's own diagnostic is what is tested.
+if (env.FAKE_KATA_LEAK && args[0] !== "status") {
   process.stderr.write(`${"x".repeat(385)} token=${env.KATA_AUTH_TOKEN}\n`);
   process.exit(1);
 }
@@ -34,7 +35,9 @@ if (args[0] === "comment" && env.FAKE_KATA_CONNECT_FILE && existsSync(env.FAKE_K
 
 // With plain-connect, a comment without the DNS fallback prints a plain-text connect diagnostic
 // with no envelope: kata's own wording, but not proof that nothing was sent.
-if (args[0] === "comment" && env.FAKE_KATA_PLAIN_CONNECT && !(env.GODEBUG ?? "").includes("netdns=go")) {
+// Its retry with the fallback gets a validation error, which says nothing about the first try.
+if (args[0] === "comment" && env.FAKE_KATA_PLAIN_CONNECT) {
+  if ((env.GODEBUG ?? "").includes("netdns=go")) fail(3, "validation", "rejected on retry");
   process.stderr.write("kata: timed out while connecting to the daemon\n");
   process.exit(7);
 }
@@ -49,12 +52,17 @@ const issue = (ref, fields = {}) => {
     created_at: daysAgo(20), updated_at: daysAgo(1), web_url: `https://kata.example/${ref}`, ...fields,
   };
 };
+/** The token's identity, reread on every run like KATA_AUTH_TOKEN_FILE; null when it has none. */
+function tokenActor() {
+  if (env.FAKE_KATA_TOKEN_FILE && existsSync(env.FAKE_KATA_TOKEN_FILE)) return readFileSync(env.FAKE_KATA_TOKEN_FILE, "utf8");
+  return env.FAKE_KATA_TOKEN_ACTOR ?? null;
+}
 /**
  * Who Kata records a write as: like Kata, a token's identity wins over --as. With the author file,
  * the token's identity changed on the Kata side after the plugin asked.
  */
 const recordedActor = () => (env.FAKE_KATA_AUTHOR_FILE && existsSync(env.FAKE_KATA_AUTHOR_FILE) ? readFileSync(env.FAKE_KATA_AUTHOR_FILE, "utf8") : null)
-  ?? env.FAKE_KATA_TOKEN_ACTOR ?? args[args.indexOf("--as") + 1];
+  || tokenActor() || args[args.indexOf("--as") + 1];
 const print = value => process.stdout.write(JSON.stringify({ kata_api_version: 1, ...value }));
 const flag = name => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : null; };
 const metas = args.flatMap((arg, index) => arg === "--meta" ? [args[index + 1]] : []);
@@ -94,8 +102,9 @@ if (words === "projects list") {
   print({ rows });
 } else if (args[0] === "status") {
   // Like Kata's status: a token with an identity is reported with source "daemon".
-  const token = env.FAKE_KATA_TOKEN_ACTOR;
-  print({ issue: args[1], actor: token ?? "local-user", actor_source: token ? "daemon" : "env", auth: token ? "db_token" : "none" });
+  // An empty token actor is a daemon identity reported without its actor.
+  const token = tokenActor();
+  print({ issue: args[1], ...token === null ? { actor: "local-user", actor_source: "env", auth: "none" } : { ...token ? { actor: token } : {}, actor_source: "daemon", auth: "db_token" } });
 } else if (words === "meta get") {
   const state = readState();
   print({ ref: args[2], revision: state.revision, metadata: state.metadata });
@@ -133,6 +142,11 @@ if (words === "projects list") {
   if (key in receipts && receipts[key] !== body) fail(5, "idempotency_mismatch", "idempotency key was used with a different request");
   writeState({ ...state, receipts: { ...receipts, [key]: body } });
   print({ comment: { author: recordedActor() }, event: { actor: recordedActor() }, changed: true });
+  // With the swap file, the token file is replaced right after the comment posts.
+  if (env.FAKE_KATA_SWAP_FILE && existsSync(env.FAKE_KATA_SWAP_FILE)) {
+    writeFileSync(env.FAKE_KATA_TOKEN_FILE, readFileSync(env.FAKE_KATA_SWAP_FILE, "utf8"));
+    rmSync(env.FAKE_KATA_SWAP_FILE);
+  }
 } else if (args[0] === "show") {
   const ref = args[1];
   const base = open().find(item => item.qualified_id === ref) ?? issue(ref);

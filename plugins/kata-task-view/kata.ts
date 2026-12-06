@@ -170,10 +170,12 @@ export class KataError extends Error {
   readonly maybeSent: boolean;
   /** kata could not connect, so nothing was sent: it timed out connecting, or was refused. */
   readonly connect: "timeout" | "refused" | null;
+  /** The write itself was never launched: the identity check before it failed. */
+  readonly notLaunched: boolean;
   /** kata printed its error envelope, so the code, exit code and connect phrase are kata's own word. */
   readonly structured: boolean;
   constructor(kind: KataErrorKind, message: string, exitCode: number | null = null, code: string | null = null,
-    signals: { maybeSent?: boolean; connect?: "timeout" | "refused" | null; structured?: boolean } = {}) {
+    signals: { maybeSent?: boolean; connect?: "timeout" | "refused" | null; structured?: boolean; notLaunched?: boolean } = {}) {
     super(message);
     this.kind = kind;
     this.exitCode = exitCode;
@@ -181,11 +183,12 @@ export class KataError extends Error {
     this.maybeSent = signals.maybeSent ?? false;
     this.connect = signals.connect ?? null;
     this.structured = signals.structured ?? false;
+    this.notLaunched = signals.notLaunched ?? false;
     this.name = "KataError";
   }
 }
 
-const copyOf = (error: KataError) => new KataError(error.kind, error.message, error.exitCode, error.code, { maybeSent: error.maybeSent, connect: error.connect, structured: error.structured });
+const copyOf = (error: KataError) => new KataError(error.kind, error.message, error.exitCode, error.code, { maybeSent: error.maybeSent, connect: error.connect, structured: error.structured, notLaunched: error.notLaunched });
 
 /** kata's marker for a mutation that may have reached the daemon before the failure. */
 const MAYBE_SENT = /mutation result may be unknown/i;
@@ -211,7 +214,7 @@ export function certainlyNotWritten(error: unknown): boolean {
   if (!(error instanceof KataError)) return false;
   // kata adds this to any failure after a mutation may have reached the daemon, whatever else it says.
   if (error.maybeSent) return false;
-  if (error.kind === "refused" || error.kind === "executable_missing") return true;
+  if (error.kind === "refused" || error.kind === "executable_missing" || error.notLaunched) return true;
   if (!error.structured) return false;
   if (error.kind === "conflict") return true;
   if (error.exitCode !== null && ANSWERED_EXIT_CODES.has(error.exitCode)) return true;
@@ -250,7 +253,14 @@ export function listArgs(filters: ListFilters, cursor: string | null = null): st
 export const REF_PATTERN = /^[A-Za-z0-9][\w.-]*#[A-Za-z0-9]+$/;
 export const isRef = (value: string) => REF_PATTERN.test(value);
 /** An actor name; never starts with a dash. */
-export const ACTOR_PATTERN = /^[A-Za-z0-9][\w.@-]*$/;
+/**
+ * Kata 0.24's actor rule (internal/tokenactor): not blank and not the reserved `bootstrap`, so
+ * "Alice Smith" is an actor. It is passed to kata only as one argv element, never through a
+ * shell. One with surrounding spaces or a leading "-" (which kata could read as a flag) is not
+ * passed at all.
+ */
+export const isValidActor = (actor: string) =>
+  actor !== "" && actor === actor.trim() && actor.toLowerCase() !== "bootstrap" && !actor.startsWith("-") && !actor.includes("\0");
 export const MAX_BODY = 20_000;
 
 // ---------------------------------------------------------------------------------------------
@@ -271,7 +281,7 @@ type CommandSpec = {
 const anyRef = (value: string) => isRef(value);
 const actorIs = (flags: Map<string, string[]>, policy: KataSettings) => {
   const as = flags.get("--as") ?? [];
-  return ACTOR_PATTERN.test(policy.writeActor) && as.length === 1 && as[0] === policy.writeActor;
+  return isValidActor(policy.writeActor) && as.length === 1 && as[0] === policy.writeActor;
 };
 const once = (flags: Map<string, string[]>, ...names: string[]) => names.every(name => (flags.get(name)?.length ?? 0) <= 1);
 
@@ -359,6 +369,13 @@ const textAt = (raw: unknown, object: string, field: string): string | null => {
   return typeof value === "string" && value !== "" ? value : null;
 };
 const statusSchema = z.object({ actor: z.string().nullish(), actor_source: z.string() });
+/** The token's actor from kata status, or null when the token has none; a daemon source without an actor is no answer. */
+function tokenActorOf(status: z.infer<typeof statusSchema>): string | null {
+  if (status.actor_source !== "daemon") return null;
+  if (!status.actor?.trim()) throw new KataError("failed", "kata status reported a token identity without its actor");
+  return status.actor;
+}
+const isWrite = (args: readonly string[]) => args[0] === "comment" || (args[0] === "meta" && args[1] === "unset");
 
 export function revisionOf(raw: unknown): number | null {
   const record = (raw ?? {}) as Record<string, unknown>;
@@ -480,8 +497,7 @@ export class KataClient {
    * Throws when kata's answer does not say.
    */
   async tokenActor(ref: string, signal?: AbortSignal): Promise<string | null> {
-    const parsed = parseOutput(statusSchema, await this.run(["status", ref, "--json"], signal), "status");
-    return parsed.actor_source === "daemon" ? parsed.actor || null : null;
+    return tokenActorOf(parseOutput(statusSchema, await this.run(["status", ref, "--json"], signal), "status"));
   }
 
   /**
@@ -569,13 +585,44 @@ export class KataClient {
       try {
         result = await this.attempt(config, args, !configuredGodebug, signal);
       } catch (retryError) {
-        // A retry refused before it started tells nothing about the first try: its outcome stands,
-        // so an ambiguous first try stays unknown rather than becoming "nothing was written".
+        // A failed retry tells nothing about the first try. When that one may have landed, its
+        // outcome stands, so it stays unknown; a retry refused before it started does the same.
+        if (isWrite(args) && !certainlyNotWritten(error)) throw error;
         if (retryError instanceof KataError && retryError.kind === "refused") throw error;
         throw retryError;
       }
       if (!configuredGodebug) this.connections.rememberDnsFallback(config);
       return result;
+    }
+  }
+
+  /**
+   * Run `kata status <ref> --json` as the write would run, and refuse the write unless Kata would
+   * record it as the write actor: the token has no identity (so `--as` counts) or its identity is
+   * the write actor. Any failure stops the write before it launches; a connect timeout keeps its
+   * kind, so the write's own connect retry applies.
+   */
+  private async confirmActor(config: KataSettings, executable: string, env: NodeJS.ProcessEnv, ref: string, signal?: AbortSignal): Promise<void> {
+    const command = ["status", ref, "--json"];
+    assertAllowed(command, config);
+    const notLaunched = (error: unknown): never => {
+      const failure = error instanceof KataError ? error : new KataError("failed", redactEvery(error instanceof Error ? error.message : String(error), secretsOf(env, config)));
+      throw new KataError(failure.kind === "conflict" ? "failed" : failure.kind, `Kata did not confirm the actor this write would be recorded as: ${failure.message}`,
+        null, null, { connect: failure.connect, notLaunched: true });
+    };
+    let result;
+    try { result = await runProcess(executable, command, { env, timeoutMs: config.kata.timeoutMs, signal }); } catch (error) {
+      if (error instanceof ExecutableMissingError) {
+        throw new KataError("executable_missing", redactEvery(`kata was not found at "${config.kata.executable}". Set kataExecutable to its absolute path.`, secretsOf(env, config)));
+      }
+      throw error;
+    }
+    if (result.timedOut) notLaunched(new KataError("daemon_unavailable", `kata status did not answer within ${Math.round(config.kata.timeoutMs / 1000)}s`));
+    if (result.code !== 0) notLaunched(kataFailure(result.code, result.stderr || result.stdout, { command: "status", secrets: secretsOf(env, config) }));
+    let actor: string | null;
+    try { actor = tokenActorOf(statusSchema.parse(JSON.parse(result.stdout))); } catch (error) { return notLaunched(error instanceof KataError ? error : new KataError("failed", "kata status printed output in an unexpected shape")); }
+    if (actor !== null && actor !== config.writeActor) {
+      throw new KataError("refused", `the Kata token now acts as ${actor}, not as ${config.writeActor} as shown`, null, null, { notLaunched: true });
     }
   }
 
@@ -585,6 +632,9 @@ export class KataClient {
     await this.beforeLaunch?.();
     const env = this.env(config, dnsFallback);
     const executable = resolveExecutable(config.kata.executable, [], env.PATH);
+    // kata reads its credentials on every run (KATA_AUTH_TOKEN_FILE may change under it), so
+    // right before each write, with the same environment, Kata must confirm who it would record.
+    if (isWrite(args)) await this.confirmActor(config, executable, env, args[0] === "comment" ? args[1]! : args[2]!, signal);
     let result;
     try {
       result = await runProcess(executable, args, { env, timeoutMs: config.kata.timeoutMs, signal });
@@ -609,6 +659,7 @@ export class KataClient {
 }
 
 /** The kata command, without its values: those may be the user's text. */
+
 const commandOf = (args: readonly string[]) => (["meta", "audit", "projects"].includes(args[0]!) ? args.slice(0, 2) : args.slice(0, 1)).join(" ");
 function parseOutput<T>(schema: z.ZodType<T>, raw: unknown, command: string): T {
   const parsed = schema.safeParse(raw);
@@ -628,10 +679,12 @@ const secretsOf = (env: NodeJS.ProcessEnv, config: { kata: { authToken: string |
 /**
  * kata's error envelope: the last balanced JSON object in its output that has an `error` object.
  * Searched from the end, so a brace in a preamble never hides it, and a prefix on the same line
- * or text after it does not either.
+ * or text after it does not either. The search is bounded: the last 64 KiB, and at most 256 braces.
  */
-function errorEnvelope(output: string): { code?: unknown; message?: unknown } | null {
-  for (let start = output.lastIndexOf("{"); start >= 0; start = start > 0 ? output.lastIndexOf("{", start - 1) : -1) {
+function errorEnvelope(full: string): { code?: unknown; message?: unknown } | null {
+  const output = full.length > ENVELOPE_WINDOW ? full.slice(-ENVELOPE_WINDOW) : full;
+  let attempts = 0;
+  for (let start = output.lastIndexOf("{"); start >= 0 && attempts++ < ENVELOPE_ATTEMPTS; start = start > 0 ? output.lastIndexOf("{", start - 1) : -1) {
     const end = balancedEnd(output, start);
     if (end < 0) continue;
     try {
@@ -642,6 +695,9 @@ function errorEnvelope(output: string): { code?: unknown; message?: unknown } | 
   }
   return null;
 }
+
+const ENVELOPE_WINDOW = 64 * 1024;
+const ENVELOPE_ATTEMPTS = 256;
 
 /** Where the object opening at `start` closes, skipping braces inside JSON strings; -1 when it does not. */
 function balancedEnd(text: string, start: number): number {

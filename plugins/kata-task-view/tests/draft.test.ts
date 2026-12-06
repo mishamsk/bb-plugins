@@ -67,6 +67,13 @@ test("a draft keeps one request id across retries, until it is posted or must be
   assert.equal(sendBlock(readWriteEntry("acme#a4").draft, "scope-b"), null);
   writes.edit("acme#a4", "Later.", "scope-b");
   assert.equal(readWriteEntry("acme#a4").draft.scope, "scope-b");
+
+  // Regression: a blank reply started after checking the comments is bound to no scope either.
+  writes.edit("acme#a5", "Hm.", "scope-a");
+  await writes.send("acme#a5", "comment", "scope-a", record(lost));
+  writes.edit("acme#a5", "", "scope-a");
+  writes.startNew("acme#a5", "scope-a");
+  assert.equal(sendBlock(readWriteEntry("acme#a5").draft, "scope-b"), null);
 });
 
 test("an open Resolve confirmation closes, saying why, when a newer read differs from what it shows", () => {

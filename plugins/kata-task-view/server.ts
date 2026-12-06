@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type Writer, type WriteResult } from "./contract.ts";
+import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
 import { inheritedKataEnv, WriteScopes } from "./scope.ts";
-import { ACTOR_PATTERN, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
+import { certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
 import { buildInitiatives, classifyThread, detailLinks, issueActivity, ItemBuilder, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
 import { missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
 
@@ -119,36 +119,34 @@ export default async function plugin(bb: BbPluginApi) {
   const scopes = new WriteScopes();
   const scopeFor = (config: Config) => writesEnabled(config) ? scopes.scopeFor(writeSettings(config)).nonce : null;
   /**
-   * The token's identity as Kata reported it for the current scope (null: the token has none, so
-   * Kata records `--as`). Asked once per scope; a write recorded as someone else forgets it.
+   * The token's identity as Kata last reported it, for display (null: the token has none, so Kata
+   * records `--as`). Kept for one cache period under one scope, asked again on a refresh, and
+   * forgotten when a write is recorded as someone else. Each write launch checks it again itself.
    */
-  let identity: { scope: string; tokenActor: string | null } | null = null;
+  let identity: { scope: string; tokenActor: string | null; at: number } | null = null;
   type WriterState = Pick<TaskDetail, "writer" | "writesOff">;
   /**
-   * Who a write would really be recorded as, and on what. When the Kata token carries an identity,
-   * Kata records writes as that actor whatever `--as` says, so that actor is the writer's; a
-   * different `writeActor` turns writes off rather than picking one. When Kata cannot tell, writes
-   * are off too: the page never claims an actor Kata may not use.
+   * Who a write would be recorded as, and on what. Writes post as `writeActor`. When the Kata
+   * token carries an identity, Kata records writes as that actor whatever `--as` says, so writes
+   * are on only when it is `writeActor`; otherwise they are off, naming both. When Kata cannot
+   * tell, writes are off too: the page never claims an actor Kata may not use.
    */
-  async function writerState(config: Config, kata: KataClient, ref: string, signal?: AbortSignal): Promise<WriterState> {
+  async function writerState(config: Config, kata: KataClient, ref: string, refresh = false, signal?: AbortSignal): Promise<WriterState> {
     if (!writesEnabled(config)) return { writer: null, writesOff: null };
     const { nonce, issue } = scopes.scopeFor(writeSettings(config));
     let tokenActor: string | null;
-    if (identity?.scope === nonce) tokenActor = identity.tokenActor;
+    if (!refresh && identity?.scope === nonce && Date.now() - identity.at < config.cacheMs) tokenActor = identity.tokenActor;
     else {
       try { tokenActor = await kata.tokenActor(ref, signal); } catch (error) {
         return { writer: null, writesOff: `Writes are off: Kata did not say which actor they would be recorded as (${failureOf(error).message}).` };
       }
-      identity = { scope: nonce, tokenActor };
+      identity = { scope: nonce, tokenActor, at: Date.now() };
     }
-    if (tokenActor && config.writeActor && tokenActor !== config.writeActor) {
-      return { writer: null, writesOff: `Writes are off: writeActor is ${config.writeActor}, but Kata records writes with this token as ${tokenActor}. Set writeActor to ${tokenActor} or leave it empty, or use a token for ${config.writeActor}.` };
+    if (tokenActor !== null && tokenActor !== config.writeActor) {
+      return { writer: null, writesOff: `Writes are off: writeActor is ${config.writeActor}, but Kata records writes with this token as ${tokenActor}. Set writeActor to ${tokenActor}, or use a token for ${config.writeActor}.` };
     }
-    if (tokenActor && !ACTOR_PATTERN.test(tokenActor)) return { writer: null, writesOff: `Writes are off: Kata records writes with this token as "${tokenActor}", which is not an actor name the plugin passes to kata.` };
-    const actor = tokenActor ?? config.writeActor;
-    if (!actor) return { writer: null, writesOff: null };
     return {
-      writer: { scope: nonce, actor, actorFrom: tokenActor ? "token" : "setting", attentionKey: config.attentionKey, attentionMessageKey: config.attentionMessageKey || null, issue },
+      writer: { scope: nonce, actor: config.writeActor, actorFrom: tokenActor ? "token" : "setting", attentionKey: config.attentionKey, attentionMessageKey: config.attentionMessageKey || null, issue },
       writesOff: null,
     };
   }
@@ -495,7 +493,7 @@ export default async function plugin(bb: BbPluginApi) {
       // The writer is worked out as the detail is served, so it is always the live one; only an
       // item that needs attention can be answered, so only then is Kata asked about the actor.
       if (!result.item?.attention || result.item.status === "closed") return result;
-      return { ...result, ...await writerState(run.config, run.kata, ref, deadline(run)) };
+      return { ...result, ...await writerState(run.config, run.kata, ref, refresh, deadline(run)) };
     });
   }
 
@@ -519,7 +517,7 @@ export default async function plugin(bb: BbPluginApi) {
     const { config } = run;
     const { ref } = request;
     if (!writesEnabled(config)) {
-      return { status: "error", step: null, posted: "no", message: "Writes are off: set attentionKey and attentionValues.", fresh: null };
+      return { status: "error", step: null, posted: "no", message: "Writes are off: set writeActor, attentionKey and attentionValues.", fresh: null };
     }
     // The write lands only under the scope of the read it acts on, as the actor and on the
     // attention key that read showed: one queued behind others, one from a read under other
@@ -534,7 +532,7 @@ export default async function plugin(bb: BbPluginApi) {
       details.get(ref)?.clear();
       invalidate([detailTag(ref)]);
       const message = state.writesOff ? `Nothing was written. ${state.writesOff}`
-        : !live ? "Nothing was written: writes are off. Set writeActor, or use a Kata token with an identity."
+        : !live ? "Nothing was written: writes are off. Set writeActor, attentionKey and attentionValues."
         : request.actor !== live.actor && request.scope === live.scope ? `Nothing was written: Kata would record it as ${live.actor}, not ${request.actor} as shown. Check the item and send again.`
         : "Nothing was written: the Kata settings changed, or the page was read too long ago. Check the item and send again.";
       return { status: "error", step: null, posted: "no", message, fresh: null };

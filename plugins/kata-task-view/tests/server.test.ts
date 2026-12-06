@@ -16,7 +16,7 @@ const logLines = (path: string) => readFileSync(path, "utf8").trim().split("\n")
 test("serves every tab, an item's detail, and the two writes through the plugin's RPC methods", async () => {
   const dir = mkdtempSync(join(tmpdir(), "kata-task-view-"));
   const kataLog = join(dir, "kata.log");
-  const kataEnv = `FAKE_KATA_AUTHOR_FILE=${join(dir, "author")}; FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}; FAKE_KATA_WORD=mutation`;
+  const kataEnv = `FAKE_KATA_AUTHOR_FILE=${join(dir, "author")}; FAKE_KATA_TOKEN_FILE=${join(dir, "token")}; FAKE_KATA_SWAP_FILE=${join(dir, "swap")}; FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}; FAKE_KATA_WORD=mutation`;
   const host = () => createFakePluginHost({
     pluginId: "kata-task-view",
     settings: {
@@ -203,7 +203,8 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   scope = (await scopeOf())!;
 
   // Regression: a Kata token with an identity records writes as that actor, whatever --as says.
-  // With another writeActor, writes are off and say why; without one, the token's actor writes.
+  // With another writeActor, writes are off and say why; without writeActor the page stays
+  // read-only; with the same one, it writes.
   await harness.behavior.setSettings({ kataEnv: `${kataEnv}; FAKE_KATA_TOKEN_ACTOR=bob`, writeActor: "alice" });
   const conflicting = await harness.behavior.callRpc("detail", { ref: "acme#a1" }) as TaskDetail;
   assert.equal(conflicting.writer, null);
@@ -212,6 +213,9 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   const refused = await call("comment", { ref: "acme#a1", body: "As alice.", requestId: "req-0020", scope: scope, actor: "alice" });
   assert.deepEqual([refused.status, refused.posted, writesSince(before)], ["error", "no", []]);
   await harness.behavior.setSettings({ writeActor: null });
+  const unset = await harness.behavior.callRpc("detail", { ref: "acme#a1" }) as TaskDetail;
+  assert.deepEqual([unset.writer, unset.writesOff], [null, null]);
+  await harness.behavior.setSettings({ writeActor: "bob" });
   const token = (await writerOf())!;
   assert.deepEqual([token.actor, token.actorFrom], ["bob", "token"]);
   const asToken = await call("comment", { ref: "acme#a1", body: "As bob.", requestId: "req-0021", scope: token.scope, actor: "bob" });
@@ -230,6 +234,32 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   rmSync(join(dir, "author"));
   assert.deepEqual([otherResolve.status, otherResolve.step, otherResolve.wroteAs, writesSince(before)], ["partial", "attention", "carol", ["comment acme#a1 --body=Done. --as"]]);
   assert.match(otherResolve.message, /^Comment posted as carol, not as bob as shown; attention not cleared; message not cleared\./);
+
+  // Regression: kata rereads its token file on every run. Swapped after the comment, the check
+  // before the first clear sees the new identity, so nothing is cleared.
+  writeFileSync(join(dir, "token"), "bob");
+  writeFileSync(join(dir, "swap"), "carol");
+  flag(95);
+  before = logLines(kataLog).length;
+  const swapped = await call("resolve", { ref: "acme#a1", body: "Done.", requestId: "req-0024", scope: token.scope, actor: "bob", revision: 95, attention: "stuck", message: "Waiting on access" });
+  assert.deepEqual([swapped.status, swapped.step, swapped.posted, writesSince(before), state().metadata],
+    ["partial", "attention", "yes", ["comment acme#a1 --body=Done. --as"], { attention: "stuck", attention_msg: "Waiting on access" }]);
+  assert.equal(swapped.message, "Comment posted; attention not cleared; message not cleared (the Kata token now acts as carol, not as bob as shown).");
+
+  // Regression: a token identity reported without its actor turns writes off.
+  writeFileSync(join(dir, "token"), "");
+  const noActor = await harness.behavior.callRpc("detail", { ref: "acme#a1", refresh: true }) as TaskDetail;
+  assert.equal(noActor.writer, null);
+  assert.match(noActor.writesOff!, /Kata did not say which actor/);
+
+  // Regression: a full-name actor, as Kata allows, is passed to kata as one argument.
+  writeFileSync(join(dir, "token"), "Alice Smith");
+  await harness.behavior.setSettings({ writeActor: "Alice Smith" });
+  const fullName = (await writerOf())!;
+  const asFullName = await call("comment", { ref: "acme#a1", body: "Hello.", requestId: "req-0025", scope: fullName.scope, actor: "Alice Smith" });
+  assert.deepEqual([asFullName.status, asFullName.message], ["ok", "Comment posted as Alice Smith."]);
+  assert.deepEqual(logLines(kataLog).at(-1)!.args.slice(3, 5), ["--as", "Alice Smith"]);
+  rmSync(join(dir, "token"));
   await harness.behavior.setSettings({ kataEnv, writeActor: "tester" });
   scope = (await scopeOf())!;
 
@@ -330,6 +360,6 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   const allowed = new Set(["list", "ready", "show", "projects list", "audit closes", "digest", "meta get", "status", "comment", "meta unset"]);
   const calls = logLines(kataLog).map(entry => entry.args);
   assert.ok(calls.every(args => allowed.has(args[0]!) || allowed.has(args.slice(0, 2).join(" "))));
-  assert.ok(calls.filter(isWrite).every(args => /--as (tester|bob) /.test(args.join(" "))));
+  assert.ok(calls.filter(isWrite).every(args => /--as (tester|bob|Alice Smith) /.test(args.join(" "))));
   await harness.lifecycle.dispose();
 });

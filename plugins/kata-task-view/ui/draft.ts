@@ -114,8 +114,8 @@ export function useWriteEntry(ref: string): WriteEntry {
   return useSyncExternalStore(subscribe, () => entryOf(ref));
 }
 
-/** A new draft with this text, bound to `scope`. */
-const restart = (body: string, scope: string): Draft => ({ ...newDraft(newRequestId(), body), scope });
+/** A new draft with this text, bound to `scope` unless it is blank (a blank draft is bound to nothing). */
+const restart = (body: string, scope: string): Draft => ({ ...newDraft(newRequestId(), body), scope: body.trim() ? scope : null });
 
 export const writes = {
   /**

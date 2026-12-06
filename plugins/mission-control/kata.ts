@@ -300,10 +300,12 @@ const secretsOf = (env: NodeJS.ProcessEnv, config: { kata: { authToken: string |
 /**
  * kata's error envelope: the last balanced JSON object in its output that has an `error` object.
  * Searched from the end, so a brace in a preamble never hides it, and a prefix on the same line
- * or text after it does not either.
+ * or text after it does not either. The search is bounded: the last 64 KiB, and at most 256 braces.
  */
-function errorEnvelope(output: string): { code?: unknown; message?: unknown } | null {
-  for (let start = output.lastIndexOf("{"); start >= 0; start = start > 0 ? output.lastIndexOf("{", start - 1) : -1) {
+function errorEnvelope(full: string): { code?: unknown; message?: unknown } | null {
+  const output = full.length > ENVELOPE_WINDOW ? full.slice(-ENVELOPE_WINDOW) : full;
+  let attempts = 0;
+  for (let start = output.lastIndexOf("{"); start >= 0 && attempts++ < ENVELOPE_ATTEMPTS; start = start > 0 ? output.lastIndexOf("{", start - 1) : -1) {
     const end = balancedEnd(output, start);
     if (end < 0) continue;
     try {
@@ -314,6 +316,9 @@ function errorEnvelope(output: string): { code?: unknown; message?: unknown } | 
   }
   return null;
 }
+
+const ENVELOPE_WINDOW = 64 * 1024;
+const ENVELOPE_ATTEMPTS = 256;
 
 /** Where the object opening at `start` closes, skipping braces inside JSON strings; -1 when it does not. */
 function balancedEnd(text: string, start: number): number {
