@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Fake kata for tests: prints fixture JSON chosen by its arguments. Fictional data only.
-// Projects: acme (1), tools (2), plans (3, holds initiatives). Writes change a state file.
+// Projects: acme (1), tools (2), plans (3, holds initiatives), and extra (4) with the new-project file. Writes change a state file.
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
@@ -47,7 +47,7 @@ const daysAgo = days => new Date(now - days * 86_400_000).toISOString();
 const issue = (ref, fields = {}) => {
   const [project, short] = ref.split("#");
   return {
-    qualified_id: ref, short_id: short, uid: `uid-${short}`, project_name: project, project_id: { acme: 1, tools: 2, plans: 3 }[project],
+    qualified_id: ref, short_id: short, uid: `uid-${short}`, project_name: project, project_id: { acme: 1, tools: 2, plans: 3, extra: 4 }[project],
     title: `Task ${short}`, status: "open", owner: null, priority: null, labels: [], metadata: {}, revision: 3,
     created_at: daysAgo(20), updated_at: daysAgo(1), web_url: `https://kata.example/${ref}`, ...fields,
   };
@@ -93,12 +93,19 @@ const open = () => {
 
 const words = args.slice(0, 2).join(" ");
 if (words === "projects list") {
-  print({ projects: [{ id: 1, name: "acme" }, { id: 2, name: "tools" }, { id: 3, name: "plans" }] });
+  const extra = env.FAKE_KATA_NEW_PROJECT_FILE && existsSync(env.FAKE_KATA_NEW_PROJECT_FILE) ? [{ id: 4, name: "extra" }] : [];
+  print({ projects: [{ id: 1, name: "acme" }, { id: 2, name: "tools" }, { id: 3, name: "plans" }, ...extra] });
 } else if (words === "audit closes") {
   const rows = flag("--project") === "acme"
     ? [{ time: daysAgo(2), actor: "ana", issue: "c1", reason: "done", message: "Shipped behind a flag.", evidence_types: ["commit", "test"], event_id: 9 },
       { time: daysAgo(3), actor: "bo", issue: "c2", reason: "wontfix", message: null, evidence_types: [], event_id: 8 }]
-    : [];
+    // late closed while the closed list was read, behind kata's cursor, so no page has it; gone
+    // cannot be read. imp is on a page already.
+    : flag("--project") === "tools"
+      ? [{ time: daysAgo(0.5), actor: "bo", issue: "late", reason: "done", message: null, evidence_types: [], event_id: 12 },
+        { time: daysAgo(1), actor: "bo", issue: "imp", reason: "done", message: null, evidence_types: [], event_id: 11 },
+        { time: daysAgo(2), actor: "bo", issue: "gone", reason: "done", message: null, evidence_types: [], event_id: 10 }]
+      : [];
   print({ rows });
 } else if (args[0] === "status") {
   // With the status-hold file, status answers only once the file is gone.
@@ -152,6 +159,11 @@ if (words === "projects list") {
     writeFileSync(env.FAKE_KATA_TOKEN_FILE, readFileSync(env.FAKE_KATA_SWAP_FILE, "utf8"));
     rmSync(env.FAKE_KATA_SWAP_FILE);
   }
+} else if (args[0] === "show" && args[1] === "tools#gone") {
+  fail(4, "not_found", "issue not found");
+} else if (args[0] === "show" && args[1] === "tools#late") {
+  const { qualified_id, web_url, ...subject } = issue("tools#late", { title: "Late close", status: "closed", closed_reason: "done", closed_at: daysAgo(0.5), updated_at: daysAgo(0.5) });
+  print({ web_url, issue: subject, links: [], children: [], comments: [] });
 } else if (args[0] === "show") {
   const ref = args[1];
   const base = open().find(item => item.qualified_id === ref) ?? issue(ref);
@@ -183,15 +195,21 @@ if (words === "projects list") {
       : [];
     if (project === "tools") {
       // More old closes than one page (250, or the closed file's count), read with kata's cursor.
-      // Row 230 is an import closed yesterday but last updated a month ago.
+      // Row 230 is an import closed yesterday but last updated a month ago. Row 100, a recent
+      // close, is reimported and so is on the second page again.
       const count = env.FAKE_KATA_CLOSED_FILE && existsSync(env.FAKE_KATA_CLOSED_FILE) ? Number(readFileSync(env.FAKE_KATA_CLOSED_FILE, "utf8")) : 250;
       const row = index => index === 230
         ? issue("tools#imp", { title: "Imported close", status: "closed", closed_reason: "done", closed_at: daysAgo(1), updated_at: daysAgo(30) })
-        : issue(`tools#o${index}`, { title: "Old work", status: "closed", closed_reason: "done", closed_at: daysAgo(30), updated_at: daysAgo(30) });
+        : index === 100
+          ? issue("tools#dup", { title: "Reimported close", status: "closed", closed_reason: "done", closed_at: daysAgo(2), updated_at: daysAgo(2) })
+          : issue(`tools#o${index}`, { title: "Old work", status: "closed", closed_reason: "done", closed_at: daysAgo(30), updated_at: daysAgo(30) });
       const start = Number(flag("--cursor") ?? 0);
       const end = Math.min(count, start + Number(flag("--limit")));
       const more = end < count;
-      print({ issues: Array.from({ length: end - start }, (_, offset) => row(start + offset)), truncated: more, complete: !more, next_cursor: more ? String(end) : null });
+      const rows = Array.from({ length: end - start }, (_, offset) => row(start + offset));
+      print({ issues: start === 200 ? [row(100), ...rows] : rows, truncated: more, complete: !more, next_cursor: more ? String(end) : null });
+    } else if (project === "extra") {
+      print({ issues: [issue("extra#n1", { title: "New project close", status: "closed", closed_reason: "done", closed_at: daysAgo(1), updated_at: daysAgo(1) })], complete: true });
     } else print({ issues: closed, complete: true });
   } else if (project === "plans") {
     print({ issues: initiatives.filter(item => metas.every(meta => { const [key, value] = meta.split("="); return item.metadata[key] === value; })), complete: true });

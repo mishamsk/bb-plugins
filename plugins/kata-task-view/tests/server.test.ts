@@ -17,7 +17,7 @@ const logLines = (path: string) => readFileSync(path, "utf8").trim().split("\n")
 test("serves every tab, an item's detail, and the two writes through the plugin's RPC methods", async () => {
   const dir = mkdtempSync(join(tmpdir(), "kata-task-view-"));
   const kataLog = join(dir, "kata.log");
-  const kataEnv = `FAKE_KATA_AUTHOR_FILE=${join(dir, "author")}; FAKE_KATA_TOKEN_FILE=${join(dir, "token")}; FAKE_KATA_SWAP_FILE=${join(dir, "swap")}; FAKE_KATA_STATUS_HOLD_FILE=${join(dir, "status-hold")}; FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}; FAKE_KATA_CLOSED_FILE=${join(dir, "closed")}; FAKE_KATA_WORD=mutation`;
+  const kataEnv = `FAKE_KATA_AUTHOR_FILE=${join(dir, "author")}; FAKE_KATA_TOKEN_FILE=${join(dir, "token")}; FAKE_KATA_SWAP_FILE=${join(dir, "swap")}; FAKE_KATA_STATUS_HOLD_FILE=${join(dir, "status-hold")}; FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}; FAKE_KATA_CLOSED_FILE=${join(dir, "closed")}; FAKE_KATA_NEW_PROJECT_FILE=${join(dir, "new-project")}; FAKE_KATA_WORD=mutation`;
   const host = () => createFakePluginHost({
     pluginId: "kata-task-view",
     settings: {
@@ -63,21 +63,37 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
     [["tools#t1", []], ["acme#a1", ["acme#a2"]], ["acme#c1", []]]);
 
   // Recent dates each close by the item or its close event, never by its last update, and reads
-  // every page of closed items: the import closed yesterday sits below 200 older closes.
+  // every page of closed items: the import closed yesterday sits below 200 older closes, and the
+  // reimported close on two pages is listed once. A close event in the window names the item that
+  // closed behind kata's cursor while the pages were read, which is then read on its own.
   const recent = await view("recent");
-  assert.deepEqual(recent.items.map(item => item.ref), ["acme#c2", "acme#c1", "tools#imp"]);
-  assert.deepEqual(recent.items[1]!.close, { reason: "done", message: "Shipped behind a flag.", evidence: ["commit", "test"], actor: "ana", at: recent.items[1]!.close!.at });
-  // Only the items without a usable close time make it incomplete: the 250 old closes do not.
-  assert.deepEqual(recent.warnings, ["2 closed items have no usable close time in Kata, so Recent leaves them out."]);
-  assert.deepEqual([recent.complete, recent.incomplete], [false, ["recent"]]);
-  // Past 2,000 closed items in a project, the list counts as cut off.
-  writeFileSync(join(dir, "closed"), "2001");
-  const capped = await view("recent", { refresh: true });
-  assert.deepEqual(capped.warnings, [
+  assert.deepEqual(recent.items.map(item => item.ref), ["tools#late", "acme#c2", "tools#dup", "acme#c1", "tools#imp"]);
+  assert.deepEqual(recent.items[3]!.close, { reason: "done", message: "Shipped behind a flag.", evidence: ["commit", "test"], actor: "ana", at: recent.items[3]!.close!.at });
+  // Only the items without a usable close time, and the logged close that could not be read,
+  // make it incomplete: the 250 old closes do not.
+  const recentWarnings = [
     "2 closed items have no usable close time in Kata, so Recent leaves them out.",
-    "Kata cut a list off at its row limit; some items may be missing.",
-  ]);
+    "Kata logged a recent close for tools#gone, but that item could not be read, so Recent may miss it.",
+  ];
+  assert.deepEqual(recent.warnings, recentWarnings);
+  assert.deepEqual([recent.complete, recent.incomplete], [false, ["recent"]]);
+  // Exactly 2,000 closed items in a project is the whole list; past that, it counts as cut off.
+  writeFileSync(join(dir, "closed"), "2000");
+  assert.deepEqual((await view("recent", { refresh: true })).warnings, recentWarnings);
+  writeFileSync(join(dir, "closed"), "2001");
+  assert.deepEqual((await view("recent", { refresh: true })).warnings, [...recentWarnings, "Kata cut a list off at its row limit; some items may be missing."]);
   rmSync(join(dir, "closed"));
+  // The project list is read again with Recent once a cache period old, so a new project's close
+  // shows up without a refresh.
+  writeFileSync(join(dir, "new-project"), "");
+  const wallNow = Date.now;
+  Date.now = () => wallNow() + 61_000;
+  try {
+    assert.ok((await view("recent")).items.some(item => item.ref === "extra#n1"));
+  } finally {
+    Date.now = wallNow;
+  }
+  rmSync(join(dir, "new-project"));
 
   const detail = await harness.behavior.callRpc("detail", { ref: "acme#a1" }) as TaskDetail;
   assert.deepEqual([detail.item?.parent, detail.body, detail.comments.map(comment => comment.body)],

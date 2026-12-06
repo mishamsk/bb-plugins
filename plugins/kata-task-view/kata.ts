@@ -451,17 +451,22 @@ export class KataClient {
     this.beforeLaunch = options.beforeLaunch ?? null;
   }
 
-  /** List issues. Every page is read before returning, up to `maxPages`, so callers can sort the whole set. */
+  /**
+   * List issues. Every page is read before returning, up to `maxPages`, so callers can sort the
+   * whole set. An issue on two pages (a reimport can move its creation time) is listed once, as
+   * last read.
+   */
   async list(filters: ListFilters, signal?: AbortSignal): Promise<KataList> {
-    const issues: KataIssue[] = [];
+    const byId = new Map<string, KataIssue>();
+    const done = (truncated: boolean, total: number | null) => ({ issues: [...byId.values()], truncated, total });
     let cursor: string | null = null;
     for (let pages = 1; ; pages++) {
       const page: z.infer<typeof listPageSchema> = parseOutput(listPageSchema, await this.run(listArgs(filters, cursor), signal), "list");
-      issues.push(...page.issues);
+      for (const issue of page.issues) byId.set(issue.uid ?? issue.qualified_id, issue);
       cursor = page.next_cursor;
       // A last page that says it is not complete, yet gives no cursor, leaves rows unread.
-      if (!cursor) return { issues, truncated: page.truncated || page.complete === false, total: page.total };
-      if (pages >= (filters.maxPages ?? MAX_PAGES)) return { issues, truncated: true, total: page.total };
+      if (!cursor) return done(page.truncated || page.complete === false, page.total);
+      if (pages >= (filters.maxPages ?? MAX_PAGES)) return done(true, page.total);
     }
   }
 
