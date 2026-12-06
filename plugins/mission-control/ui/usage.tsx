@@ -42,9 +42,9 @@ function AccountCard({ account, now }: { account: UsageAccount; now: number }) {
         <Glyph name={ok ? "info" : "slash"} className="size-3.5" />
         {ok ? "This plan reports no usage limits." : account.message ?? "Usage could not be read."}
       </p>}
-    {account.failedMachines.length > 0
-      ? <p className="truncate text-[11px] text-muted-foreground" title={account.failedMachines.join(", ")}>
-        Could not read on {account.failedMachines.join(", ")}
+    {account.failures.length > 0
+      ? <p className="truncate text-[11px] text-muted-foreground" title={account.failures.map(failure => `${failure.machine}: ${failure.message ?? "could not be read"}`).join("\n")}>
+        Could not read on {account.failures.map(failure => failure.machine).join(", ")}
       </p>
       : null}
   </li>;
@@ -56,9 +56,18 @@ export function UsagePanel({ data, isLoading, error, now }: { data: ProviderUsag
   return <div className="space-y-2">
     {data.errors.length > 0 ? <ErrorBanner tone="warning" title="Some usage sources failed">{data.errors.join("; ")}</ErrorBanner> : null}
     <Panel className="@container/usage overflow-hidden">
-      {data.accounts.length === 0
+      {data.accounts.length === 0 && data.notices.length > 0 ? null
+        : data.accounts.length === 0
         ? <EmptyState icon="gauge" title="No provider accounts">No installed provider publishes usage limits.</EmptyState>
         : <ul className="divide-y divide-border">{data.accounts.map(account => <AccountCard key={account.key} account={account} now={now} />)}</ul>}
+      {data.notices.length > 0
+        ? <ul className={cx("space-y-1 px-4 py-3", data.accounts.length > 0 && "border-t border-border")}>
+          {data.notices.map(notice => <li key={`${notice.providerId}:${notice.machine}`} className="flex items-start gap-1.5 text-[11px] text-muted-foreground">
+            <Glyph name="slash" className="mt-px size-3 shrink-0" />
+            <span className="min-w-0">{notice.label} could not read on {notice.machine}{notice.message ? `: ${notice.message}` : ""}</span>
+          </li>)}
+        </ul>
+        : null}
     </Panel>
   </div>;
 }

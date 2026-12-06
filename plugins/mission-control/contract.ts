@@ -117,12 +117,15 @@ export const usageAccountSchema = z.object({
   message: z.string().nullable(),
   windows: z.array(usageWindowSchema),
   machines: z.array(z.string()),
-  failedMachines: z.array(z.string()),
+  /** Machines whose reading of this account failed, beside a successful reading. */
+  failures: z.array(z.object({ machine: z.string(), message: z.string().nullable() }).strict()),
   observedAt: z.number().nullable(),
 }).strict();
 export type UsageAccount = z.infer<typeof usageAccountSchema>;
 export const providerUsageSchema = z.object({
   accounts: z.array(usageAccountSchema),
+  /** Failed readings that name no account, or one that cannot be told apart. */
+  notices: z.array(z.object({ providerId: z.string(), label: z.string(), machine: z.string(), message: z.string().nullable() }).strict()),
   errors: z.array(z.string()),
   fetchedAt: z.number(),
 }).strict();

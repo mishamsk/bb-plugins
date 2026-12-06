@@ -28,6 +28,7 @@ const getSchema = z.object({
   usage: z.object({
     status: z.string(),
     planLabel: z.string().nullish(),
+    accountEmail: z.string().nullish(),
     message: z.string().nullish(),
     windows: z.array(windowSchema).nullish(),
   }).loose(),
@@ -70,57 +71,79 @@ export function usageMachineAllowed(resource: Resource, machines: readonly Usage
 }
 
 const accountKeyOf = (reading: Reading) => reading.result?.accountKey ?? reading.resource.accountKey ?? null;
+/** The account email, hashed: used only to match readings and never returned. */
+const emailOf = (reading: Reading) => {
+  const email = reading.result?.usage.accountEmail?.trim().toLowerCase();
+  return email ? opaqueKey(`email:${email}`) : null;
+};
 const isOk = (reading: Reading) => reading.result?.usage.status === "ok";
+const machineName = (reading: Reading) => maskEmails(machineOf(reading.resource) ?? reading.resource.id);
+const messageOf = (reading: Reading) => {
+  const usage = reading.result?.usage;
+  const message = reading.error ?? usage?.message ?? (usage ? STATUS_MESSAGE[usage.status] ?? null : null);
+  return message === null ? null : maskEmails(message);
+};
+const labelOf = (resource: Resource) => {
+  const label = maskEmails(resource.label);
+  return label === EMAIL_MASK ? maskEmails(resource.providerId) : label;
+};
 
 /**
- * Merge readings into one card per account: the best reading wins and every machine is listed,
- * with machines whose reading failed noted. A failed reading that names no account joins its
- * provider's card when the provider has exactly one; failed readings of a provider with no card
- * share one card.
+ * Merge readings into one card per account. Readings join a card only on a confirmed identity:
+ * the same account key, or else the same account email. The best reading wins, every machine is
+ * listed, and machines whose reading failed are noted on a successful card. A failed reading with
+ * no identity becomes a provider notice, never part of another account's card.
  */
-export function mergeReadings(readings: readonly Reading[]): UsageAccount[] {
-  const groups = new Map<string, Reading[]>();
-  const add = (key: string, reading: Reading) => groups.set(key, [...groups.get(key) ?? [], reading]);
-  const unkeyed: Reading[] = [];
-  for (const reading of readings) {
-    const accountKey = accountKeyOf(reading);
-    if (accountKey) add(`${reading.resource.providerId}:${accountKey}`, reading);
-    else if (isOk(reading)) add(`${reading.pluginId}:${reading.resource.id}`, reading);
-    else unkeyed.push(reading);
-  }
-  for (const reading of unkeyed) {
+export function mergeReadings(readings: readonly Reading[]): Pick<ProviderUsage, "accounts" | "notices"> {
+  const cards = new Map<string, { provider: string; emails: Set<string>; readings: Reading[] }>();
+  const add = (key: string, reading: Reading) => {
+    const card = cards.get(key) ?? { provider: reading.resource.providerId, emails: new Set<string>(), readings: [] };
+    card.readings.push(reading);
+    const email = emailOf(reading);
+    if (email) card.emails.add(email);
+    cards.set(key, card);
+  };
+  const notices: ProviderUsage["notices"] = [];
+  const keyed = readings.filter(reading => accountKeyOf(reading));
+  for (const reading of keyed) add(`${reading.resource.providerId}:${accountKeyOf(reading)}`, reading);
+  for (const reading of readings.filter(reading => !accountKeyOf(reading))) {
     const provider = reading.resource.providerId;
-    const cards = [...groups.keys()].filter(key => groups.get(key)![0]!.resource.providerId === provider);
-    if (cards.length === 1) add(cards[0]!, reading);
-    else if (cards.length === 0) add(`${provider}:unknown`, reading);
-    // With several accounts the reading cannot be placed, and a separate card would only repeat the failure.
+    const email = emailOf(reading);
+    if (email) {
+      const matches = [...cards].filter(([, card]) => card.provider === provider && card.emails.has(email));
+      // An email shared by several accounts (say, personal and team) does not say which one this is.
+      if (matches.length === 1) add(matches[0]![0], reading);
+      else if (matches.length === 0) add(`${provider}:${email}`, reading);
+      else notices.push(noticeOf(reading));
+    } else if (isOk(reading)) add(`${reading.pluginId}:${reading.resource.id}`, reading);
+    else notices.push(noticeOf(reading));
   }
-  return [...groups].map(([key, group]) => {
-    const ranked = [...group].sort((a, b) => score(b) - score(a));
-    const best = ranked[0]!;
+  const accounts = [...cards].map(([key, { readings: group }]): UsageAccount => {
+    const best = [...group].sort((a, b) => score(b) - score(a))[0]!;
     const usage = best.result?.usage;
-    const names = (list: Reading[]) => [...new Set(list.map(reading => machineOf(reading.resource)).filter((name): name is string => Boolean(name)).map(maskEmails))];
-    const machines = names(group);
-    const label = maskEmails(best.resource.label);
-    const message = best.error ?? usage?.message ?? (usage ? STATUS_MESSAGE[usage.status] ?? null : null);
     return {
       key: opaqueKey(key),
       providerId: maskEmails(best.resource.providerId),
-      label: label === EMAIL_MASK ? maskEmails(best.resource.providerId) : label,
+      label: labelOf(best.resource),
       planLabel: usage?.planLabel ? maskEmails(usage.planLabel) : null,
       status: usage?.status ?? "error",
-      message: message === null ? null : maskEmails(message),
+      message: messageOf(best),
       windows: usage?.status === "ok" ? (usage.windows ?? []).map(window => ({
         // Provider-supplied ids are hashed and other strings masked: none may carry an email.
         id: opaqueKey(window.id), label: maskEmails(window.label), kind: maskEmails(window.kind),
         usedPercent: window.usedPercent ?? null, resetsAt: window.resetsAt ?? null,
       })) : [],
-      machines,
+      machines: [...new Set(group.map(reading => machineOf(reading.resource)).filter((name): name is string => Boolean(name)).map(maskEmails))],
       // Only noted beside a successful reading; a failed card already says it failed.
-      failedMachines: isOk(best) ? names(group.filter(reading => !isOk(reading))) : [],
+      failures: isOk(best) ? group.filter(reading => !isOk(reading)).map(reading => ({ machine: machineName(reading), message: messageOf(reading) })) : [],
       observedAt: best.result?.observedAt ?? null,
     };
   });
+  return { accounts, notices };
+}
+
+function noticeOf(reading: Reading): ProviderUsage["notices"][number] {
+  return { providerId: maskEmails(reading.resource.providerId), label: labelOf(reading.resource), machine: machineName(reading), message: messageOf(reading) };
 }
 
 /** Rank readings: a successful one first, then the most recently observed. */
@@ -151,5 +174,5 @@ export async function readProviderUsage(sdk: Sdk, refresh: boolean, signal: Abor
       return { pluginId, resource, result: null, error: error instanceof Error ? error.message : String(error) };
     }
   });
-  return { accounts: mergeReadings(readings), errors, fetchedAt: Date.now() };
+  return { ...mergeReadings(readings), errors, fetchedAt: Date.now() };
 }

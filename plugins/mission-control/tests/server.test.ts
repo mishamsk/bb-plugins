@@ -57,11 +57,17 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
             { id: "one-alpha", accountKey: "acct-1", providerId: "one", label: "One", scope: { kind: "host", hostName: "Alpha" } },
             { id: "one-beta", accountKey: "acct-1", providerId: "one", label: "One", scope: { kind: "host", hostName: "Beta" } },
             { id: "one-gamma", accountKey: null, providerId: "one", label: "someone@example.com", scope: { kind: "host", hostName: "Gamma" } },
+            { id: "one-delta", accountKey: null, providerId: "one", label: "One", scope: { kind: "host", hostName: "Delta" } },
+            { id: "one-epsilon", accountKey: null, providerId: "one", label: "One", scope: { kind: "host", hostName: "Epsilon" } },
             { id: "two-alpha", accountKey: "acct-2", providerId: "two", label: "Two", scope: { kind: "host", hostId: "host_a", hostName: "Alpha" } },
           ] };
           if (input.resourceId === "one-gamma") {
             return { accountKey: null, observedAt: null, usage: { status: "unauthenticated", plan: null, accountEmail: "someone@example.com", planLabel: null,
               message: "Sign in again as someone@example.com" } };
+          }
+          if (input.resourceId === "one-delta" || input.resourceId === "one-epsilon") {
+            return { accountKey: null, observedAt: null, usage: { status: "error", plan: null, planLabel: "Pro", message: "Could not read plan usage",
+              accountEmail: input.resourceId === "one-delta" ? "other@example.com" : null } };
           }
           const observedAt = input.resourceId === "one-alpha" ? 2000 : 1000;
           return { accountKey: input.resourceId === "two-alpha" ? "acct-2" : "acct-1", observedAt, usage: { status: "ok", plan: null, accountEmail: "someone@example.com", planLabel: "Team",
@@ -126,12 +132,16 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.ok(nowCalls.some(call => call.args.includes("--cursor")));
 
   const usage = await harness.behavior.callRpc("providerUsage", { refresh: true }) as ProviderUsage;
-  // One card per account: a failed reading that names no account joins its provider's card as a note.
-  const cards = (value: ProviderUsage) => value.accounts.map(account => [account.label, account.status, account.machines, account.failedMachines, account.windows.map(window => window.usedPercent)]);
+  // One card per account. A failed reading without an account key joins the card with the same
+  // email (Gamma), gets its own card with another email (Delta), and is a notice with none (Epsilon).
+  const cards = (value: ProviderUsage) => value.accounts.map(account => [account.label, account.status, account.machines, account.failures.map(failure => failure.machine), account.windows.map(window => window.usedPercent)]);
   assert.deepEqual(cards(usage), [
     ["One", "ok", ["Alpha", "Beta", "Gamma"], ["Gamma"], [20]],
     ["Two", "ok", ["Alpha"], [], [10]],
+    ["One", "error", ["Delta"], [], []],
   ]);
+  assert.equal(usage.accounts[0]!.failures[0]!.message, "Sign in again as [email]");
+  assert.deepEqual(usage.notices, [{ providerId: "one", label: "One", machine: "Epsilon", message: "Could not read plan usage" }]);
   assert.ok(!JSON.stringify(usage).includes("@") && !JSON.stringify(usage).includes("acct-1"));
   assert.ok(usageCalls.filter(call => call.method.endsWith("getResource")).every(call => (call.input as { refresh: boolean }).refresh));
   // usageMachines limits one provider to its listed machines, by name or id, and leaves the others alone.

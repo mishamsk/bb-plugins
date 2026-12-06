@@ -4,7 +4,7 @@
 
 Author: @mishamsk
 
-- Show one usage card per account: a machine whose reading fails no longer gets its own card. It joins its account's card, or its provider's only card when the provider does not say which account failed, and a successful card notes the machines it could not read on.
+- Show one usage card per account. A machine whose reading fails joins its account's card only when it names the same account key or account email, and the card notes it with its message. A failure that names no account is shown as a notice for its provider, never as part of another account's card.
 - Add `usageMachines` to choose which bb machines usage is read from, for every provider or per provider (`claude-code:<machine>`). Empty reads every machine.
 - Show a placeholder while disk usage or usage is still loading, and an error with Retry when the disk read fails, instead of an empty Disk section on narrow views.
 
