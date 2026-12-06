@@ -22,6 +22,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   const usageCalls: { method: string; input: unknown }[] = [];
   let interactionsFail = false;
   let alphaPending = true;
+  let usageGate: Promise<void> | null = null;
   const rexLog = join(dir, "rex.log");
   process.env.FAKE_REX_LOG = rexLog;
   delete process.env.FAKE_REX_DOWN;
@@ -51,6 +52,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
         callRpc: async ({ method, input: raw }: { method: string; input?: unknown }) => {
           const input = (raw ?? {}) as { resourceId?: string };
           usageCalls.push({ method, input });
+          if (method.endsWith("listResources") && usageGate) await usageGate;
           if (method.endsWith("listResources")) return { resources: [
             { id: "one-alpha", accountKey: "acct-1", providerId: "one", label: "One", scope: { kind: "host", hostName: "Alpha" } },
             { id: "one-beta", accountKey: "acct-1", providerId: "one", label: "One", scope: { kind: "host", hostName: "Beta" } },
@@ -140,6 +142,15 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   ]);
   await harness.behavior.setSettings({ usageMachines: "host_a" });
   assert.deepEqual(cards(await harness.behavior.callRpc("providerUsage", { refresh: false }) as ProviderUsage).map(card => card[0]), ["Two"]);
+  // A read still running when usageMachines changes answers with the new selection.
+  let open!: () => void;
+  usageGate = new Promise(resolve => { open = resolve; });
+  const racing = harness.behavior.callRpc("providerUsage", { refresh: true }) as Promise<ProviderUsage>;
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await harness.behavior.setSettings({ usageMachines: "one:alpha" });
+  open();
+  usageGate = null;
+  assert.deepEqual((await racing).accounts.map(account => [account.label, account.machines]), [["One", ["Alpha"]], ["Two", ["Alpha"]]]);
   await harness.behavior.setSettings({ usageMachines: "" });
 
   // Disk: the first read returns placeholders and collects in the background; a refresh waits.
