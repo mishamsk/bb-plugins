@@ -490,7 +490,13 @@ export default async function plugin(bb: BbPluginApi) {
     },
     providerUsage: ({ refresh }) => withRun(async run => {
       // A settings change while reading aborts the read; withRun then reads again with the new settings.
-      const value = await usage.get(run, run.config.cacheMs, refresh).catch(error => { ensureCurrent(run); throw error; });
+      const value = await usage.get(run, run.config.cacheMs, refresh).catch(error => {
+        ensureCurrent(run);
+        // A failed forced read must not leave the page on the old reading as if current: drop the
+        // cache and invalidate, so the page reads again and shows the failure beside its kept data.
+        if (refresh) { usage.clear(); invalidate([tags.usage]); }
+        throw error;
+      });
       ensureCurrent(run);
       if (refresh) invalidate([tags.usage]);
       return value;

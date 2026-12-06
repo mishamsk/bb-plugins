@@ -24,6 +24,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   let interactionsFail = false;
   let alphaPending = true;
   let usageGate: Promise<void> | null = null;
+  let usageDown = false;
   const rexLog = join(dir, "rex.log");
   process.env.FAKE_REX_LOG = rexLog;
   delete process.env.FAKE_REX_DOWN;
@@ -49,7 +50,10 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
         } },
       },
       plugins: {
-        experimental_discoverRpc: async () => [{ pluginId: "provider-one", method: "provider-usage.v1.listResources" }],
+        experimental_discoverRpc: async () => {
+          if (usageDown) throw new Error("usage sources unavailable");
+          return [{ pluginId: "provider-one", method: "provider-usage.v1.listResources" }];
+        },
         callRpc: async ({ method, input: raw }: { method: string; input?: unknown }) => {
           const input = (raw ?? {}) as { resourceId?: string };
           usageCalls.push({ method, input });
@@ -75,7 +79,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
               message: "Sign in again as someone@example.com" } };
             case "one-delta": return failed("other@example.com", "Could not read plan usage");
             case "one-eta": return failed("other@example.com", "Timed out");
-            case "one-epsilon": return failed(null, "Could not read plan usage");
+            case "one-epsilon": return failed(null, "Could not read plan usage for one-epsilon (account 123e4567-e89b-12d3-a456-426614174000)");
             case "one-theta": return ok("acct-9", 3000);
             case "one-iota": return failed("stranger@example.com", "Signed out");
             case "one:acct-1:zeta": return failed(null, "Could not read plan usage");
@@ -157,7 +161,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.equal(usage.accounts[0]!.failures[0]!.message, "Sign in again as [email]");
   assert.deepEqual(usage.accounts[3]!.failures.map(failure => failure.message), ["Could not read plan usage", "Timed out"]);
   assert.deepEqual(usage.notices.map(notice => [notice.machine, notice.message]), [
-    ["Iota", "Signed out"], ["Epsilon", "Could not read plan usage"], ["unknown machine", "Could not read plan usage"],
+    ["Iota", "Signed out"], ["Epsilon", "Could not read plan usage for [id] (account [id])"], ["unknown machine", "Could not read plan usage"],
   ]);
   // Keys are salted per installation, so none matches a hash of a guessed account key.
   const salt = await bb.storage.kv.get<string>("usage-salt");
@@ -177,6 +181,13 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   const selected = await harness.behavior.callRpc("providerUsage", { refresh: false }) as ProviderUsage;
   assert.deepEqual([cards(selected).map(card => card[0]), selected.errors, selected.filteredOut], [["Two"], ['usageMachines: "nowhere" matches no machine'], 9]);
   for (const invalid of ["one:", ":alpha", " , , "]) await assert.rejects(harness.behavior.setSettings({ usageMachines: invalid }));
+  // A failed forced read drops the cached reading, so the page's next read fails too instead of
+  // showing the old reading as current.
+  usageDown = true;
+  await assert.rejects(harness.behavior.callRpc("providerUsage", { refresh: true }));
+  await assert.rejects(harness.behavior.callRpc("providerUsage", { refresh: false }));
+  usageDown = false;
+
   // A read still running when usageMachines changes answers with the new selection.
   let open!: () => void;
   usageGate = new Promise(resolve => { open = resolve; });

@@ -18,7 +18,10 @@ One page in BB's navigation for what is in flight and what needs you:
   for its provider, and several accounts of one provider are numbered. Email
   addresses in provider labels and messages are masked, account emails are
   compared only as hashes on the bb server, and card keys are salted per
-  installation.
+  installation. Resource ids, account keys and UUID-shaped ids are removed from
+  provider messages. Known limit: a failed reading with no account key but the
+  same email as exactly one card joins that card, even if it is a different
+  account under the same email (say, a personal and a team plan).
 - **Disk**: free space on each of your machines, collected through Rex and dysk.
 
 Each widget loads on its own, so a slow Kata or Rex call never holds up the

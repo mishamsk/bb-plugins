@@ -18,14 +18,20 @@ export function HeaderActions() {
   const snapshot = useSnapshot();
   const now = useNow(15_000);
   const [refreshing, setRefreshing] = useState(false);
+  const [failed, setFailed] = useState<string[]>([]);
   const refresh = useCallback(async () => {
     setRefreshing(true);
+    setFailed([]);
     try {
-      await Promise.allSettled([
+      const results = await Promise.allSettled([
         rpc.call("missionSnapshot", { refresh: true }),
         rpc.call("providerUsage", { refresh: true }),
         rpc.call("diskUsage", { refresh: true }),
       ]);
+      // Each widget shows its own failure; the header says briefly which ones did not refresh.
+      const names = ["Board", "Usage", "Disk"].filter((_, index) => results[index]!.status === "rejected");
+      setFailed(names);
+      if (names.length > 0) setTimeout(() => setFailed([]), 8000);
     } finally { setRefreshing(false); }
   }, [rpc]);
   const fetchedAt = snapshot.data?.fetchedAt ?? null;
@@ -35,6 +41,7 @@ export function HeaderActions() {
       <span className={cx("mr-1.5 inline-block size-1.5 rounded-full align-middle", stale ? "bg-destructive" : "bg-success")} aria-hidden />
       {stale ? "Kata data from " : "Updated "}{ago(fetchedAt, now)}
     </span> : null}
+    {failed.length > 0 ? <span role="status" className="text-xs text-destructive-text">{failed.join(", ")} did not refresh</span> : null}
     <IconButton icon="refresh" label="Refresh everything" onClick={refresh} spinning={refreshing} disabled={refreshing} />
   </div>;
 }

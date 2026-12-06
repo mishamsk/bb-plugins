@@ -51,6 +51,20 @@ export function maskEmails(text: string): string {
   return text.replace(EMAIL, EMAIL_MASK);
 }
 
+const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/giu;
+const ID_MASK = "[id]";
+type Redact = (text: string) => string;
+
+/**
+ * A redactor for provider diagnostics: emails, the resource ids and account keys seen in this read,
+ * and UUID-shaped account ids. Short values are left alone, so ordinary words are never replaced.
+ */
+export function redactor(identifiers: Iterable<string | null | undefined>): Redact {
+  const known = [...new Set([...identifiers].filter((value): value is string => typeof value === "string" && value.length >= 6))]
+    .sort((a, b) => b.length - a.length);
+  return text => known.reduce((out, value) => out.split(value).join(ID_MASK), text).replace(EMAIL, EMAIL_MASK).replace(UUID, ID_MASK);
+}
+
 /**
  * A stable key for the page that does not expose what it is derived from. The salt is random per
  * installation, so a key cannot be matched against a guessed email or account key.
@@ -86,10 +100,10 @@ function unmatchedEntries(resources: readonly Resource[], machines: readonly Usa
 }
 
 const isOk = (reading: Reading) => reading.result?.usage.status === "ok";
-const messageOf = (reading: Reading) => {
+const messageOf = (reading: Reading, redact: Redact) => {
   const usage = reading.result?.usage;
   const message = reading.error ?? usage?.message ?? (usage ? STATUS_MESSAGE[usage.status] ?? null : null);
-  return message === null ? null : maskEmails(message);
+  return message === null ? null : redact(message);
 };
 const labelOf = (resource: Resource) => {
   const label = maskEmails(resource.label);
@@ -119,7 +133,7 @@ type Card = { provider: string; emails: Set<string>; readings: Reading[] };
  * A successful reading with an ambiguous identity gets its own card; a failed one becomes a
  * provider notice, never part of another account's card.
  */
-export function mergeReadings(readings: readonly Reading[], salt: string, hostNames: ReadonlyMap<string, string> = new Map()): Pick<ProviderUsage, "accounts" | "notices"> {
+export function mergeReadings(readings: readonly Reading[], salt: string, hostNames: ReadonlyMap<string, string> = new Map(), redact: Redact = maskEmails): Pick<ProviderUsage, "accounts" | "notices"> {
   const cards = new Map<string, Card>();
   const notices: ProviderUsage["notices"] = [];
   const machine = (reading: Reading) => maskEmails(machineOf(reading.resource, hostNames) ?? UNKNOWN_MACHINE);
@@ -131,7 +145,7 @@ export function mergeReadings(readings: readonly Reading[], salt: string, hostNa
   };
   const alone = (reading: Reading) => {
     if (isOk(reading)) add(`resource:${reading.pluginId}:${reading.resource.id}`, reading, { key: null, listed: false, email: null, conflict: false });
-    else notices.push({ providerId: maskEmails(reading.resource.providerId), label: labelOf(reading.resource), machine: machine(reading), message: messageOf(reading) });
+    else notices.push({ providerId: maskEmails(reading.resource.providerId), label: labelOf(reading.resource), machine: machine(reading), message: messageOf(reading, redact) });
   };
   const identified = readings.map(reading => ({ reading, identity: identityOf(reading, salt) }));
   const keyOf = (reading: Reading, identity: Identity) => `key:${reading.resource.providerId}:${identity.key}`;
@@ -170,7 +184,7 @@ export function mergeReadings(readings: readonly Reading[], salt: string, hostNa
       label: index > 1 ? `${base} · account ${index}` : base,
       planLabel: usage?.planLabel ? maskEmails(usage.planLabel) : null,
       status: usage?.status ?? "error",
-      message: messageOf(best),
+      message: messageOf(best, redact),
       windows: usage?.status === "ok" ? (usage.windows ?? []).map(window => ({
         // Provider-supplied ids are hashed and other strings masked: none may carry an email.
         id: opaqueKey(salt, window.id), label: maskEmails(window.label), kind: maskEmails(window.kind),
@@ -178,7 +192,7 @@ export function mergeReadings(readings: readonly Reading[], salt: string, hostNa
       })) : [],
       machines: [...new Set(group.map(machine))],
       // Every failed machine with its own diagnostic, on a successful card and a failed one alike.
-      failures: group.filter(reading => !isOk(reading)).map(reading => ({ machine: machine(reading), message: messageOf(reading) })),
+      failures: group.filter(reading => !isOk(reading)).map(reading => ({ machine: machine(reading), message: messageOf(reading, redact) })),
       observedAt: best.result?.observedAt ?? null,
     };
   });
@@ -217,7 +231,9 @@ export async function readProviderUsage(sdk: Sdk, options: { refresh: boolean; s
       return { pluginId, resource, result: null, error: error instanceof Error ? error.message : String(error) };
     }
   });
-  return { ...mergeReadings(readings, salt, await hostNamesFor(sdk, selected.map(({ resource }) => resource))), errors, filteredOut: all.length - selected.length, fetchedAt: Date.now() };
+  const redact = redactor(readings.flatMap(({ resource, result }) => [resource.id, resource.accountKey, result?.accountKey]));
+  const merged = mergeReadings(readings, salt, await hostNamesFor(sdk, selected.map(({ resource }) => resource)), redact);
+  return { ...merged, errors: errors.map(redact), filteredOut: all.length - selected.length, fetchedAt: Date.now() };
 }
 
 /** bb's names for hosts that resources name only by id; empty when bb cannot be asked. */
