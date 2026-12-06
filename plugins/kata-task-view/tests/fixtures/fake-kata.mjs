@@ -210,6 +210,8 @@ if (words === "projects list") {
     const card = readDecision();
     writeDecision({ ...card, comments: [...card.comments ?? [], { author: recordedActor() ?? "tester", body, created_at: new Date().toISOString() }] });
   }
+  // With the comment-lost file, the comment lands but kata's answer never arrives.
+  if (env.FAKE_KATA_COMMENT_LOST_FILE && existsSync(env.FAKE_KATA_COMMENT_LOST_FILE)) fail(7, "daemon_unavailable", "timed out awaiting response headers");
   print({ comment: { author: recordedActor() }, event: { actor: recordedActor() }, changed: true });
   // With the swap file, the token file is replaced right after the comment posts.
   if (env.FAKE_KATA_SWAP_FILE && existsSync(env.FAKE_KATA_SWAP_FILE)) {

@@ -116,6 +116,17 @@ test("a reply is bound to its round and question, and a partial one is finished,
   assert.equal(settleDraft(kept, { status: "conflict", posted: "no" }, undefined, "reply").sent, "posted");
   // Under new write settings it goes through "start a new reply", never "keep" (which would post nothing new).
   assert.equal(sendBlock(kept, "scope-b"), "scope");
+  // Starting a new reply after a lost receipt carries the earlier request id, so Reply still knows
+  // the answer it posted (on another card here, to leave this one's sequence as it is).
+  const target9 = { round: 1, question: "Lean plan?" };
+  const sent9: Draft[] = [];
+  writes.edit("plans#d9", "B", "scope-a", target9);
+  await writes.send("plans#d9", "reply", "scope-a", async request => { sent9.push(request); throw new Error("timed out"); }, { target: target9 });
+  writes.startNew("plans#d9", "scope-b");
+  const restarted = readWriteEntry("plans#d9").draft;
+  assert.deepEqual([restarted.body, restarted.priorRequestIds, restarted.requestId === sent9[0]!.requestId], ["B", [sent9[0]!.requestId], false]);
+  await writes.send("plans#d9", "reply", "scope-b", async request => { sent9.push(request); return ok; }, { target: target9 });
+  assert.deepEqual([sent9[1]!.priorRequestIds, readWriteEntry("plans#d9").draft.body], [[sent9[0]!.requestId], ""]);
   await send(ok);
   assert.deepEqual([sent.length, sent[1]!.requestId, readWriteEntry("plans#d1").draft.body], [2, sent[0]!.requestId, ""]);
 

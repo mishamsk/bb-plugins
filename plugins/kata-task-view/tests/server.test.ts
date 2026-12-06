@@ -439,7 +439,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
 test("decision cards: the Decisions tab, the card detail, and Reply with its notice", async () => {
   const dir = mkdtempSync(join(tmpdir(), "kata-task-view-decisions-"));
   const kataLog = join(dir, "kata.log");
-  const kataEnv = `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DECISION_STATE=${join(dir, "decision.json")}; FAKE_KATA_UNSET_FAIL_FILE=${join(dir, "unset-fail")}; FAKE_KATA_UNSET_HOLD_FILE=${join(dir, "unset-hold")}; FAKE_KATA_DECISION_CLOSED_FAIL=${join(dir, "closed-fail")}`;
+  const kataEnv = `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DECISION_STATE=${join(dir, "decision.json")}; FAKE_KATA_UNSET_FAIL_FILE=${join(dir, "unset-fail")}; FAKE_KATA_UNSET_HOLD_FILE=${join(dir, "unset-hold")}; FAKE_KATA_DECISION_CLOSED_FAIL=${join(dir, "closed-fail")}; FAKE_KATA_COMMENT_LOST_FILE=${join(dir, "comment-lost")}`;
   const sent: unknown[] = [];
   let sendFails = false;
   let sendHangs = false;
@@ -637,6 +637,25 @@ test("decision cards: the Decisions tab, the card detail, and Reply with its not
   sentAt = sent.length;
   const noop = await reply({ requestId: "req-done1", revision: 65, attention: null, message: null, scope: await live() });
   assert.deepEqual([noop.status, noop.posted, noop.message, sent.length - sentAt], ["conflict", "yes", "An answer for round 1 is already on the card.", 0]);
+  // A first Reply whose answer lands but whose receipt is lost; then new write settings force a new
+  // request; its Finish carries the old id, finds that answer as its own, posts nothing, clears the
+  // flag, and tells the decision thread once.
+  reflag(80);
+  answered = answers();
+  writeFileSync(join(dir, "comment-lost"), "");
+  const lostFirst = await reply({ requestId: "req-lost1", revision: 80, scope: await live() });
+  rmSync(join(dir, "comment-lost"));
+  assert.deepEqual([lostFirst.status, lostFirst.posted, answers() - answered], ["unknown", "unknown", 1]);
+  const oldScope = scope;
+  await harness.behavior.setSettings({ attentionValues: "needs-help,stuck,later" });
+  scope = "";
+  assert.notEqual(await live(), oldScope);
+  sentAt = sent.length;
+  const recovered = await reply({ requestId: "req-lost2", priorRequestIds: ["req-lost1"], revision: 80, scope: await live() });
+  assert.deepEqual([recovered.status, recovered.posted, answers() - answered, sent.length - sentAt],
+    ["ok", "yes", 1, 1]);
+  await harness.behavior.setSettings({ attentionValues: "needs-help,stuck" });
+  scope = "";
   // Comments Kata cut off could hide an answer: refused rather than risk a second one.
   reflag(60, "1", { truncated: true });
   before = writes().length;

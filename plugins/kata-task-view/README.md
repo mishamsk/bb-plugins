@@ -99,8 +99,9 @@ differences:
    of the flag and message (a message of only spaces included) under the same
    guards, says whether the answer there is this reply's own, and refuses with
    "An answer for round N is already on the card." when nothing is left. Only
-   this reply's own answer (one whose `req` tag is this request's: an earlier
-   send of the same reply) counts as posted and gets the decision thread's
+   this reply's own answer (one whose `req` tag is this request's, or one of up
+   to three earlier requests of the same reply that a restart or new write
+   settings replaced; the tag hashes the request id alone) counts as posted and gets the decision thread's
    notice, and only when that send cleared something. Under any other answer,
    from chat or a Reply on another page, the flag clears, the page keeps your
    text (it was not posted), and nobody is told. When Kata cuts the card's comments off and

@@ -26,6 +26,11 @@ export type Draft = {
   reconcile: NonNullable<WriteResult["reconcile"]> | null;
   /** A reply's round and question, bound at the first edit; null for other drafts. */
   target: DraftTarget | null;
+  /**
+   * Earlier request ids of this reply that may have posted, newest last (at most 3): a restart
+   * under new settings carries them, so Reply still knows an answer they posted as its own.
+   */
+  priorRequestIds: string[];
 };
 
 /** What a reply was written for: the decision's round and its question (the attention message). */
@@ -34,7 +39,7 @@ const sameTarget = (a: DraftTarget, b: DraftTarget) => a.round === b.round && a.
 
 export const newRequestId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9-]/g, "").slice(0, 64);
 
-export const newDraft = (requestId = newRequestId(), body = ""): Draft => ({ body, requestId, sent: "never", scope: null, reconcile: null, target: null });
+export const newDraft = (requestId = newRequestId(), body = ""): Draft => ({ body, requestId, sent: "never", scope: null, reconcile: null, target: null, priorRequestIds: [] });
 
 /**
  * The text changed. The request id stays, unless a send under it certainly posted nothing: only
@@ -42,7 +47,7 @@ export const newDraft = (requestId = newRequestId(), body = ""): Draft => ({ bod
  * can never post two comments from one draft.
  */
 export function editDraft(draft: Draft, body: string, nextId = newRequestId): Draft {
-  if (draft.sent === "no" && body !== draft.body) return { ...newDraft(nextId(), body), scope: draft.scope, target: draft.target };
+  if (draft.sent === "no" && body !== draft.body) return { ...newDraft(nextId(), body), scope: draft.scope, target: draft.target, priorRequestIds: draft.priorRequestIds };
   return { ...draft, body };
 }
 
@@ -136,6 +141,9 @@ export function useWriteEntry(ref: string): WriteEntry {
   return useSyncExternalStore(subscribe, () => entryOf(ref));
 }
 
+/** The request ids a restarted draft carries: its own when it may have posted, after the earlier ones, at most 3. */
+const carried = (draft: Draft) => (draft.sent === "unknown" || draft.sent === "posted" ? [...draft.priorRequestIds, draft.requestId] : draft.priorRequestIds).slice(-3);
+
 /** A new draft with this text, bound to `scope` unless it is blank (a blank draft is bound to nothing). */
 const restart = (body: string, scope: string, target: DraftTarget | null = null): Draft => ({ ...newDraft(newRequestId(), body), scope: body.trim() ? scope : null, target: body.trim() ? target : null });
 
@@ -153,7 +161,7 @@ export const writes = {
   retarget: (ref: string, scope: string, target: DraftTarget) => update(ref, entry => entry.busy ? entry : { ...entry, draft: restart(entry.draft.body, scope, target) }),
   dismiss: (ref: string) => update(ref, entry => ({ ...entry, result: null })),
   /** After you checked the comments: the same text as a new reply under `scope`, with a new request id. */
-  startNew: (ref: string, scope: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: restart(entry.draft.body, scope, entry.draft.target) }),
+  startNew: (ref: string, scope: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: { ...restart(entry.draft.body, scope, entry.draft.target), priorRequestIds: carried(entry.draft) } }),
   /** A draft that posted nothing under its old scope, confirmed for `scope`: a new request there. */
   keep: (ref: string, scope: string) => update(ref, entry => entry.busy || entry.draft.sent === "unknown" || entry.draft.sent === "posted" ? entry : { ...entry, draft: restart(entry.draft.body, scope, entry.draft.target) }),
   discard: (ref: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: newDraft() }),

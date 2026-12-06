@@ -155,8 +155,8 @@ function CopyPath({ label, path }: { label: string; path: string }) {
 /** Sends the draft as this card's reply, for the card as this read shows it. */
 function useReply(item: Item, decision: Decision, writer: Writer, target: DraftTarget) {
   const rpc = useRpc<typeof rpcContract>();
-  return (finish: boolean) => void writes.send(item.ref, "reply", writer.scope, async ({ body, requestId }) => currentWriteResult(await rpc.call("reply", {
-    ref: item.ref, body, requestId, scope: writer.scope, actor: writer.actor, attentionKey: writer.attentionKey,
+  return (finish: boolean) => void writes.send(item.ref, "reply", writer.scope, async ({ body, requestId, priorRequestIds }) => currentWriteResult(await rpc.call("reply", {
+    ref: item.ref, body, requestId, priorRequestIds, scope: writer.scope, actor: writer.actor, attentionKey: writer.attentionKey,
     revision: item.revision ?? 0, attention: item.attention, message: item.attention !== null ? item.attentionMessage : decision.question, round: decision.round,
   })), { target, finish });
 }

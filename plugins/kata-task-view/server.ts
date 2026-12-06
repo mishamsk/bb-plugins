@@ -580,7 +580,7 @@ export default async function plugin(bb: BbPluginApi) {
   type Guarded = { revision: number; attention: string; message: string | null };
   type WriteRequest = ({ kind: "comment"; ref: string; body: string; requestId: string }
     | ({ kind: "resolve"; ref: string; body: string; requestId: string } & Guarded)
-    | ({ kind: "reply"; ref: string; body: string; requestId: string; round: number } & Omit<Guarded, "attention"> & { attention: string | null })) & Shown;
+    | ({ kind: "reply"; ref: string; body: string; requestId: string; priorRequestIds: string[]; round: number } & Omit<Guarded, "attention"> & { attention: string | null })) & Shown;
   type ReplyRequest = Extract<WriteRequest, { kind: "reply" }>;
   /**
    * What a reply's write found and used, for the notice afterwards: the card's title, and the
@@ -813,7 +813,10 @@ export default async function plugin(bb: BbPluginApi) {
         // This request's own answer: its ledger line carries this request's tag (an earlier send of
         // the same reply). Any other answer (chat, or a Reply from another page) is not this reply's.
         const lineOf = (comment: { body: string }) => comment.body.trimStart().split(/\r?\n/)[0]!;
-        const tagged = (comment: { body: string }) => /· req ([0-9a-f]{8})(?:\s|$)/.exec(lineOf(comment))?.[1] === requestTag(request.requestId);
+        // This request's tag, or an earlier request's of the same reply (one a restart replaced). The
+        // tag hashes the request id alone, never the write scope, so it survives new settings.
+        const mineTags = new Set([request.requestId, ...request.priorRequestIds].map(requestTag));
+        const tagged = (comment: { body: string }) => mineTags.has(/· req ([0-9a-f]{8})(?:\s|$)/.exec(lineOf(comment))?.[1] ?? "");
         const answers = comments.filter(comment => answerOf([comment], short, round) !== null);
         ownOnCard = answers.some(tagged);
         const other = answers.find(comment => !tagged(comment));

@@ -284,6 +284,11 @@ export const rpcContract = defineRpcContract({
        * an answer is already on the card and only its message is left to clear.
        */
       revision: z.number().int().nonnegative(), attention: z.string().min(1).nullable(), message: z.string().nullable(), round: z.number().int().positive(),
+      /**
+       * Earlier request ids of this same reply (at most 3), from before a restart or new write
+       * settings forced a new request: an answer tagged with one of them is this reply's own.
+       */
+      priorRequestIds: z.array(requestIdInput).max(3).default([]),
     }).strict(),
     output: writeResultSchema,
   },
