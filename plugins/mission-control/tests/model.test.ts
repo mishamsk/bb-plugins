@@ -63,7 +63,11 @@ test("maps children, attention and open blockers to their initiative", () => {
     issue("acme#grandkid", { labels: [], parent: { qualified_id: "acme#kid" } }),
     issue("acme#stray", { labels: [] }),
     issue("acme#hidden", { labels: ["scratch"] }),
-  ] }, { value: "on-hold", issues: [issue("acme#nextone", { labels: [] })] }];
+    // Decision cards need you: under their initiative (here a Next one), or under none; never as blockers.
+    issue("acme#card1", { labels: ["decision"], parent: { qualified_id: "acme#nextone" }, metadata: { attention_msg: "Pick A or B?" } }),
+    issue("acme#card2", { labels: ["decision"] }),
+    issue("acme#card3", { labels: ["decision", "scratch"] }),
+  ] }, { value: "on-hold", issues: [issue("acme#nextone", { labels: [] }), issue("acme#card4", { labels: ["decision"], parent: { qualified_id: "acme#one" } })] }];
   const threads = new Map([["thr_one", { threadId: "thr_one", title: "Coordinator", status: "running" as const, detail: null }]]);
 
   const board = buildBoard({
@@ -88,7 +92,20 @@ test("maps children, attention and open blockers to their initiative", () => {
   assert.deepEqual(board.other.map(entry => entry.itemRef), ["acme#stray"]);
   assert.equal(two!.blocked, true);
   assert.deepEqual(board.next.map(item => item.blocked), [true, true]);
-  assert.deepEqual(board.summary, { inFlight: 2, running: 1, waiting: 0, failed: 0, idle: 0, unstaffed: 1, other: 0, blocked: 6 });
+  assert.deepEqual(board.summary, { inFlight: 2, running: 1, waiting: 0, failed: 0, idle: 0, unstaffed: 1, other: 0, blocked: 6, needsYou: 3 });
+  // Now's initiatives first, then Next's, then cards under neither.
+  assert.deepEqual(board.decisions.map(entry => [entry.ref, entry.initiativeRef, entry.lane, entry.question]), [
+    ["acme#card4", "acme#one", "now", null],
+    ["acme#card1", "acme#nextone", "next", "Pick A or B?"],
+    ["acme#card2", null, null, null],
+  ]);
+
+  // A card whose attention value could not be read now is carried from the last good board.
+  const carried = buildBoard({
+    config, now, shows, threads, fetchedAt: 2, counters: { triage: null, decay: null }, next: list([]),
+    attention: [{ value: "help-wanted", issues: [] }], carriedDecisions: [board.decisions[0]!],
+  });
+  assert.deepEqual([carried.decisions.map(entry => entry.ref), carried.summary.needsYou], [["acme#card4"], 1]);
 });
 
 test("a worker waiting for input blocks its coordinator's initiative, even when it coordinates another", () => {

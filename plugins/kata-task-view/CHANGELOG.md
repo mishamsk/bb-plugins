@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+Author: @mishamsk
+
+- Add the Decisions tab: decision cards (items labelled `decisionLabel`, default `decision`, in the initiative project) split into Needs you, Answered, with CoS, and the ones closed in the recent window. They show even when the initiative project is excluded; nothing else from it does. The tab counts the cards that need you.
+- Show a decision card's question, options with the recommended one marked, links (threads, thread files and host files open in bb; web pages open; anything else shows as text or a path to copy), round and body. Every metadata field is optional; one that cannot be read is named and left out.
+- Add Reply on decision cards, in place of Comment and Resolve: it posts the answer in the decision ledger format (`answer r:<short>.r<round> · src button`, then the reply quoted), clears the flag and message under the same guards as Resolve plus the round, and tells `decisionNotifyThread` in queue mode. A failed notice after Kata took the reply says so without counting as an error. A card whose round cannot be read takes no reply. Tapping an option puts its key in the reply.
+- Add the `decisionLabel`, `decisionNotifyThread` and `decisionFileHost` settings.
+
 ## 0.1.2
 
 Author: @mishamsk

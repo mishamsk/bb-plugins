@@ -1,7 +1,8 @@
 import { experimental_useRpcQuery as useRpcQuery, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useState } from "react";
-import { rpcContract, type MissionSnapshot } from "../contract.ts";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { missionSnapshotSchema, rpcContract, type MissionSnapshot } from "../contract.ts";
 import { BlockedList } from "./blocked.tsx";
+import { NeedsYouList, needsYouByInitiative, type ReplyLink } from "./decisions.tsx";
 import { InitiativeRow, NextStrip, type TasksLink } from "./board.tsx";
 import { DiskPanel } from "./disk.tsx";
 import { ago, cx, useNow } from "./format.ts";
@@ -9,6 +10,13 @@ import { EmptyState, ErrorBanner, IconButton, Panel, SectionLabel, SetupCard, Sk
 import { UsagePanel } from "./usage.tsx";
 
 const useSnapshot = () => useRpcQuery({ contract: rpcContract, method: "missionSnapshot", input: { refresh: false } });
+
+/**
+ * bb caches a read by plugin, method and input, not by plugin build, so a page that stayed open
+ * across an update (an installed iPhone web app has no reload) can hand this build an older
+ * board without the fields it uses. Such a read counts as not loaded and is read again.
+ */
+const currentSnapshot = (data: MissionSnapshot | undefined) => data !== undefined && missionSnapshotSchema.safeParse(data).success ? data : undefined;
 const useUsage = () => useRpcQuery({ contract: rpcContract, method: "providerUsage", input: { refresh: false } });
 const useDisk = () => useRpcQuery({ contract: rpcContract, method: "diskUsage", input: { refresh: false } });
 
@@ -66,13 +74,31 @@ function BlockedTile({ snapshot }: { snapshot: MissionSnapshot }) {
     </StatTile>;
   }
   if (partial) return <StatTile label="Blocked" value={0}>{partial}</StatTile>;
-  return <StatTile label="Blocked" value="All clear" tone="calm"><span>Nothing is waiting on you</span></StatTile>;
+  return <StatTile label="Blocked" value="All clear" tone="calm"><span>{summary.needsYou > 0 ? "Nothing is blocked" : "Nothing is waiting on you"}</span></StatTile>;
+}
+
+/**
+ * Decision cards waiting on you. Kept apart from In flight's "waiting", which counts Now
+ * coordinators waiting for input: cards are counted per card, and adding them there would break
+ * In flight's parts adding up to the number of initiatives.
+ */
+function NeedsYouTile({ snapshot }: { snapshot: MissionSnapshot }) {
+  const count = snapshot.summary.needsYou;
+  if (snapshot.state === "error") return <StatTile label="Needs you" value="Unavailable"><span>Kata could not be read</span></StatTile>;
+  const partial = snapshot.unavailable.includes("attention") ? <span className="text-warning-text">Some flags could not be read</span> : null;
+  if (count > 0) {
+    return <StatTile label="Needs you" value={count} tone="critical">
+      <span className="text-destructive-text">{count === 1 ? "decision card waits" : "decision cards wait"} on your answer</span>{partial}
+    </StatTile>;
+  }
+  return <StatTile label="Needs you" value={partial ? 0 : "None"} tone={partial ? "neutral" : "calm"}>{partial ?? <span>No decision cards wait on you</span>}</StatTile>;
 }
 
 function Tiles({ snapshot }: { snapshot: MissionSnapshot }) {
   const { summary, counters } = snapshot;
   const showCounters = counters.triage !== null || counters.decay !== null;
-  return <div className={cx("grid gap-3", showCounters ? "@min-[36rem]:grid-cols-3" : "@min-[36rem]:grid-cols-2")}>
+  return <div className={cx("grid gap-3 @min-[36rem]:grid-cols-2", showCounters ? "@min-[64rem]:grid-cols-4" : "@min-[52rem]:grid-cols-3")}>
+    <NeedsYouTile snapshot={snapshot} />
     <StatTile label="In flight" value={snapshot.state === "error" ? "Unavailable" : summary.inFlight}>
       {snapshot.state === "error" ? <span>Kata could not be read</span> : <>
         <Chip status="running" count={summary.running} label="running" />
@@ -105,19 +131,23 @@ function KataBanners({ snapshot, now }: { snapshot: MissionSnapshot; now: number
 }
 
 /**
- * Links into the Kata task view's By initiative tab when that plugin is installed. bb has no
- * navigation call for another plugin's panel, so this builds its documented route.
+ * Links into the Kata task view when that plugin is installed: an initiative's tasks, and, when
+ * its version has Reply, a decision card's detail with the reply box. bb has no navigation call
+ * for another plugin's panel, so this builds its documented route.
  */
-function useTasksLink(): TasksLink {
+function useTasksLinks(): { tasks: TasksLink; reply: ReplyLink } {
   const sdk = useSdk();
-  const [installed, setInstalled] = useState(false);
+  const [methods, setMethods] = useState<string[]>([]);
   useEffect(() => {
     let live = true;
-    sdk.plugins.experimental_discoverRpc({ pluginId: "kata-task-view", method: "view" })
-      .then(methods => { if (live) setInstalled(methods.length > 0); }, () => { if (live) setInstalled(false); });
+    sdk.plugins.experimental_discoverRpc({ pluginId: "kata-task-view" })
+      .then(found => { if (live) setMethods(found.filter(method => method.pluginId === "kata-task-view").map(method => method.method)); }, () => { if (live) setMethods([]); });
     return () => { live = false; };
   }, [sdk]);
-  return installed ? ref => `/plugins/kata-task-view/tasks/initiatives/${encodeURIComponent(ref)}` : null;
+  return useMemo(() => ({
+    tasks: methods.includes("view") ? ref => `/plugins/kata-task-view/tasks/initiatives/${encodeURIComponent(ref)}` : null,
+    reply: methods.includes("reply") ? ref => `/plugins/kata-task-view/tasks/decisions/${encodeURIComponent(ref)}` : null,
+  }), [methods]);
 }
 
 export function MissionControlPage() {
@@ -126,7 +156,7 @@ export function MissionControlPage() {
   const usage = useUsage();
   const disk = useDisk();
   const now = useNow();
-  const tasksHref = useTasksLink();
+  const { tasks: tasksHref, reply: replyHref } = useTasksLinks();
   const [refreshingMachines, setRefreshingMachines] = useState<ReadonlySet<string>>(new Set());
   const refreshMachine = useCallback(async (label: string) => {
     setRefreshingMachines(current => new Set(current).add(label));
@@ -135,7 +165,11 @@ export function MissionControlPage() {
     }
   }, [rpc]);
 
-  const data = snapshot.data;
+  const data = useMemo(() => currentSnapshot(snapshot.data), [snapshot.data]);
+  // An older build's board: read it again rather than render it.
+  const outdated = snapshot.data !== undefined && data === undefined;
+  useEffect(() => { if (outdated) void snapshot.refetch(); }, [outdated]);
+  const needsYou = useMemo(() => needsYouByInitiative(data?.decisions ?? []), [data]);
   const setup = data?.state === "setup";
   return <div className="@container h-full overflow-y-auto">
     <div className="mx-auto w-full max-w-[96rem] space-y-6 p-4 md:p-6">
@@ -157,17 +191,23 @@ export function MissionControlPage() {
                 {!data ? <SkeletonRows rows={4} />
                   : data.now.length === 0 && data.state === "error" ? <EmptyState icon="warning" title="Now is unavailable">Kata could not be read.</EmptyState>
                   : data.now.length === 0 ? <EmptyState icon="inbox" title="Nothing in Now — pick from Next" />
-                  : <ul className="divide-y divide-border">{data.now.map((item, index) => <InitiativeRow key={item.ref} item={item} position={index + 1} now={now} tasksHref={tasksHref} />)}</ul>}
+                  : <ul className="divide-y divide-border">{data.now.map((item, index) => <InitiativeRow key={item.ref} item={item} position={index + 1} now={now} tasksHref={tasksHref} needsYou={needsYou.get(item.ref) ?? 0} />)}</ul>}
               </Panel>
             </div>
             <div>
               <SectionLabel aside={data ? <span className="font-mono tabular-nums">{data.next.length}</span> : null}>Next</SectionLabel>
-              {data ? <NextStrip items={data.next} unavailable={data.state === "error"} tasksHref={tasksHref} /> : <SkeletonRows rows={1} />}
+              {data ? <NextStrip items={data.next} unavailable={data.state === "error"} tasksHref={tasksHref} needsYou={needsYou} /> : <SkeletonRows rows={1} />}
             </div>
           </section>
-          <section className="order-1 min-w-0 @min-[900px]:order-2" aria-label="Blocked">
+          <section className="order-1 min-w-0 space-y-6 @min-[900px]:order-2" aria-label="Needs you and Blocked">
+            {data && data.decisions.length > 0 ? <div>
+              <SectionLabel aside={<span className="font-mono tabular-nums text-destructive-text">{data.decisions.length}</span>}>Needs you</SectionLabel>
+              <NeedsYouList decisions={data.decisions} replyHref={replyHref} partial={data.unavailable.includes("attention")} />
+            </div> : null}
+            <div>
             <SectionLabel aside={data && data.summary.blocked > 0 ? <span className="font-mono tabular-nums text-destructive-text">{data.summary.blocked}</span> : null}>Blocked</SectionLabel>
             {data ? <BlockedList blocked={data.blocked} other={data.other} unavailable={data.state === "error" ? "all" : data.unavailable} truncated={data.truncated} /> : <Panel><SkeletonRows rows={3} /></Panel>}
+            </div>
           </section>
         </div>
       </> : null}
@@ -187,9 +227,9 @@ export function MissionControlPage() {
   </div>;
 }
 
-/** The nav badge: the blocked count from the cached board, red when above zero. */
+/** The nav badge: blocked entries plus decision cards from the cached board, red when above zero. */
 export function useBlockedBadge() {
   const { data } = useRpcQuery({ contract: rpcContract, method: "badge", input: {} });
   const count = data?.count ?? 0;
-  return count > 0 ? { count, tone: "critical" as const, label: `${count} blocked` } : null;
+  return count > 0 ? { count, tone: "critical" as const, label: `${count} need${count === 1 ? "s" : ""} you` } : null;
 }

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Item, Writer, WriteResult } from "../contract.ts";
-import { editDraft, newDraft, readWriteEntry, sendBlock, settleDraft, targetChange, targetOf, writes, type Draft } from "../ui/draft.ts";
+import { editDraft, newDraft, pickOption, readWriteEntry, sendBlock, settleDraft, targetChange, targetOf, writes, type Draft } from "../ui/draft.ts";
 
 const ok: WriteResult = { status: "ok", step: null, posted: "yes", message: "Comment posted.", fresh: null };
 const nothing: WriteResult = { status: "error", step: "comment", posted: "no", message: "Nothing was written.", fresh: null };
@@ -88,4 +88,12 @@ test("an open Resolve confirmation closes, saying why, when a newer read differs
   assert.match(targetChange(opened, targetOf({ ...production, issue: "expired" }, item), "expired")!, /expired/);
   assert.match(targetChange(opened, targetOf(staging, { ...item, revision: 8 }), "start")!, /item changed/);
   assert.equal(targetChange(opened, null, null), "Writes are off now.");
+});
+
+test("picking a decision option puts its key in the reply, keeping what you wrote", () => {
+  const keys = ["A", "B", "C"];
+  assert.equal(pickOption("", "B", keys), "B");
+  assert.equal(pickOption("A", "B", keys), "B");
+  assert.equal(pickOption("A: but keep auto-merge off", "B", keys), "B: but keep auto-merge off");
+  assert.equal(pickOption("Only if it is cheap", "C", keys), "C: Only if it is cheap");
 });

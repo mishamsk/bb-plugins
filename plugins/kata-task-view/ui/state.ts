@@ -83,5 +83,5 @@ export function usePrefs(): [Prefs, (change: Partial<Prefs>) => void] {
 export const groupingFor = (prefs: Prefs, tab: Tab): Grouping => prefs.grouping[tab] ?? (tab === "in-progress" ? "owner" : "project");
 
 export const TAB_LABEL: Record<Tab, string> = {
-  ready: "Ready", "in-progress": "In progress", blocked: "Blocked", initiatives: "By initiative", recent: "Recent",
+  decisions: "Decisions", ready: "Ready", "in-progress": "In progress", blocked: "Blocked", initiatives: "By initiative", recent: "Recent",
 };

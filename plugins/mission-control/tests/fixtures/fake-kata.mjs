@@ -61,7 +61,10 @@ if (args[0] === "show") {
 } else if (metas.includes("lane=next")) {
   print({ issues: [issue("acme#gamma", { metadata: { lane: "next", stage: "shaped", appetite: "L" } })] });
 } else if (metas.includes("attention=help-wanted")) {
-  print({ issues: [issue("acme#task1", { labels: [], parent: { qualified_id: "acme#alpha" }, metadata: { attention: "help-wanted", attention_msg: "Choose the rollout date" } })] });
+  print({ issues: [
+    issue("acme#task1", { labels: [], parent: { qualified_id: "acme#alpha" }, metadata: { attention: "help-wanted", attention_msg: "Choose the rollout date" } }),
+    issue("acme#card1", { title: "Decide: vendor", labels: ["decision"], parent: { qualified_id: "acme#alpha" }, metadata: { attention: "help-wanted", attention_msg: "Vendor A or B?" } }),
+  ] });
 } else if (metas.includes("stage=triage")) {
   print({ issues: [], total: 3 });
 } else if (metas.includes("decay_warned")) {

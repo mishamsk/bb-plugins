@@ -93,7 +93,8 @@ export function settleDraft(draft: Draft, result: Pick<WriteResult, "posted" | "
  * result stays visible when the composer unmounts (after Resolve clears the flag, or while you
  * look at another item) and a send that finishes meanwhile still lands here.
  */
-export type WriteEntry = { draft: Draft; busy: "comment" | "resolve" | null; result: WriteResult | null };
+export type WriteKind = "comment" | "resolve" | "reply";
+export type WriteEntry = { draft: Draft; busy: WriteKind | null; result: WriteResult | null };
 const entries = new Map<string, WriteEntry>();
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
@@ -134,7 +135,7 @@ export const writes = {
   keep: (ref: string, scope: string) => update(ref, entry => entry.busy || entry.draft.sent === "unknown" ? entry : { ...entry, draft: restart(entry.draft.body, scope) }),
   discard: (ref: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: newDraft() }),
   /** Send the draft once; a second send while one is in flight is ignored, and so is a blocked draft. */
-  async send(ref: string, kind: "comment" | "resolve", scope: string, call: (draft: Draft) => Promise<WriteResult>) {
+  async send(ref: string, kind: WriteKind, scope: string, call: (draft: Draft) => Promise<WriteResult>) {
     const { draft: current, busy } = entryOf(ref);
     if (busy || current.body.trim() === "") return;
     const block = sendBlock(current, scope);
@@ -153,3 +154,15 @@ export const writes = {
     update(ref, entry => ({ busy: null, result, draft: settleDraft(entry.draft, result) }));
   },
 };
+
+/**
+ * A decision option picked as a quick reply: the box gets the option's key. Text you wrote stays
+ * after it (`B: but keep auto-merge off`), and a key picked earlier is replaced.
+ */
+export function pickOption(body: string, key: string, keys: readonly string[]): string {
+  const text = body.trim();
+  if (text === "" || keys.includes(text)) return key;
+  const earlier = keys.filter(each => text.startsWith(`${each}:`)).sort((a, b) => b.length - a.length)[0];
+  const rest = earlier ? text.slice(earlier.length + 1).trim() : text;
+  return rest ? `${key}: ${rest}` : key;
+}

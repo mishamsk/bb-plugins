@@ -119,7 +119,10 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
     ["bb", "waiting for input", "Ship on Friday?"],
   ]);
   assert.deepEqual(snapshot.counters, { triage: 3, decay: 1 });
-  assert.equal((await harness.behavior.callRpc("badge", {}) as { count: number }).count, 2);
+  // A decision card needs you apart from Blocked and from the coordinators' waiting tally; the badge counts both.
+  assert.deepEqual([snapshot.decisions.map(entry => [entry.ref, entry.initiativeRef, entry.question]), snapshot.summary.needsYou, snapshot.summary.waiting],
+    [[["acme#card1", "acme#alpha", "Vendor A or B?"]], 1, 1]);
+  assert.equal((await harness.behavior.callRpc("badge", {}) as { count: number }).count, 3);
 
   // A pending question that cannot be read still shows as waiting, without text that may belong
   // to an earlier question, and the partial board does not replace the last good one.

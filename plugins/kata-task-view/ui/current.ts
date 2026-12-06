@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import { detailSchema, viewSchema, type TaskDetail, type TaskView } from "../contract.ts";
+import { detailSchema, viewSchema, writeResultSchema, type TaskDetail, type TaskView, type WriteResult } from "../contract.ts";
 
 /**
  * bb caches a read by plugin, method and input, not by plugin build. After an update, a page that
@@ -12,3 +12,14 @@ const current = <T>(schema: z.ZodType<T>) => (data: T | undefined): T | undefine
 
 export const currentView = current<TaskView>(viewSchema);
 export const currentDetail = current<TaskDetail>(detailSchema);
+
+/**
+ * A write's answer, checked like the reads: one an older server build sent (a page that stayed
+ * open across an update) is shown by its message alone rather than read for fields it may miss.
+ */
+export const currentWriteResult = (result: unknown): WriteResult => {
+  const parsed = writeResultSchema.safeParse(result);
+  if (parsed.success) return parsed.data;
+  const message = typeof (result as { message?: unknown } | null)?.message === "string" ? (result as { message: string }).message : "The plugin answered in a shape this page does not know.";
+  return { status: "unknown", step: null, posted: "unknown", message: `${message} Reload to check what was written.`, fresh: null };
+};

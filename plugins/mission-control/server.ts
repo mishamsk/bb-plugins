@@ -39,8 +39,8 @@ const machineKey = (machine: DiskMachine) => JSON.stringify([machine.label, mach
 function emptySnapshot(state: MissionSnapshot["state"], extra: Partial<MissionSnapshot> = {}): MissionSnapshot {
   return {
     state, missingSettings: [], error: null, fetchedAt: null, truncated: false,
-    now: [], next: [], blocked: [], other: [], counters: { triage: null, decay: null },
-    summary: { inFlight: 0, running: 0, waiting: 0, failed: 0, idle: 0, unstaffed: 0, other: 0, blocked: 0 },
+    now: [], next: [], blocked: [], other: [], decisions: [], counters: { triage: null, decay: null },
+    summary: { inFlight: 0, running: 0, waiting: 0, failed: 0, idle: 0, unstaffed: 0, other: 0, blocked: 0, needsYou: 0 },
     unavailable: [], warnings: [], ...extra,
   };
 }
@@ -239,6 +239,8 @@ export default async function plugin(bb: BbPluginApi) {
       if (failedValues.size > 0) unavailable.push("attention");
       const carried: BlockedEntry[] = [...last?.blocked ?? [], ...last?.other ?? []]
         .filter(entry => entry.source === "kata" && failedValues.has(entry.signal) && entry.id.startsWith(`kata:${entry.signal}:`));
+      // A board stored before decision cards existed has none; its scope differs anyway.
+      const carriedDecisions = (last?.decisions ?? []).filter(entry => failedValues.has(entry.attention));
       const threadIds = config.threadKey
         ? now.issues.map(issue => issue.metadata[config.threadKey]?.trim()).filter((id): id is string => Boolean(id))
         : [];
@@ -266,7 +268,7 @@ export default async function plugin(bb: BbPluginApi) {
       });
       ensureCurrent(run);
       const board = buildBoard({
-        config, now, next, shows, attention, carried, threads, threadsUnavailable, unavailable,
+        config, now, next, shows, attention, carried, carriedDecisions, threads, threadsUnavailable, unavailable,
         counters: { triage, decay }, fetchedAt: Date.now(),
       });
       const snapshot: MissionSnapshot = { state: "ok", missingSettings: [], error: null, ...board, warnings: [...board.warnings, ...warnings] };
@@ -493,7 +495,8 @@ export default async function plugin(bb: BbPluginApi) {
     badge: async () => {
       const config = await readConfig();
       const snapshot = snapshots.currentFor(config) ?? await readLastGood(kataScope(config));
-      return { count: snapshot?.summary.blocked ?? 0 };
+      // Decision cards need the user as much as blocked work does.
+      return { count: (snapshot?.summary.blocked ?? 0) + (snapshot?.summary.needsYou ?? 0) };
     },
     providerUsage: ({ refresh }) => withRun(async run => {
       // A settings change while reading aborts the read; withRun then reads again with the new settings.

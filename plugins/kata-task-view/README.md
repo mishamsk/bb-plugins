@@ -5,6 +5,9 @@ Author: [mishamsk](https://github.com/mishamsk)
 A **Tasks** page in BB's navigation for task-level Kata work across your
 projects:
 
+- **Decisions**: decision cards, the questions only you can answer, split into
+  **Needs you** and **Answered, with CoS**, plus the ones closed recently. See
+  [Decisions](#decisions).
 - **Ready**: what `kata ready` offers, minus hidden projects and labels.
 - **In progress**: open items with an owner, grouped by owner.
 - **Blocked**: items flagged for attention and items with an open blocker, with
@@ -25,8 +28,9 @@ initiative, someday items stay hidden unless you show them, and the page keeps
 your grouping, toggles and density per browser. `j`/`k` or the arrow keys move
 between rows, Enter opens one, and Esc closes the detail.
 
-The page is read-only on Kata except for two writes on items that need you:
-**Comment** and **Resolve** (see [Writes](#writes)). Without `writeActor` it
+The page is read-only on Kata except for writes on items that need you:
+**Comment** and **Resolve**, and **Reply** on decision cards (see
+[Writes](#writes)). Without `writeActor` it
 writes nothing at all.
 
 ## Data contract
@@ -46,6 +50,7 @@ in.
 | Initiative of an item | Its nearest ancestor in `initiativeProject`; without that setting, its topmost known ancestor. |
 | Recent | Per shown project, every closed item (`kata list --status closed`, page by page with Kata's cursor, up to 2,000 per project) joined with `kata audit closes` for the reason, message, evidence kinds and actor. Kata cannot filter or sort by close time, so the whole list is read. An item is in the `recentDays` window by its close time, or else its latest close event, never by its last update; an item with neither, or with one that does not parse, is left out and counted in a warning. An item listed twice (a reimport can move it between pages) shows once. An item with a close event in the window that no page listed, because it closed while the pages were read, is read with `kata show`, with its parent from the links, and shown when it is still closed. Recent says so when such an item cannot be read (one Kata no longer finds was deleted, and is left out), and By initiative when its parent is not known. Without a project's close log, Recent and By initiative's closed children say they may be incomplete. A project with more than 2,000 closed items counts as cut off. The project list is read again once it is a cache period old, and on a refresh. Kata reports evidence kinds (commit, pr, test), not their values. |
 | Exclusions | `excludedProjects` and `excludedLabels` filter what the lists show; they are not access control. A direct link to an excluded item still opens its detail, as do links from rows to their parents and initiatives. Writes stay limited to items flagged for attention. |
+| Decisions | Open items in `initiativeProject` labelled `decisionLabel` (`kata list --project <p> --label <l> --status open`), and closed ones whose close time is in the `recentDays` window (`--status closed`), up to 2,000 each. They are listed even when `initiativeProject` is in `excludedProjects`; that is the one exception, and nothing else from that project shows. A card with any of `excludedLabels` stays hidden, and someday never hides one. |
 | Detail | `kata show <ref>`, plus `kata digest --project-id <id> --since <recentDays>d` filtered to the item for Activity. The kata CLI cannot list one item's events, so Activity covers only the recent window. |
 
 Each tab reads only what it needs when you open it. When part of a tab cannot
@@ -53,9 +58,54 @@ be read, the page says so instead of showing it as empty, and an empty list
 from a read that was cut off, incomplete or an older copy says what was found, not that
 nothing exists.
 
+## Decisions
+
+A decision card is a Kata item labelled `decisionLabel` (default `decision`)
+in `initiativeProject`, usually a child of an initiative. Its state comes from
+Kata alone:
+
+- **Needs you**: open, with `attentionKey` set to one of `attentionValues`.
+  `attentionMessageKey` holds the one-line question. The tab counts these.
+- **Answered, with CoS**: open, with the flag cleared. Whoever routes your
+  decisions closes it once it is acted on.
+- **Closed**: listed for the `recentDays` window, collapsed at the bottom.
+
+The card's detail shows the question, its options as A/B/C rows with the
+recommended one marked, its links, and its body rendered as Markdown. Every
+metadata field is optional; one that is missing is left out, and one that
+cannot be read is named and left out, so the body always shows:
+
+| Key | Value |
+| --- | --- |
+| `decision.options` | JSON list of `{"key": "A", "label": "..."}`. |
+| `decision.recommendation` | An option's key, such as `B` (that option is marked), or free text. |
+| `decision.links` | JSON list of links, each with a `label` and a `kind`: `thread` (`threadId`) opens the thread; `thread-storage` (`threadId`, a relative `path`) and `file` (an absolute `path`, optional `hostId`) open bb's file preview; `url` (`href`, http or https) opens the page. A `file` link without `hostId` opens on `decisionFileHost`; without either, its path shows as text with Copy. Any other kind, or a link missing its fields, shows its label only. |
+| `decision.round` | The round of the question, `1` when unset. When it is set but is not a whole number, Reply is off for that card. |
+
+On a decision card **Reply** replaces Comment and Resolve. Type an answer, or
+tap an option to put its key in the box (`B`, or `B: <your text>` when you
+wrote something), then Reply. It writes as Resolve does, with these
+differences:
+
+1. The preflight is `kata show <ref> --json`: the item must still be an open
+   decision card, at the revision, flag, message and round the page showed.
+   Otherwise nothing is written.
+2. The comment is the answer line `answer r:<short>.r<round> · src button`
+   (`<short>` is the id after `#`), then your text, each line quoted with `> `.
+   Its idempotency key comes from the write scope, the request id, the card and
+   the round.
+3. The two clears, exactly as Resolve's.
+4. When `decisionNotifyThread` is set and the comment was posted, the plugin
+   sends that thread, in queue mode (after its current turn):
+   `[decision reply] <ref> r:<short>.r<round> "<title>": the user replied via the button. Read the answer comment on the card; treat it as the user's reply.`
+
+Kata is the record and the message only a wake-up: if sending it fails after
+Kata took the reply, the page says "Replied; CoS not notified (it will see it
+on its next sweep)", not an error. A retry may send the message again.
+
 ## Writes
 
-Comment and Resolve show only on items flagged with one of `attentionValues`,
+Comment and Resolve (and Reply, on decision cards) show only on items flagged with one of `attentionValues`,
 and only when `writeActor`, `attentionKey` and `attentionValues` are set and
 Kata would record the writes as `writeActor`. The plugin checks every kata call against a fixed
 table before it starts: the reads above, `meta get`, `status`, and these
@@ -197,6 +247,9 @@ initiative shows its own until its settings are set.
 | `attentionKey`, `attentionValues`, `attentionMessageKey` | | Attention key, comma-separated values that count as blocked, and the reason key. The only keys Resolve clears. |
 | `somedayKey` | | Key that parks an item. |
 | `recentDays` | 7 | Window for Recent, the closed toggle and Activity (1–30). |
+| `decisionLabel` | `decision` | Label that marks decision cards in `initiativeProject`. Empty hides Decisions. |
+| `decisionNotifyThread` | | bb thread id that Reply tells about a posted answer, such as the thread that routes your decisions. Empty: nobody is told. |
+| `decisionFileHost` | | bb host id where `file` links on decision cards open when a link names none (`bb machine list`). Empty shows such paths as text with Copy. |
 | `writeActor` | | Kata actor that writes run as (`--as`). Empty keeps the page read-only. When the Kata token carries an identity, it must be this actor, or writes stay off. |
 
 ```sh
@@ -215,6 +268,8 @@ bb plugin config $P set attentionValues <value>,<value>
 bb plugin config $P set attentionMessageKey <key>
 bb plugin config $P set somedayKey <key>
 bb plugin config $P set writeActor <actor>
+bb plugin config $P set decisionNotifyThread <thread-id>
+bb plugin config $P set decisionFileHost <host-id>
 ```
 
 The Kata connection settings are this plugin's own: set them again even when
@@ -256,7 +311,7 @@ their stored shape; a copy from an older version is never shown.
 Agents get the `kata-task-view` skill. They read a tab with:
 
 ```sh
-echo '{"tab":"blocked"}' > /tmp/tab.json
+echo '{"tab":"decisions"}' > /tmp/tab.json
 bb plugin rpc call kata-task-view view --input-file /tmp/tab.json --json
 ```
 

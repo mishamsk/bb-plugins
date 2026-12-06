@@ -6,6 +6,7 @@ The page reads task-level Kata items across your projects. Your Kata conventions
 
 ## Tabs
 
+- **Decisions**: decision cards waiting on you, the ones you answered that are still open, and recent closes.
 - **Ready**: work Kata says is ready to pick up.
 - **In progress**: claimed work, grouped by owner.
 - **Blocked**: attention flags and open blockers, with the reason.
@@ -16,7 +17,7 @@ Selecting an item opens its body, comments, links and recent activity.
 
 ## Answering items that need you
 
-With a write actor set, an item flagged for attention can be answered from its detail: **Comment** posts a reply as that actor, and **Resolve** posts it and clears the flag, only if the item has not changed since you opened it. These are the plugin's only writes to Kata.
+With a write actor set, an item flagged for attention can be answered from its detail: **Comment** posts a reply as that actor, and **Resolve** posts it and clears the flag, only if the item has not changed since you opened it. A decision card has **Reply** instead: it shows the question, options, recommendation and links, posts your answer, clears the flag under the same guard, and tells the thread that routes your decisions. These are the plugin's only writes to Kata.
 
 ## Requirements
 

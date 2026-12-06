@@ -1,4 +1,5 @@
-import type { Coordinator, CoordinatorStatus, InitiativeNode, Item, Tab, TaskDetail, TaskView } from "./contract.ts";
+import { z } from "zod";
+import type { Coordinator, CoordinatorStatus, Decision, DecisionGroups, DecisionLink, InitiativeNode, Item, Tab, TaskDetail, TaskView } from "./contract.ts";
 import { projectOf, type KataCloseRow, type KataDigest, type KataIssue, type KataShow } from "./kata.ts";
 import type { Config } from "./settings.ts";
 
@@ -14,6 +15,8 @@ export type ViewData = {
   threads?: Map<string, Coordinator>;
   /** bb could not be read: a linked thread missing from `threads` is unknown, not a broken link. */
   threadsUnavailable?: boolean;
+  /** Decision cards: the open ones, and the ones closed in the recent window. */
+  decisions?: KataIssue[];
 };
 
 const meta = (issue: KataIssue, key: string) => key ? issue.metadata[key]?.trim() || null : null;
@@ -106,6 +109,11 @@ export function tabItems(tab: Exclude<Tab, "initiatives">, config: Config, data:
     case "in-progress": items = rows(data.open)?.filter(item => item.owner) ?? null; break;
     case "blocked": items = rows(data.open)?.filter(isBlocked) ?? null; break;
     case "recent": items = rows(data.recent?.issues); break;
+    case "decisions": {
+      const groups = decisionGroups(config, data);
+      items = groups ? [...groups.needsYou, ...groups.answered, ...groups.closed] : null;
+      break;
+    }
   }
   return items ? sortItems(items) : null;
 }
@@ -150,7 +158,10 @@ export function buildInitiatives(config: Config, data: ViewData): InitiativeNode
 export function tabCounts(config: Config, data: ViewData): TaskView["counts"] {
   const count = (items: Item[] | null) => items ? { total: items.length, someday: items.filter(item => item.someday).length } : null;
   const initiatives = data.lanes ? buildInitiatives(config, data) : null;
+  const decisions = decisionGroups(config, data);
   return {
+    // Decisions counts the cards that need you; parked cards are never hidden there.
+    decisions: decisions ? { total: decisions.needsYou.length, someday: 0 } : null,
     ready: count(tabItems("ready", config, data)),
     "in-progress": count(tabItems("in-progress", config, data)),
     blocked: count(tabItems("blocked", config, data)),
@@ -210,4 +221,124 @@ export function classifyThread(threadId: string, row: ThreadRow | undefined): Co
   if (row.status === "pending" || display === "pending") return as("queued");
   if (RUNNING.has(row.status) || RUNNING.has(display)) return as("running");
   return as("idle");
+}
+
+/** A decision card: labelled `decisionLabel`, in the initiative project when one is set. */
+export const isDecision = (issue: Pick<KataIssue, "labels" | "qualified_id" | "project_name">, config: Config) =>
+  Boolean(config.decisionLabel) && issue.labels.includes(config.decisionLabel)
+  && (!config.initiativeProject || projectOf(issue) === config.initiativeProject);
+
+/**
+ * Decision cards by state. They are listed even when their project is excluded (they are the
+ * one exception); a card with an excluded label stays hidden. Open and flagged needs you; open
+ * with the flag cleared is answered; closed ones come only from the recent window.
+ */
+export function decisionGroups(config: Config, data: ViewData): DecisionGroups | null {
+  if (!data.decisions) return null;
+  const builder = new ItemBuilder(config, [...data.open ?? [], ...data.lanes?.flatMap(lane => lane.issues) ?? [], ...data.decisions]);
+  const items = data.decisions.filter(issue => isDecision(issue, config) && !issue.labels.some(label => config.excludedLabels.includes(label)))
+    .map(issue => builder.item(issue));
+  const open = items.filter(item => item.status !== "closed");
+  return {
+    needsYou: sortItems(open.filter(item => item.attention !== null)),
+    answered: sortItems(open.filter(item => item.attention === null)),
+    closed: sortItems(items.filter(item => item.status === "closed")),
+  };
+}
+
+const optionsSchema = z.array(z.object({ key: z.string().trim().min(1).max(40), label: z.string().max(500).default("") }).loose()).max(26);
+const linkInputSchema = z.object({ label: z.string().max(300).optional(), kind: z.unknown().optional() }).loose();
+const THREAD_ID = /^thr_[A-Za-z0-9]+$/;
+/** A thread-storage path: relative, no `..` segments, no backslashes. */
+const isStoragePath = (path: string) => path.length > 0 && path.length <= 1000 && !path.startsWith("/") && !path.includes("\\") && !path.split("/").includes("..");
+const isAbsolutePath = (path: string) => path.startsWith("/") && path.length <= 4000 && !path.split("/").includes("..");
+const str = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : null;
+
+/** One `decision.links` entry; anything unexpected keeps only its label. */
+function decisionLink(raw: z.infer<typeof linkInputSchema>, config: Config): DecisionLink | null {
+  const record = raw as Record<string, unknown>;
+  const kind = str(record.kind);
+  const fallback = str(record.label) ?? str(record.href) ?? str(record.path) ?? str(record.threadId) ?? kind;
+  const label = str(record.label);
+  const text: DecisionLink | null = fallback ? { kind: "text", label: fallback } : null;
+  const threadId = str(record.threadId);
+  const path = str(record.path);
+  switch (kind) {
+    case "thread":
+      return threadId && THREAD_ID.test(threadId) ? { kind, label: label ?? threadId, threadId } : text;
+    case "thread-storage":
+      return threadId && THREAD_ID.test(threadId) && path && isStoragePath(path) ? { kind, label: label ?? path, threadId, path } : text;
+    case "file": {
+      if (!path || !isAbsolutePath(path)) return text;
+      const hostId = str(record.hostId) ?? (config.decisionFileHost || null);
+      return { kind, label: label ?? path, path, hostId };
+    }
+    case "url": {
+      const href = str(record.href);
+      return href && /^https?:\/\/\S+$/i.test(href) && href.length <= 4000 ? { kind, label: label ?? href, href } : text;
+    }
+    default:
+      return text;
+  }
+}
+
+/** A card's round, `decision.round` (`2` or `"2"`): 1 when unset, null when set to anything else. */
+export function roundOf(metadata: Record<string, string>): number | null {
+  const raw = metadata["decision.round"]?.trim();
+  if (!raw) return 1;
+  const value = jsonOrText(raw);
+  const number = typeof value === "number" ? value : typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : NaN;
+  return Number.isSafeInteger(number) && number > 0 ? number : null;
+}
+
+/** The answer comment a reply posts: the ledger line the decision sweep reads, then the reply quoted. */
+export function answerComment(shortId: string, round: number, body: string): string {
+  const quoted = body.trim().split(/\r?\n/).map(line => line.trimEnd() ? `> ${line.trimEnd()}` : ">").join("\n");
+  return `answer r:${shortId}.r${round} · src button\n${quoted}`;
+}
+
+/** A metadata value that may be JSON: parsed when it is, else the raw string. */
+function jsonOrText(raw: string): unknown {
+  try { return JSON.parse(raw); } catch { return raw; }
+}
+
+/**
+ * What a decision card's metadata says, every field optional. A field that is set but cannot be
+ * read is left empty and named in `unreadable`, so the page still shows the question and body.
+ */
+export function parseDecision(issue: KataIssue, item: Item, config: Config): Decision {
+  const metadata = issue.metadata;
+  const unreadable: string[] = [];
+  let options: Decision["options"] = [];
+  const rawOptions = metadata["decision.options"];
+  if (rawOptions?.trim()) {
+    const parsed = optionsSchema.safeParse(jsonOrText(rawOptions));
+    if (parsed.success) {
+      const seen = new Set<string>();
+      options = parsed.data.filter(option => !seen.has(option.key) && seen.add(option.key)).map(option => ({ key: option.key, label: option.label.trim() }));
+    } else unreadable.push("decision.options");
+  }
+  let recommendedKey: string | null = null;
+  let recommendation: string | null = null;
+  const rawRecommendation = metadata["decision.recommendation"];
+  if (rawRecommendation?.trim()) {
+    const value = jsonOrText(rawRecommendation);
+    const text = typeof value === "string" ? value.trim() : typeof value === "number" ? String(value) : null;
+    if (text === null) unreadable.push("decision.recommendation");
+    else if (options.some(option => option.key === text)) recommendedKey = text;
+    else recommendation = text.slice(0, 2000) || null;
+  }
+  let links: DecisionLink[] = [];
+  const rawLinks = metadata["decision.links"];
+  if (rawLinks?.trim()) {
+    const parsed = z.array(linkInputSchema).max(50).safeParse(jsonOrText(rawLinks));
+    if (parsed.success) links = parsed.data.map(link => decisionLink(link, config)).filter((link): link is DecisionLink => link !== null);
+    else unreadable.push("decision.links");
+  }
+  const round = roundOf(metadata);
+  if (round === null) unreadable.push("decision.round");
+  return {
+    state: item.status === "closed" ? "closed" : item.attention ? "needs-you" : "answered",
+    question: meta(issue, config.attentionMessageKey), options, recommendedKey, recommendation, links, round: round ?? 1, unreadable,
+  };
 }

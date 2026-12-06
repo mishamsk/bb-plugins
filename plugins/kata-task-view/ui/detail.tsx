@@ -5,7 +5,8 @@ import { currentDetail } from "./current.ts";
 import { ago, cx } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { ErrorBanner, IconButton, SkeletonRows } from "./primitives.tsx";
-import { scopeMoved, sendBlock, targetChange, targetOf, writes, useWriteEntry, type Target } from "./draft.ts";
+import { DecisionPanel, DraftBlock } from "./decisions.tsx";
+import { sendBlock, targetChange, targetOf, writes, useWriteEntry, type Target } from "./draft.ts";
 import { AttentionBadge, PriorityMark } from "./rows.tsx";
 
 
@@ -61,24 +62,7 @@ function Composer({ item, writer }: { item: Item; writer: Writer }) {
     <textarea id={fieldId} value={draft.body} onChange={event => { writes.edit(item.ref, event.target.value, writer.scope); setConfirming(null); }} rows={3} maxLength={20_000}
       placeholder="What should happen next?" disabled={busy !== null}
       className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" />
-    {block === "moved" ? <div className="rounded-lg border border-warning/40 p-3 text-xs text-warning-text" role="group" aria-label="Check before sending">
-      <p>This reply was started before {scopeMoved(writer.issue)}. It now posts as <code className="font-mono">{writer.actor}</code>; nothing of it was posted before.</p>
-      <div className="mt-2 flex gap-2">
-        <button type="button" onClick={() => writes.keep(item.ref, writer.scope)} disabled={busy !== null} className={cx(button, "border border-border bg-card font-medium text-foreground hover:bg-surface-raised")}>Keep for the new settings</button>
-        <button type="button" onClick={() => writes.discard(item.ref)} disabled={busy !== null} className={cx(button, "text-muted-foreground hover:bg-surface-raised hover:text-foreground")}>Discard</button>
-      </div>
-    </div>
-      : block ? <div className="rounded-lg border border-warning/40 p-3 text-xs text-warning-text" role="group" aria-label="Check before sending">
-      <p>{block === "mismatch"
-        ? "An earlier version of this reply was already posted under the same request, so Kata will not take this text under it."
-        : `This reply may already be posted, and since then ${scopeMoved(writer.issue)}, so sending it again would be a new request and could post it twice.`}
-      {" "}Reload and check the comments, then start a new reply to send this text, or discard it.</p>
-      <div className="mt-2 flex gap-2">
-        <button type="button" onClick={() => writes.startNew(item.ref, writer.scope)} disabled={busy !== null} className={cx(button, "border border-border bg-card font-medium text-foreground hover:bg-surface-raised")}>Start a new reply</button>
-        <button type="button" onClick={() => writes.discard(item.ref)} disabled={busy !== null} className={cx(button, "text-muted-foreground hover:bg-surface-raised hover:text-foreground")}>Discard</button>
-      </div>
-    </div>
-      : draft.sent === "unknown" ? <p className="text-[11px] text-muted-foreground">This reply may already be posted. Sending it again reuses the same request, so Kata posts it at most once.</p> : null}
+    <DraftBlock itemRef={item.ref} writer={writer} draft={draft} busy={busy} />
     {closedWhy && !open ? <p className="text-[11px] text-warning-text" role="status">{closedWhy}</p> : null}
     {open ? <div className="rounded-lg border border-border bg-surface-recessed p-3 text-xs" role="group" aria-label="Confirm resolve">
       <p className="mb-2 font-medium text-foreground">Resolve writes this to Kata:</p>
@@ -117,7 +101,8 @@ function WriteOutcome({ itemRef }: { itemRef: string }) {
   return <div aria-live="polite" role="status" className={result ? "mx-5 mb-4" : undefined}>
     {result ? <div className={cx("flex items-start gap-2 rounded-lg border px-3 py-2 text-xs", tone)}>
       <p className="min-w-0 flex-1">
-        <span className="font-medium">{result.wroteAs ? "Written as another actor" : OUTCOME_LABEL[result.status]}: </span>
+        {/* A reply's message starts with "Replied" itself. */}
+        {result.notified && result.status === "ok" && !result.wroteAs ? null : <span className="font-medium">{result.wroteAs ? "Written as another actor" : OUTCOME_LABEL[result.status]}: </span>}
         {result.message}
         {result.status === "conflict" && result.fresh ? <span className="block opacity-80">Kata now has revision {result.fresh.revision}{result.fresh.attention ? `, ${result.fresh.attention}` : ", no attention flag"}.</span> : null}
       </p>
@@ -175,7 +160,8 @@ export function DetailPane({ itemRef, onClose, onOpen, now }: {
           {item.close ? <><dt className="text-muted-foreground">Closed</dt><dd className="text-foreground">{item.close.reason ?? "closed"}{item.close.actor ? ` by ${item.close.actor}` : ""}{item.close.evidence.length ? ` · ${item.close.evidence.join(", ")}` : ""}{item.close.message ? <span className="mt-0.5 block text-muted-foreground">{item.close.message}</span> : null}</dd></> : null}
         </dl>
         <WriteOutcome itemRef={item.ref} />
-        {item.attention ? <section className="mx-5 mb-4 rounded-xl border border-destructive/40 bg-surface-destructive/60 p-4">
+        {detail?.decision ? <DecisionPanel item={item} decision={detail.decision} writer={item.status !== "closed" ? detail.writer : null} writesOff={detail.writesOff} />
+          : item.attention ? <section className="mx-5 mb-4 rounded-xl border border-destructive/40 bg-surface-destructive/60 p-4">
           <div className="flex flex-wrap items-center gap-2"><AttentionBadge value={item.attention} /><span className="text-[11px] text-muted-foreground">revision {item.revision ?? "?"}</span></div>
           <p className="mt-2 text-sm font-medium leading-snug text-foreground">{item.attentionMessage ?? "Flagged without a message."}</p>
           {detail?.writer && item.status !== "closed" ? <Composer item={item} writer={detail.writer} />

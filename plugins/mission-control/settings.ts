@@ -53,6 +53,7 @@ export const settingsDescriptors = {
   attentionKey: text("Attention key", "Metadata key that flags an item as needing attention."),
   attentionValues: text("Attention values", "Comma-separated attention values that count as blocked."),
   attentionMessageKey: text("Attention message key", "Metadata key with the reason text."),
+  decisionLabel: { type: "string", label: "Decision label", description: "Label that marks decision cards: open items flagged for attention with this label show under Needs you instead of Blocked. Empty treats them as any other flagged item.", default: "decision" },
   ideaLabel: text("Idea label", "Label for ideas, for the triage counter."),
   triageStageValue: text("Triage stage value", "Stage value of ideas waiting for triage."),
   decayKey: text("Decay key", "Metadata key set on decay candidates."),
@@ -83,6 +84,7 @@ export type Config = {
   hillKey: string; hillUphillValue: string; hillDownhillValue: string;
   threadKey: string;
   attentionKey: string; attentionValues: string[]; attentionMessageKey: string;
+  decisionLabel: string;
   ideaLabel: string; triageStageValue: string; decayKey: string;
   cacheMs: number;
   /** Machines usage is read from; an empty list reads every machine. */
@@ -116,6 +118,7 @@ export function parseConfig(raw: RawSettings): Config {
     hillKey: str(raw.hillKey), hillUphillValue: str(raw.hillUphillValue), hillDownhillValue: str(raw.hillDownhillValue),
     threadKey: str(raw.threadKey),
     attentionKey: str(raw.attentionKey), attentionValues: commaList(raw.attentionValues), attentionMessageKey: str(raw.attentionMessageKey),
+    decisionLabel: str(raw.decisionLabel, "decision"),
     ideaLabel: str(raw.ideaLabel), triageStageValue: str(raw.triageStageValue), decayKey: str(raw.decayKey),
     cacheMs: num(raw.cacheSeconds, 60) * 1000,
     usageMachines: parseUsageMachines(raw.usageMachines),

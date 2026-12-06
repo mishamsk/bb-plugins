@@ -7,9 +7,12 @@ One page in BB's navigation for what is in flight and what needs you:
 - **Now**: the Kata initiatives in your Now lane, by rank, with stage, appetite,
   hill position, child-task progress and the bb thread coordinating each one.
 - **Next**: a compact strip of what comes after.
+- **Needs you**: decision cards, the questions only you can answer, grouped by
+  initiative as "Needs you · N", each with its question and a **Reply** button.
+  See [Needs you](#needs-you).
 - **Blocked**: items Kata flags for attention, open blockers, and coordinator
   threads that wait for your input, failed, or asked a question. The navigation
-  badge shows the count.
+  badge counts these plus the cards under Needs you.
 - **Counters**: ideas waiting for triage and decay candidates.
 - **Usage**: provider usage windows for each account, merged across machines
   into one card per account. A reading joins a card only on an unambiguous
@@ -33,7 +36,8 @@ rest. The refresh button in the header reloads everything; each disk card also
 has its own refresh.
 
 The plugin is read-only on Kata: it runs `kata list` and `kata show` and never
-writes. `kataAuthToken`, `kataEnv` and `rexEnv` are secret settings: they stay on
+writes. Reply on a decision card opens the Kata task view, which writes the
+answer. `kataAuthToken`, `kataEnv` and `rexEnv` are secret settings: they stay on
 the bb server, and their values are removed from any error text the page shows
 or the plugin logs. A value shorter than 4 characters cannot be removed safely,
 so when one appears in a kata error the text is dropped and only the kind of
@@ -64,7 +68,7 @@ is built in.
 - An item whose `attentionKey` is one of `attentionValues` is blocked, with the
   reason from `attentionMessageKey`. It is shown under its initiative when it is
   the initiative, its child or a grandchild (in either lane), and under
-  **Other** otherwise.
+  **Other** otherwise. A flagged decision card shows under Needs you instead.
 - An open blocker blocks an initiative in Now or Next, and any open child that
   `kata show` returns with the initiative. Closed and excluded items are
   skipped, and a blocker counts unless Kata reports it closed. Children known
@@ -72,6 +76,37 @@ is built in.
   toward progress, but their blockers are not checked.
 - Counters: open `ideaLabel` items whose `stageKey` is `triageStageValue`, and
   open items that have `decayKey` set to any value.
+
+## Needs you
+
+A decision card is a Kata item labelled `decisionLabel` (default `decision`)
+and flagged with one of `attentionValues`: a question only you can answer,
+with the question in `attentionMessageKey`. Such an item **needs you**, which
+is different from a coordinator that is **waiting**:
+
+- **Needs you** comes from Kata. Each card counts once, in the Needs you tile
+  and the navigation badge, and shows under Needs you instead of Blocked. A
+  card under a Now or Next initiative (its child or grandchild) is grouped
+  under it, and the initiative's row says "Needs you · N"; other cards are
+  listed last.
+- **Waiting** comes from bb: a coordinator thread with a pending question or a
+  worker waiting for input. It counts in In flight's "waiting" tally and shows
+  under Blocked with "Open thread".
+
+Cards are counted apart from In flight rather than added to its "waiting"
+tally, because that tally counts Now initiatives by their coordinator's state
+and its parts add up to the number of initiatives. Once you answer a card, its
+flag is cleared and it leaves Needs you, even while it stays open in Kata until
+it is acted on.
+
+**Reply** opens the card in the [Kata task view](../kata-task-view)
+(`tasks/decisions/<ref>`), with its question, options, links and reply box;
+the task view posts the answer, clears the flag and tells the thread that
+routes your decisions. Without a task view that has Reply, the button is a
+link to the card in Kata. An empty `decisionLabel` treats cards like any other
+flagged item.
+
+## Coordinators
 
 The coordinator's state comes from bb: **waiting** (a pending question or
 approval), **failed**, and **question** count as blocked. **Question** is a
@@ -138,6 +173,7 @@ empty hides itself. Without `kataServer`, `project`, `laneKey` and
 | `hillKey`, `hillUphillValue`, `hillDownhillValue` | | Hill key and values. |
 | `threadKey` | | Key holding the coordinator's bb thread id. |
 | `attentionKey`, `attentionValues`, `attentionMessageKey` | | Attention key, comma-separated values that count as blocked, and the reason key. |
+| `decisionLabel` | `decision` | Label that marks decision cards; flagged ones show under Needs you. Empty treats them as any other flagged item. |
 | `ideaLabel`, `triageStageValue`, `decayKey` | | Optional counters. |
 | `usageMachines` | | Comma-separated bb machines to read usage from, by machine id or name. `<provider>:<machine>` limits only that provider (such as `claude-code:<machine>`) and wins over plain entries for it. Only an empty value reads every machine; an entry with an empty half, or separators alone, is rejected, and the page reports entries that match no machine. |
 | `cacheSeconds` | 60 | How long Kata, bb and usage data are cached. |

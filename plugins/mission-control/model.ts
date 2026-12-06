@@ -1,4 +1,4 @@
-import type { BlockedEntry, Coordinator, CoordinatorStatus, Initiative, MissionSnapshot, NextItem, UnavailablePart } from "./contract.ts";
+import type { BlockedEntry, Coordinator, CoordinatorStatus, DecisionEntry, Initiative, MissionSnapshot, NextItem, UnavailablePart } from "./contract.ts";
 import type { KataIssue, KataList, KataShow } from "./kata.ts";
 import type { Config } from "./settings.ts";
 
@@ -13,6 +13,8 @@ export type BoardInput = {
   attention: AttentionHits[];
   /** Kata entries from the last good board for attention values that could not be read now. */
   carried?: BlockedEntry[];
+  /** Decision cards from the last good board for attention values that could not be read now. */
+  carriedDecisions?: DecisionEntry[];
   /** Coordinator state per linked thread id. */
   threads: Map<string, Coordinator>;
   /**
@@ -231,9 +233,27 @@ export function buildBoard(input: BoardInput): Omit<MissionSnapshot, "state" | "
     };
   };
 
+  const decisions: DecisionEntry[] = [];
+  const decisionRefs = new Set<string>();
+  const addDecision = (entry: DecisionEntry) => {
+    if (decisionRefs.has(entry.ref)) return;
+    decisionRefs.add(entry.ref);
+    decisions.push(entry);
+  };
+  const isDecision = (issue: KataIssue) => Boolean(config.decisionLabel) && issue.labels.includes(config.decisionLabel) && issue.status !== "closed";
   for (const { value, issues } of input.attention) {
     for (const issue of issues) {
       if (isExcluded(issue, excluded)) continue;
+      // A decision card needs the user: it shows under Needs you, not as a blocker.
+      if (isDecision(issue)) {
+        const initiativeRef = initiativeFor(issue);
+        const target = initiativeRef ? lanes.get(initiativeRef) : undefined;
+        addDecision({
+          id: `decision:${value}:${issue.qualified_id}`, ref: issue.qualified_id, title: issue.title, question: meta(issue, config.attentionMessageKey),
+          attention: value, url: issue.web_url, initiativeRef: target ? initiativeRef : null, initiativeTitle: target?.issue.title ?? null, lane: target?.lane ?? null,
+        });
+        continue;
+      }
       const reason = meta(issue, config.attentionMessageKey) ?? `Marked ${value}.`;
       add(kataEntry(`kata:${value}:${issue.qualified_id}`, value, reason, issue, initiativeFor(issue)));
     }
@@ -242,6 +262,10 @@ export function buildBoard(input: BoardInput): Omit<MissionSnapshot, "state" | "
     const initiativeRef = entry.initiativeRef && lanes.has(entry.initiativeRef) ? entry.initiativeRef : null;
     const target = initiativeRef ? lanes.get(initiativeRef)! : null;
     add({ ...entry, initiativeRef, initiativeTitle: target?.issue.title ?? null, lane: target?.lane ?? null });
+  }
+  for (const entry of input.carriedDecisions ?? []) {
+    const target = entry.initiativeRef ? lanes.get(entry.initiativeRef) : undefined;
+    addDecision({ ...entry, initiativeRef: target ? entry.initiativeRef : null, initiativeTitle: target?.issue.title ?? null, lane: target?.lane ?? null });
   }
   // Open blockers of each initiative in either lane and of its children that kata show returned.
   // Closed and excluded items are skipped, and a blocker counts unless kata reports it closed.
@@ -296,17 +320,21 @@ export function buildBoard(input: BoardInput): Omit<MissionSnapshot, "state" | "
 
   const order = new Map([...lanes.keys()].map((ref, index) => [ref, index]));
   blocked.sort((a, b) => (order.get(a.initiativeRef!) ?? 0) - (order.get(b.initiativeRef!) ?? 0));
+  // Cards under an initiative in lane order, the rest last; stable within each.
+  const rank = (entry: DecisionEntry) => entry.initiativeRef ? order.get(entry.initiativeRef) ?? order.size : order.size;
+  decisions.sort((a, b) => rank(a) - rank(b));
   const count = (status: CoordinatorStatus[]) => now.filter(item => item.coordinator && status.includes(item.coordinator.status)).length;
   const running = count(["running"]), waiting = count(["waiting", "question"]), failed = count(["failed"]), idle = count(["idle"]);
   const unstaffed = now.filter(item => !item.coordinator).length;
   return {
-    fetchedAt: input.fetchedAt, truncated, now, next, blocked, other, counters: input.counters, warnings,
+    fetchedAt: input.fetchedAt, truncated, now, next, blocked, other, decisions, counters: input.counters, warnings,
     unavailable: [...new Set(input.unavailable ?? [])],
     summary: {
       inFlight: now.length, running, waiting, failed, idle, unstaffed,
       // Queued, offline, archived, broken and unknown coordinators, so the parts add up to the total.
       other: now.length - running - waiting - failed - idle - unstaffed,
       blocked: blocked.length + other.length,
+      needsYou: decisions.length,
     },
   };
 }

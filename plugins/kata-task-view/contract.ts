@@ -5,7 +5,7 @@ import { z } from "zod";
 export const tags = { view: "view", detail: "detail" } as const;
 export const detailTag = (ref: string) => `detail:${ref}`;
 
-export const TABS = ["ready", "in-progress", "blocked", "initiatives", "recent"] as const;
+export const TABS = ["decisions", "ready", "in-progress", "blocked", "initiatives", "recent"] as const;
 export const tabSchema = z.enum(TABS);
 export type Tab = z.infer<typeof tabSchema>;
 
@@ -66,8 +66,54 @@ export const initiativeNodeSchema = z.object({
 }).strict();
 export type InitiativeNode = z.infer<typeof initiativeNodeSchema>;
 
+/**
+ * Decision cards split by state: open and flagged (needs you), open with the flag cleared
+ * (answered, with whoever handles the replies), and closed in the recent window.
+ */
+export const decisionGroupsSchema = z.object({
+  needsYou: z.array(itemSchema),
+  answered: z.array(itemSchema),
+  closed: z.array(itemSchema),
+}).strict();
+export type DecisionGroups = z.infer<typeof decisionGroupsSchema>;
+
+/**
+ * A link a decision card carries in `decision.links`, checked on the server. A kind the page
+ * does not know, or a link missing its fields, is `text`: only its label shows.
+ */
+export const decisionLinkSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("thread"), label: z.string(), threadId: z.string() }).strict(),
+  z.object({ kind: z.literal("thread-storage"), label: z.string(), threadId: z.string(), path: z.string() }).strict(),
+  /** An absolute path on a bb host; `hostId` null when neither the link nor `decisionFileHost` names one. */
+  z.object({ kind: z.literal("file"), label: z.string(), path: z.string(), hostId: z.string().nullable() }).strict(),
+  z.object({ kind: z.literal("url"), label: z.string(), href: z.string() }).strict(),
+  z.object({ kind: z.literal("text"), label: z.string() }).strict(),
+]);
+export type DecisionLink = z.infer<typeof decisionLinkSchema>;
+
+/**
+ * What a decision card's metadata says. Every field is optional on the card: a missing or
+ * malformed one is empty here, named in `unreadable`, and the body still shows.
+ */
+export const decisionSchema = z.object({
+  state: z.enum(["needs-you", "answered", "closed"]),
+  /** The one-line question: the attention message. */
+  question: z.string().nullable(),
+  options: z.array(z.object({ key: z.string(), label: z.string() }).strict()),
+  /** The recommended option's key when it names one, else null. */
+  recommendedKey: z.string().nullable(),
+  /** A recommendation that names no option, as text. */
+  recommendation: z.string().nullable(),
+  links: z.array(decisionLinkSchema),
+  /** `decision.round`, 1 when unset. */
+  round: z.number().int().positive(),
+  /** The metadata keys that were set but could not be read. */
+  unreadable: z.array(z.string()),
+}).strict();
+export type Decision = z.infer<typeof decisionSchema>;
+
 /** Parts of a view that could not be read; the rest still shows. */
-export const unavailablePartSchema = z.enum(["open", "ready", "initiatives", "recent", "close-details", "coordinators"]);
+export const unavailablePartSchema = z.enum(["open", "ready", "initiatives", "recent", "close-details", "coordinators", "decisions"]);
 export type UnavailablePart = z.infer<typeof unavailablePartSchema>;
 
 const countSchema = z.object({ total: z.number(), someday: z.number() }).strict().nullable();
@@ -97,11 +143,15 @@ export const viewSchema = z.object({
     attentionKey: z.string().nullable(),
     attentionMessageKey: z.string().nullable(),
     recentDays: z.number(),
+    /** Decisions: the label that marks decision cards, when the Decisions tab can work. */
+    decisionLabel: z.string().nullable(),
   }).strict(),
   items: z.array(itemSchema),
   initiatives: z.array(initiativeNodeSchema),
-  /** Row counts of the tabs whose data is cached; someday counts the parked rows within. */
-  counts: z.object({ ready: countSchema, "in-progress": countSchema, blocked: countSchema, initiatives: countSchema, recent: countSchema }).strict(),
+  /** Decisions only: the open cards split by state, and the cards closed in the recent window. */
+  decisions: decisionGroupsSchema.nullable(),
+  /** Row counts of the tabs whose data is cached; someday counts the parked rows within. Decisions counts the cards that need you. */
+  counts: z.object({ decisions: countSchema, ready: countSchema, "in-progress": countSchema, blocked: countSchema, initiatives: countSchema, recent: countSchema }).strict(),
 }).strict();
 export type TaskView = z.infer<typeof viewSchema>;
 
@@ -139,6 +189,8 @@ export const detailSchema = z.object({
   writer: writerSchema.nullable(),
   /** Why writes are off although the settings ask for them, such as a token acting as someone other than `writeActor`. */
   writesOff: z.string().nullable(),
+  /** Set when the item is a decision card: its question, options, recommendation and links. Comment and Resolve give way to Reply. */
+  decision: decisionSchema.nullable(),
 }).strict();
 export type TaskDetail = z.infer<typeof detailSchema>;
 
@@ -162,6 +214,11 @@ export const writeResultSchema = z.object({
   reconcile: z.enum(["mismatch", "scope"]).optional(),
   /** The actor Kata recorded a write as, when it is not the one shown. */
   wroteAs: z.string().optional(),
+  /**
+   * Reply only: whether the thread that handles decision replies was told. `off` when
+   * `decisionNotifyThread` is empty; `failed` leaves the reply in Kata for that thread's next sweep.
+   */
+  notified: z.enum(["yes", "failed", "off"]).optional(),
   /** The item's attention as last read from Kata, when it was read. */
   fresh: z.object({ revision: z.number(), attention: z.string().nullable(), attentionMessage: z.string().nullable() }).strict().nullable(),
 }).strict();
@@ -207,6 +264,15 @@ export const rpcContract = defineRpcContract({
   comment: {
     experimental_description: "Post a comment as the configured write actor on an item flagged for attention.",
     input: z.object({ ref: refInput, body: bodyInput, requestId: requestIdInput, ...writerInput }).strict(),
+    output: writeResultSchema,
+  },
+  reply: {
+    experimental_description: "Answer a decision card: post the reply as an answer comment, clear its attention flag and message only if the card has not changed since it was read, then notify the thread that handles decision replies.",
+    input: z.object({
+      ref: refInput, body: bodyInput, requestId: requestIdInput, ...writerInput,
+      /** The revision, attention value, message and round the user saw. */
+      revision: z.number().int().nonnegative(), attention: z.string().min(1), message: z.string().nullable(), round: z.number().int().positive(),
+    }).strict(),
     output: writeResultSchema,
   },
   resolve: {

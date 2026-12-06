@@ -72,6 +72,26 @@ export const blockedEntrySchema = z.object({
 }).strict();
 export type BlockedEntry = z.infer<typeof blockedEntrySchema>;
 
+/**
+ * A decision card that needs the user: an open item with `decisionLabel`, flagged with one of
+ * the attention values. Under its Now or Next initiative when it is the initiative's child or
+ * grandchild; `initiativeRef` null otherwise.
+ */
+export const decisionEntrySchema = z.object({
+  id: z.string(),
+  ref: z.string(),
+  title: z.string(),
+  /** The attention message: the one-line question. */
+  question: z.string().nullable(),
+  /** The attention value that flags it. */
+  attention: z.string(),
+  url: z.string().nullable(),
+  initiativeRef: z.string().nullable(),
+  initiativeTitle: z.string().nullable(),
+  lane: z.enum(["now", "next"]).nullable(),
+}).strict();
+export type DecisionEntry = z.infer<typeof decisionEntrySchema>;
+
 export const kataErrorKindSchema = z.enum(["daemon_unavailable", "executable_missing", "failed"]);
 export type KataErrorKind = z.infer<typeof kataErrorKindSchema>;
 
@@ -92,11 +112,16 @@ export const missionSnapshotSchema = z.object({
   blocked: z.array(blockedEntrySchema),
   /** Blocked signals that belong to no Now or Next initiative. */
   other: z.array(blockedEntrySchema),
+  /** Decision cards that need the user, Now and Next initiatives' first in lane order. Not in `blocked` or `other`. */
+  decisions: z.array(decisionEntrySchema),
   counters: z.object({ triage: z.number().nullable(), decay: z.number().nullable() }).strict(),
-  /** In flight splits into running, waiting (for input or with a question), failed, idle, unstaffed and other. */
+  /**
+   * In flight splits the Now coordinators into running, waiting (for input or with a question),
+   * failed, idle, unstaffed and other. `needsYou` counts decision cards, apart from both.
+   */
   summary: z.object({
     inFlight: z.number(), running: z.number(), waiting: z.number(), failed: z.number(), idle: z.number(),
-    unstaffed: z.number(), other: z.number(), blocked: z.number(),
+    unstaffed: z.number(), other: z.number(), blocked: z.number(), needsYou: z.number(),
   }).strict(),
   unavailable: z.array(unavailablePartSchema),
   warnings: z.array(z.string()),
@@ -191,7 +216,7 @@ export const rpcContract = defineRpcContract({
     tags: () => [tags.disk],
   },
   badge: {
-    experimental_description: "The blocked count from the cached snapshot; never contacts Kata.",
+    experimental_description: "What needs the user from the cached snapshot (blocked entries plus decision cards); never contacts Kata.",
     input: z.object({}).strict().nullable(),
     output: z.object({ count: z.number() }).strict(),
     tags: () => [tags.badge],

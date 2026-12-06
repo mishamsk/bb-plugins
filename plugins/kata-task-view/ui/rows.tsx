@@ -82,7 +82,7 @@ export function ItemRow({ item, tab, selected, compact, now, onOpen, depth = 0 }
           <span className={cx("min-w-0 text-sm text-foreground", compact ? "truncate" : "line-clamp-2", item.status === "closed" && "line-through decoration-muted-foreground/40")}>{item.title}</span>
           {flagged ? <AttentionBadge value={item.attention!} /> : null}
           {item.blockedBy.length > 0 ? <Chip title={`Blocked by ${item.blockedBy.map(peer => peer.ref).join(", ")}`}><Glyph name="lock" className="size-2.5" />{item.blockedBy.length}</Chip> : null}
-          {item.someday ? <Chip>someday</Chip> : null}
+          {item.someday && tab !== "decisions" ? <Chip>someday</Chip> : null}
           {compact ? null : <Labels labels={item.labels} />}
           <span className={cx("text-xs text-muted-foreground @min-[800px]/list:hidden", !item.owner && "text-muted-foreground/50")}>{item.owner ? `· ${item.owner}` : "· unowned"}</span>
           {!compact && item.parent && depth === 0 ? <Chip mono={!item.parent.title} title={`Parent: ${item.parent.ref}`}>↑ {item.parent.title ?? item.parent.ref}</Chip> : null}

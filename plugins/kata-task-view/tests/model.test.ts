@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { issueSchema, type KataIssue } from "../kata.ts";
-import { buildInitiatives, tabItems } from "../model.ts";
+import { answerComment, buildInitiatives, decisionGroups, parseDecision, tabItems } from "../model.ts";
 import { parseConfig } from "../settings.ts";
 
 const config = parseConfig({
@@ -37,4 +37,23 @@ test("rows are filtered, sorted by priority then recency, and built into the ini
   const [node] = buildInitiatives(config, { open, lanes: [{ value: "now", issues: [open[0]!] }, { value: "next", issues: [] }] });
   assert.deepEqual(node!.counts, { open: 2, closed: 1 });
   assert.deepEqual(node!.children.map(child => [child.item.ref, child.children.map(item => item.ref)]), [["acme#a1", ["acme#a2"]]]);
+});
+
+test("a decision card reads with every field optional, and splits by state", () => {
+  const cards = [
+    issue("plans#d1", { labels: ["decision"], metadata: { attention: "needs-help", "decision.recommendation": "\"Ship it, then measure\"" } }),
+    issue("plans#d2", { labels: ["decision"] }),
+    issue("plans#d3", { labels: ["decision"], status: "closed" }),
+    // Not cards: another project, or no label.
+    issue("acme#d4", { labels: ["decision"], metadata: { attention: "needs-help" } }),
+    issue("plans#d5", { metadata: { attention: "needs-help" } }),
+  ];
+  const groups = decisionGroups({ ...config, decisionLabel: "decision" }, { decisions: cards })!;
+  assert.deepEqual([groups.needsYou, groups.answered, groups.closed].map(items => items.map(item => item.ref)), [["plans#d1"], ["plans#d2"], ["plans#d3"]]);
+  // No options or links: only the question (none here) and a free-text recommendation; the body carries the rest.
+  const [first] = groups.needsYou;
+  assert.deepEqual(parseDecision(cards[0]!, first!, config), {
+    state: "needs-you", question: null, options: [], recommendedKey: null, recommendation: "Ship it, then measure", links: [], round: 1, unreadable: [],
+  });
+  assert.equal(answerComment("d1", 2, "B\n\nbut later  "), "answer r:d1.r2 · src button\n> B\n>\n> but later");
 });

@@ -38,6 +38,9 @@ export const settingsDescriptors = {
   attentionMessageKey: text("Attention message key", "Metadata key with the attention reason."),
   somedayKey: text("Someday key", "Metadata key that parks an item; parked items are hidden unless you show them."),
   recentDays: { type: "number", label: "Recent window (days)", description: "How far back Recent and the closed toggle look.", default: 7, experimental_schema: int(1, 30) },
+  decisionLabel: { type: "string", label: "Decision label", description: "Label that marks decision cards in the initiative project. The Decisions tab lists them even when that project is excluded. Empty turns Decisions off.", default: "decision" },
+  decisionNotifyThread: { ...text("Decision notify thread", "bb thread id told when you answer a decision card with Reply, such as the thread that routes your decisions. Empty: nobody is told; the reply stays on the card."), experimental_schema: z.string().refine(value => /^[A-Za-z0-9_-]*$/.test(value.trim()), "Use a bb thread id such as thr_abc123") },
+  decisionFileHost: text("Decision file host", "bb host id that file links on decision cards open on when a link names none. Empty shows such paths as text to copy."),
   writeActor: { ...text("Write actor", "Kata actor that comments and resolves are posted as (--as). Empty keeps the page read-only. When the Kata token carries an identity, it must be this actor, or writes stay off."), experimental_schema: actorSchema },
 } as const;
 
@@ -55,6 +58,9 @@ export type Config = KataSettings & {
   attentionValues: string[];
   somedayKey: string;
   recentDays: number;
+  decisionLabel: string;
+  decisionNotifyThread: string;
+  decisionFileHost: string;
 };
 
 const str = (value: unknown, fallback = "") => typeof value === "string" ? value.trim() : fallback;
@@ -87,6 +93,9 @@ export function parseConfig(raw: RawSettings): Config {
     attentionMessageKey: str(raw.attentionMessageKey),
     somedayKey: str(raw.somedayKey),
     recentDays: Math.min(30, Math.max(1, Math.round(num(raw.recentDays, 7)))),
+    decisionLabel: str(raw.decisionLabel, "decision"),
+    decisionNotifyThread: /^[A-Za-z0-9_-]+$/.test(str(raw.decisionNotifyThread)) ? str(raw.decisionNotifyThread) : "",
+    decisionFileHost: str(raw.decisionFileHost),
     writeActor: isValidActor(actor) ? actor : "",
   };
 }
@@ -99,6 +108,12 @@ export function missingSettings(config: Config): string[] {
 /** Settings By initiative cannot work without. */
 export function missingInitiativeSettings(config: Config): string[] {
   return ([["initiativeProject", config.initiativeProject], ["laneKey", config.laneKey], ["initiativeLaneValues", config.laneValues.join(",")]] as const)
+    .filter(([, value]) => !value).map(([key]) => key);
+}
+
+/** Settings Decisions cannot work without: cards live in the initiative project under a label. */
+export function missingDecisionSettings(config: Config): string[] {
+  return ([["initiativeProject", config.initiativeProject], ["decisionLabel", config.decisionLabel]] as const)
     .filter(([, value]) => !value).map(([key]) => key);
 }
 

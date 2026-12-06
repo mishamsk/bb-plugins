@@ -74,13 +74,47 @@ const readState = () => statePath && existsSync(statePath)
   : { revision: 7, metadata: { attention: "needs-help", attention_msg: "Pick the rollout date" } };
 const writeState = state => { if (statePath) writeFileSync(statePath, JSON.stringify(state)); };
 
+// Decision cards live in plans (the initiative project, which the tests exclude). plans#d1's
+// state is in its own file, which meta unset, comments and show on d1 use.
+const decisionPath = env.FAKE_KATA_DECISION_STATE;
+const isCard = ref => ref === "plans#d1";
+const readDecision = () => decisionPath && existsSync(decisionPath) ? JSON.parse(readFileSync(decisionPath, "utf8")) : {
+  revision: 4,
+  metadata: {
+    attention: "needs-help", attention_msg: "Approve the lean plan (B)?", someday: "true", "decision.round": "1", "decision.recommendation": "B",
+    "decision.options": JSON.stringify([{ key: "A", label: "Keep it as is" }, { key: "B", label: "Lean plan" }, { key: "C", label: "Full plan" }]),
+    "decision.links": JSON.stringify([
+      { label: "Coordinator", kind: "thread", threadId: "thr_coord1" },
+      { label: "Research", kind: "thread-storage", threadId: "thr_coord1", path: "reports/plan.html" },
+      { label: "Report file", kind: "file", path: "/work/repo/report.md" },
+      { label: "Spec", kind: "url", href: "https://docs.example/spec" },
+      { label: "Workspace file", kind: "workspace", environmentId: "env_1", path: "a.md" },
+      { label: "Bad thread", kind: "thread", threadId: "not a thread" },
+    ]),
+  },
+};
+const writeDecision = state => { if (decisionPath) writeFileSync(decisionPath, JSON.stringify(state)); };
+const stateFor = ref => isCard(ref) ? readDecision() : readState();
+const saveFor = (ref, state) => isCard(ref) ? writeDecision(state) : writeState(state);
+
 const initiatives = [
   issue("plans#one", { title: "Faster onboarding", labels: ["initiative"], priority: 1, metadata: { lane: "now", thread: "thr_one" }, child_counts: { open: 2, total: 3 } }),
   issue("plans#two", { title: "Billing cleanup", labels: ["initiative"], metadata: { lane: "next" } }),
 ];
+const decisionCards = () => {
+  const card = readDecision();
+  return [
+    issue("plans#d1", { title: "Decide: lean plan?", owner: "cos", labels: ["decision"], parent: { qualified_id: "plans#one", status: "open" }, metadata: card.metadata, revision: card.revision, priority: 1 }),
+    issue("plans#d2", { title: "Decide: billing provider", owner: "cos", labels: ["decision"], parent: { qualified_id: "plans#two", status: "open" }, metadata: { someday: "true", "decision.round": "2" } }),
+    issue("plans#d3", { title: "Decide: region", owner: "cos", labels: ["decision"], parent: { qualified_id: "plans#one", status: "open" }, metadata: { attention: "stuck", attention_msg: "Which region?", "decision.options": "[not json", "decision.round": "x" } }),
+    // A card hidden by an excluded label, and a plain plans item that is no card.
+    issue("plans#d9", { title: "Scratch card", labels: ["decision", "scratch"], metadata: { attention: "needs-help" } }),
+  ];
+};
 const open = () => {
   const state = readState();
   return [
+    ...decisionCards(),
     ...initiatives,
     issue("acme#a1", { title: "Choose the rollout date", owner: "ana", priority: 1, labels: ["backend", "ops", "q3"], parent: { qualified_id: "plans#one", status: "open" }, metadata: state.metadata, revision: state.revision, child_counts: { open: 1, total: 1 } }),
     issue("acme#a2", { title: "Write the migration", priority: 2, parent: { qualified_id: "acme#a1", status: "open" }, blocked_by: [{ qualified_id: "tools#t1", status: "open" }], updated_at: daysAgo(2) }),
@@ -91,6 +125,10 @@ const open = () => {
   ];
 };
 
+const decisionClosed = () => [
+  issue("plans#d4", { title: "Decide: name", status: "closed", labels: ["decision"], closed_reason: "done", closed_at: daysAgo(1), updated_at: daysAgo(1) }),
+  issue("plans#d5", { title: "Decide: old", status: "closed", labels: ["decision"], closed_reason: "done", closed_at: daysAgo(40), updated_at: daysAgo(40) }),
+];
 const words = args.slice(0, 2).join(" ");
 /**
  * With the recent-mode file: "audit-fail" fails the close log, "no-links" drops show's links for
@@ -126,10 +164,10 @@ if (words === "projects list") {
   const token = tokenActor();
   print({ issue: args[1], ...token === null ? { actor: "local-user", actor_source: "env", auth: "none" } : { ...token ? { actor: token } : {}, actor_source: "daemon", auth: "db_token" } });
 } else if (words === "meta get") {
-  const state = readState();
+  const state = stateFor(args[2]);
   print({ ref: args[2], revision: state.revision, metadata: state.metadata });
 } else if (words === "meta unset") {
-  const state = readState();
+  const state = stateFor(args[2]);
   const key = args[3];
   const ifValue = args.find(arg => arg.startsWith("--if-value="))?.slice("--if-value=".length);
   if ((env.FAKE_KATA_CONFLICT_FILE && existsSync(env.FAKE_KATA_CONFLICT_FILE)) || Number(flag("--if-match")) !== state.revision
@@ -138,7 +176,7 @@ if (words === "projects list") {
   }
   delete state.metadata[key];
   state.revision += 1;
-  writeState(state);
+  saveFor(args[2], state);
   // The write lands, but the answer is lost on the way back.
   if (env.FAKE_KATA_LOST_FILE && existsSync(env.FAKE_KATA_LOST_FILE)) fail(7, "daemon_unavailable", "timed out awaiting response headers");
   // kata's wording when a connect-phase timeout may still have delivered the mutation.
@@ -177,7 +215,7 @@ if (words === "projects list") {
   print({ web_url, issue: subject, ...recentMode === "no-links" ? {} : { links }, children: [], comments: [] });
 } else if (args[0] === "show") {
   const ref = args[1];
-  const base = open().find(item => item.qualified_id === ref) ?? issue(ref);
+  const base = open().find(item => item.qualified_id === ref) ?? decisionClosed().find(item => item.qualified_id === ref) ?? issue(ref);
   const { qualified_id, web_url, parent, blocked_by, ...subject } = base;
   const links = ref === "acme#a1"
     ? [{ type: "parent", from: { qualified_id: ref, status: "open" }, to: { qualified_id: "plans#one", status: "open" } },
@@ -194,7 +232,9 @@ if (words === "projects list") {
 } else if (args[0] === "list") {
   const status = flag("--status");
   const project = flag("--project");
-  if (status === "closed") {
+  if (project === "plans" && flag("--label") === "decision") {
+    print({ issues: status === "closed" ? decisionClosed() : open().filter(item => item.labels.includes("decision")), complete: true });
+  } else if (status === "closed") {
     const closed = project === "acme"
       ? [issue("acme#c1", { title: "Add the flag", status: "closed", closed_reason: "done", closed_at: daysAgo(2), updated_at: daysAgo(2), parent: { qualified_id: "plans#one", status: "open" } }),
         issue("acme#c0", { title: "Old work", status: "closed", closed_reason: "done", closed_at: daysAgo(40), updated_at: daysAgo(40) }),

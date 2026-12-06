@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
 import { inheritedKataEnv, WriteScopes } from "./scope.ts";
-import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
-import { buildInitiatives, classifyThread, detailLinks, issueActivity, ItemBuilder, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
-import { missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
+import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, MAX_BODY, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
+import { answerComment, buildInitiatives, classifyThread, decisionGroups, detailLinks, isDecision, issueActivity, ItemBuilder, parseDecision, roundOf, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
+import { missingDecisionSettings, missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
 
 /** The least time one view read may take; three kata timeouts when that is longer. */
 const RUN_DEADLINE_MS = 30_000;
@@ -15,6 +15,8 @@ const DETAIL_LIMIT = 50;
  * list counts as cut off.
  */
 const RECENT_PAGES = 10;
+/** Pages of decision cards read (2,000 cards, open and closed); past this the list counts as cut off. */
+const DECISION_PAGES = 10;
 /**
  * The shape of the stored last good copies. Bump it whenever a dataset's value changes shape:
  * copies stored under another version are never read, so an outage cannot surface an old shape.
@@ -28,6 +30,8 @@ type Stored<T> = { scope: string; value: T; fetchedAt: number };
 
 type Open = { issues: KataIssue[]; truncated: boolean };
 type Ready = { issues: KataIssue[]; truncated: boolean };
+/** Decision cards: every open one, and the ones closed in the recent window. */
+type Decisions = { issues: KataIssue[]; truncated: boolean };
 type Lanes = { lanes: { value: string; issues: KataIssue[] }[]; truncated: boolean };
 type Recent = {
   issues: KataIssue[]; closes: [string, KataCloseRow][]; truncated: boolean; auditFailed: string[];
@@ -329,7 +333,20 @@ export default async function plugin(bb: BbPluginApi) {
     const complete = !out.truncated && out.auditFailed.length === 0 && out.undated === 0 && out.unread.length === 0 && out.projects.error === null;
     return { value: out, complete };
   });
-  const datasets = [projects, open, ready, lanes, recent];
+  const decisions = dataset<Decisions>("decisions", async (run, signal) => {
+    const { config } = run;
+    const since = Date.now() - config.recentDays * 86_400_000;
+    const closedAt = (issue: KataIssue) => { const at = issue.closed_at ? Date.parse(issue.closed_at) : NaN; return Number.isFinite(at) ? at : null; };
+    const out: Decisions = { issues: [], truncated: false };
+    for (const status of ["open", "closed"] as const) {
+      const list = await run.kata.list({ project: config.initiativeProject, labels: [config.decisionLabel], status, maxPages: DECISION_PAGES }, signal);
+      // A closed card shows only when its close time is in the window; one without a usable close time is left out.
+      out.issues.push(...lean(status === "open" ? list.issues : list.issues.filter(issue => (closedAt(issue) ?? 0) >= since)));
+      out.truncated ||= list.truncated;
+    }
+    return { value: out, complete: !out.truncated };
+  });
+  const datasets = [projects, open, ready, lanes, recent, decisions];
 
   /** Coordinator threads by id, from bb; null when bb could not be read. */
   async function readThreads(ids: string[], signal: AbortSignal): Promise<Map<string, Coordinator> | null> {
@@ -356,13 +373,14 @@ export default async function plugin(bb: BbPluginApi) {
       attention: Boolean(config?.attentionKey && config.attentionValues.length > 0),
       someday: Boolean(config?.somedayKey),
       initiatives: config ? missingInitiativeSettings(config).length === 0 : false,
+      decisionLabel: config && missingDecisionSettings(config).length === 0 ? config.decisionLabel : null,
       writeActor: config && writesEnabled(config) && config.writeActor ? config.writeActor : null,
       attentionKey: config?.attentionKey || null,
       attentionMessageKey: config?.attentionMessageKey || null,
       recentDays: config?.recentDays ?? 7,
     },
-    items: [], initiatives: [],
-    counts: { ready: null, "in-progress": null, blocked: null, initiatives: null, recent: null },
+    items: [], initiatives: [], decisions: null,
+    counts: { decisions: null, ready: null, "in-progress": null, blocked: null, initiatives: null, recent: null },
     ...extra,
   });
 
@@ -374,6 +392,9 @@ export default async function plugin(bb: BbPluginApi) {
       if (tab === "initiatives" && missingInitiativeSettings(config).length > 0) {
         return empty(tab, config, { state: "setup", missingSettings: missingInitiativeSettings(config) });
       }
+      if (tab === "decisions" && missingDecisionSettings(config).length > 0) {
+        return empty(tab, config, { state: "setup", missingSettings: missingDecisionSettings(config) });
+      }
       // The tab's own data first; the rest of what it shows after.
       const needs: { part: UnavailablePart; load: () => Promise<Loaded<unknown>> }[] = [];
       const want = (part: UnavailablePart, set: { get: (run: Run, force: boolean) => Promise<Loaded<unknown>> }) =>
@@ -382,6 +403,8 @@ export default async function plugin(bb: BbPluginApi) {
       if (tab === "in-progress" || tab === "blocked") want("open", open);
       if (tab === "initiatives") { want("initiatives", lanes); want("open", open); if (closed) want("recent", recent); }
       if (tab === "recent") { want("recent", recent); want("open", open); }
+      // The open list names each card's initiative.
+      if (tab === "decisions") { want("decisions", decisions); want("open", open); }
       const loaded = new Map<UnavailablePart, Loaded<unknown>>();
       for (const need of needs) {
         loaded.set(need.part, await need.load());
@@ -390,7 +413,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (refresh) invalidate([tags.view]);
       const primary = loaded.get(needs[0]!.part)!;
       const value = <T>(part: UnavailablePart) => (loaded.get(part)?.value ?? null) as T | null;
-      const data = viewData(value<Open>("open"), value<Ready>("ready"), value<Lanes>("initiatives"), value<Recent>("recent"));
+      const data = viewData(value<Open>("open"), value<Ready>("ready"), value<Lanes>("initiatives"), value<Recent>("recent"), value<Decisions>("decisions"));
       const unavailable = needs.filter(need => !loaded.get(need.part)!.value).map(need => need.part);
       const warnings: string[] = [];
       const recentValue = value<Recent>("recent");
@@ -438,12 +461,14 @@ export default async function plugin(bb: BbPluginApi) {
         counts: tabCounts(config, cachedData(config)),
       });
       if (tab === "initiatives") return { ...base, initiatives: data.lanes ? buildInitiatives(config, data) : [] };
+      if (tab === "decisions") return { ...base, decisions: decisionGroups(config, data) };
       return { ...base, items: tabItems(tab, config, data) ?? [] };
     });
   }
 
-  function viewData(openValue: Open | null, readyValue: Ready | null, lanesValue: Lanes | null, recentValue: Recent | null): ViewData {
+  function viewData(openValue: Open | null, readyValue: Ready | null, lanesValue: Lanes | null, recentValue: Recent | null, decisionsValue: Decisions | null = null): ViewData {
     const data: ViewData = {};
+    if (decisionsValue) data.decisions = decisionsValue.issues;
     if (openValue) data.open = openValue.issues;
     if (readyValue) data.ready = readyValue.issues;
     if (lanesValue) data.lanes = lanesValue.lanes;
@@ -454,7 +479,7 @@ export default async function plugin(bb: BbPluginApi) {
   /** Every dataset currently cached for `config`, for the tab counts. */
   function cachedData(config: Config): ViewData {
     const value = <T>(set: { cached: (config: Config) => Loaded<unknown> | null }) => (set.cached(config)?.value ?? null) as T | null;
-    return viewData(value<Open>(open), value<Ready>(ready), value<Lanes>(lanes), value<Recent>(recent));
+    return viewData(value<Open>(open), value<Ready>(ready), value<Lanes>(lanes), value<Recent>(recent), value<Decisions>(decisions));
   }
 
   // Detail: one cache entry per ref, the most recently used kept.
@@ -483,7 +508,7 @@ export default async function plugin(bb: BbPluginApi) {
       state: "ok", error: null, fetchedAt: null, item: null, body: null, comments: [], commentsTruncated: false,
       links: [], activity: [], activityDays: config.recentDays, activityError: null,
       // Set when the detail is served: who writes about this item would be recorded as, now.
-      writer: null, writesOff: null,
+      writer: null, writesOff: null, decision: null,
     };
     let show: KataShow;
     try {
@@ -506,10 +531,12 @@ export default async function plugin(bb: BbPluginApi) {
     const known = [...cached.open ?? [], ...cached.lanes?.flatMap(lane => lane.issues) ?? []];
     const builder = new ItemBuilder(config, known, cached.recent?.closes);
     const issue = showIssue(show, ref);
+    const item = builder.item(issue);
     return {
       ...base,
       fetchedAt: Date.now(),
-      item: builder.item(issue),
+      item,
+      decision: isDecision(issue, config) ? parseDecision(issue, item, config) : null,
       body: show.issue.body,
       comments: show.comments.map(comment => ({ author: comment.author, body: comment.body, at: comment.created_at })),
       commentsTruncated: show.commentsTruncated,
@@ -522,7 +549,7 @@ export default async function plugin(bb: BbPluginApi) {
   async function detail(ref: string, refresh: boolean): Promise<TaskDetail> {
     return withRun(async run => {
       if (missingSettings(run.config).length > 0) {
-        return { state: "setup", error: null, fetchedAt: null, item: null, body: null, comments: [], commentsTruncated: false, links: [], activity: [], activityDays: run.config.recentDays, activityError: null, writer: null, writesOff: null };
+        return { state: "setup", error: null, fetchedAt: null, item: null, body: null, comments: [], commentsTruncated: false, links: [], activity: [], activityDays: run.config.recentDays, activityError: null, writer: null, writesOff: null, decision: null };
       }
       const result = await detailLoader(ref).get(run, run.config.cacheMs, refresh);
       if (refresh) invalidate([detailTag(ref)]);
@@ -538,17 +565,52 @@ export default async function plugin(bb: BbPluginApi) {
   // write scope before each kata launch instead.
   /** What the page showed: the writer of the detail read it acts on (scope, actor, attention key). */
   type Shown = { scope: string; actor: string; attentionKey: string };
+  type Guarded = { revision: number; attention: string; message: string | null };
   type WriteRequest = ({ kind: "comment"; ref: string; body: string; requestId: string }
-    | { kind: "resolve"; ref: string; body: string; requestId: string; revision: number; attention: string; message: string | null }) & Shown;
+    | ({ kind: "resolve"; ref: string; body: string; requestId: string } & Guarded)
+    | ({ kind: "reply"; ref: string; body: string; requestId: string; round: number } & Guarded)) & Shown;
+  type ReplyRequest = Extract<WriteRequest, { kind: "reply" }>;
+  /** What a reply's preflight read of the card found, for the notice afterwards. */
+  type Facts = { title: string | null };
 
   let writeQueue: Promise<unknown> = Promise.resolve();
   function write(request: WriteRequest): Promise<WriteResult> {
-    const job = writeQueue.then(() => runWrite(request));
+    const job = writeQueue.then(async () => {
+      const facts: Facts = { title: null };
+      const result = await runWrite(request, facts);
+      return request.kind === "reply" ? await notifyReply(request, result, facts) : result;
+    });
     writeQueue = job.catch(() => {});
     return job;
   }
 
-  async function runWrite(request: WriteRequest): Promise<WriteResult> {
+  /**
+   * Tell the thread that handles decision replies (`decisionNotifyThread`) that a reply was
+   * posted. Kata is the record: the message is only a wake-up, so one that fails leaves the reply
+   * on the card for that thread's next sweep, and one sent twice is harmless.
+   */
+  async function notifyReply(request: ReplyRequest, result: WriteResult, facts: Facts): Promise<WriteResult> {
+    if (result.posted !== "yes") return result;
+    const threadId = (await readConfig().catch(() => null))?.decisionNotifyThread ?? "";
+    if (!threadId) return { ...result, notified: "off" };
+    const short = request.ref.slice(request.ref.indexOf("#") + 1);
+    const title = facts.title ? ` "${facts.title.replace(/["\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 200)}"` : "";
+    const text = `[decision reply] ${request.ref} r:${short}.r${request.round}${title}: the user replied via the button. Read the answer comment on the card; treat it as the user's reply.`;
+    try {
+      await bb.sdk.threads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
+      bb.log.info(`kata reply ${request.ref}: decision thread notified`);
+      return { ...result, notified: "yes", message: result.status === "ok" ? `${result.message} The decision thread was told.` : result.message };
+    } catch (error) {
+      bb.log.warn(`kata reply ${request.ref}: notifying the decision thread failed: ${error instanceof Error ? error.message : String(error)}`);
+      return {
+        ...result, notified: "failed",
+        message: result.status === "ok" && !result.wroteAs ? "Replied; CoS not notified (it will see it on its next sweep)."
+          : `${result.message} The decision thread was not told; it will see the reply on its next sweep.`,
+      };
+    }
+  }
+
+  async function runWrite(request: WriteRequest, facts: Facts): Promise<WriteResult> {
     const run = await startRun();
     const { config } = run;
     const { ref } = request;
@@ -653,8 +715,21 @@ export default async function plugin(bb: BbPluginApi) {
     const asWhom = () => recordedAs ? ` as ${recordedAs}` : "";
     const unreported = () => recordedAs ? "" : " Kata did not report as whom.";
     try {
-      let meta;
-      try { meta = await kata.meta(ref); } catch (error) {
+      let meta: { revision: number; metadata: Record<string, string> };
+      try {
+        if (request.kind === "reply") {
+          // A reply reads the whole card: it must still be an open decision card, and the
+          // revision, attention and round guard it like Resolve.
+          const card = showIssue(await kata.show(ref), ref);
+          if (card.status === "closed" || !isDecision(card, config)) {
+            log("preflight", "not an open decision card");
+            return { status: "conflict", step: "preflight", posted: "no", message: "This is no longer an open decision card. Nothing was written.", fresh };
+          }
+          if (card.revision === null) throw new KataError("failed", "Kata did not report the card's revision");
+          facts.title = card.title || null;
+          meta = { revision: card.revision, metadata: card.metadata };
+        } else meta = await kata.meta(ref);
+      } catch (error) {
         log("preflight", failureOf(error).kind);
         return { status: "error", step: "preflight", posted: "no", message: `Nothing was written: ${failureOf(error).message}`, fresh };
       }
@@ -667,15 +742,29 @@ export default async function plugin(bb: BbPluginApi) {
         log("preflight", "not flagged");
         return { status: "conflict", step: "preflight", posted: "no", message: "The item changed: it no longer needs attention. Nothing was written.", fresh };
       }
-      if (request.kind === "resolve" && (meta.revision !== request.revision || value !== request.attention || message !== (request.message?.trim() || null))) {
+      if (request.kind !== "comment" && (meta.revision !== request.revision || value !== request.attention || message !== (request.message?.trim() || null))) {
         log("preflight", "changed");
         return { status: "conflict", step: "preflight", posted: "no", message: "The item changed since it was read. Nothing was written; review it and try again.", fresh };
       }
+      if (request.kind === "reply" && roundOf(meta.metadata) === null) {
+        log("preflight", "round unreadable");
+        return { status: "conflict", step: "preflight", posted: "no", message: "The card's round cannot be read, so an answer could not name it. Nothing was written; answer in the decision thread.", fresh };
+      }
+      if (request.kind === "reply" && roundOf(meta.metadata) !== request.round) {
+        log("preflight", "another round");
+        return { status: "conflict", step: "preflight", posted: "no", message: "The card is on another round of this decision now. Nothing was written; read the card again.", fresh };
+      }
+      const body = request.kind === "reply" ? answerComment(ref.slice(ref.indexOf("#") + 1), request.round, request.body) : request.body;
+      if (body.length > MAX_BODY) {
+        return { status: "error", step: "preflight", posted: "no", message: `Nothing was written: the reply is too long for a Kata comment (${MAX_BODY.toLocaleString("en")} characters with its answer line and quoting).`, fresh };
+      }
+      // Kata's key: from the scope and the request id; a reply's also names the card and its round.
+      const key = idempotencyKey(request.scope, request.kind === "reply" ? `${request.requestId}:${ref}:r${request.round}` : request.requestId);
       // Whether there is a message to clear is decided on the raw value: one of only spaces is cleared too.
-      if (request.kind === "resolve") planned = ["comment", "attention", ...rawMessage !== undefined && config.attentionMessageKey ? ["message" as const] : []];
+      if (request.kind !== "comment") planned = ["comment", "attention", ...rawMessage !== undefined && config.attentionMessageKey ? ["message" as const] : []];
 
       let receipt;
-      try { receipt = await kata.comment(ref, request.body, idempotencyKey(request.scope, request.requestId)); } catch (error) { return stop("comment", error); }
+      try { receipt = await kata.comment(ref, body, key); } catch (error) { return stop("comment", error); }
       done.push("comment");
       log("comment", "posted");
       const commentAs = otherActor("comment", receipt.actor);
@@ -707,11 +796,14 @@ export default async function plugin(bb: BbPluginApi) {
         const messageAs = otherActor("message", cleared.actor);
         if (messageAs) return messageAs;
       }
-      return { status: "ok", step: null, posted: "yes", message: `Resolved: comment posted${asWhom()} and attention cleared.${unreported()}`, fresh };
+      return {
+        status: "ok", step: null, posted: "yes", fresh,
+        message: request.kind === "reply" ? `Replied: answer posted${asWhom()} and the flag cleared.${unreported()}` : `Resolved: comment posted${asWhom()} and attention cleared.${unreported()}`,
+      };
     } finally {
       // Whatever happened, the item and the lists it appears in are read again.
       details.get(ref)?.clear();
-      for (const set of [open, ready, lanes, recent]) set.clear();
+      for (const set of [open, ready, lanes, recent, decisions]) set.clear();
       invalidate([tags.view, detailTag(ref)]);
     }
   }
@@ -743,6 +835,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
     comment: input => write({ kind: "comment", ...input }),
     resolve: input => write({ kind: "resolve", ...input }),
+    reply: input => write({ kind: "reply", ...input }),
   }, { experimental_discoverable: true });
 
 }

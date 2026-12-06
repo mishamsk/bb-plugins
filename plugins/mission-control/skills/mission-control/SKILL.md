@@ -1,6 +1,6 @@
 ---
 name: mission-control
-description: Put a Kata initiative you coordinate on the Mission control board, flag it as needing the user, and read the board (Now, Next, Blocked, counters) from the CLI.
+description: Put a Kata initiative you coordinate on the Mission control board, flag it as needing the user, and read the board (Now, Next, Needs you, Blocked, counters) from the CLI.
 ---
 
 Mission control is a page in bb that shows the Kata initiatives in Now and
@@ -31,6 +31,11 @@ Set the item's `attentionKey` to one of `attentionValues` and its
 be the initiative itself, a child or a grandchild; the board files it under its
 initiative. Clear both keys once it is resolved.
 
+A flagged item that also has the `values.decisionLabel` label (default
+`decision`) is a decision card: the board shows it under **Needs you**, grouped
+by initiative, not under Blocked, with a Reply button that opens it in the Kata
+task view.
+
 You do not need to flag a pending question or approval in your own thread: the
 board already shows coordinator threads that wait for input, failed, or end
 their last reply with a question.
@@ -43,7 +48,10 @@ bb plugin rpc call mission-control missionSnapshot --json
 
 The result has `now` (initiatives with `coordinator`, `children`, `blocked`),
 `next`, `blocked` and `other` (entries with `source`, `signal`, `reason`,
-`initiativeRef`, `threadId`), `counters` and `summary`. `state` is `ok`,
+`initiativeRef`, `threadId`), `decisions` (decision cards that need the user,
+with `ref`, `question`, `initiativeRef`), `counters` and `summary`
+(`summary.needsYou` counts the cards; `summary.waiting` counts only Now
+coordinators waiting for input). `state` is `ok`,
 `setup` (settings missing, listed in `missingSettings`), `stale` (Kata was
 unreachable; the data is the last good board, from `fetchedAt`) or `error`.
 `unavailable` lists parts that could not be read (`attention`, `coordinators`,

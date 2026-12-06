@@ -1,6 +1,6 @@
 ---
 name: kata-task-view
-description: Read the Kata task view (ready, in progress, blocked, by initiative, recent) from the CLI, flag a task so it shows as needing the user, and know what the Tasks page writes to Kata.
+description: Read the Kata task view (decisions, ready, in progress, blocked, by initiative, recent) from the CLI, flag a task so it shows as needing the user, and know what the Tasks page writes to Kata, including Reply on decision cards.
 ---
 
 The Tasks page in bb (the `kata-task-view` plugin) shows task-level Kata work
@@ -13,8 +13,8 @@ bb plugin config kata-task-view --json
 
 `values.attentionKey`, `values.attentionValues` (comma-separated),
 `values.attentionMessageKey`, `values.somedayKey`, `values.threadKey`,
-`values.initiativeProject`, `values.laneKey` and `values.initiativeLaneValues`
-name your conventions; an empty value means that part is not set up. Use them
+`values.initiativeProject`, `values.laneKey`, `values.initiativeLaneValues`,
+`values.decisionLabel` and `values.decisionNotifyThread` name your conventions; an empty value means that part is not set up. Use them
 with your normal Kata workflow (see the `kata-tasks` skill).
 
 ## Read a tab
@@ -24,7 +24,7 @@ printf '{"tab":"blocked"}' > "$TMPDIR/tab.json"
 bb plugin rpc call kata-task-view view --input-file "$TMPDIR/tab.json" --json
 ```
 
-`tab` is `ready`, `in-progress`, `blocked`, `initiatives` or `recent`. Add
+`tab` is `decisions`, `ready`, `in-progress`, `blocked`, `initiatives` or `recent`. Add
 `"refresh":true` to read Kata again instead of the short cache, and
 `"closed":true` with `initiatives` to include children closed recently.
 
@@ -32,7 +32,8 @@ The result has `items` (rows with `ref`, `title`, `priority` where 0 is the
 highest, `owner`, `labels`, `attention`, `attentionMessage`, `blockedBy`,
 `parent`, `initiative`, `someday`, and `close` on recent rows) or, for
 `initiatives`, `initiatives` (each with `item`, `lane`, `coordinator`,
-`counts` and `children`). `state` is `ok`, `setup` (settings missing, listed in
+`counts` and `children`), or, for `decisions`, `decisions` (`needsYou`,
+`answered` and `closed` rows). `state` is `ok`, `setup` (settings missing, listed in
 `missingSettings`), `stale` (Kata was unreachable; data from `fetchedAt`) or
 `error`. `unavailable` lists parts that could not be read; an empty list then
 does not mean there is nothing.
@@ -61,6 +62,17 @@ with another identity turns writes off). Writes run as that actor:
 - **Resolve**: the comment, then `kata meta unset` of `attentionKey` and
   `attentionMessageKey`, each with `--if-match` and `--if-value`, only if the
   item has not changed since the user opened it.
+
+- **Reply**, on decision cards only (items labelled `decisionLabel` in
+  `initiativeProject`) instead of Comment and Resolve: an answer comment
+  whose first line is `answer r:<short>.r<round> · src button`, followed by
+  the user's text quoted with `> `; then the two clears, as in Resolve, only
+  if the card is still open, on the same round and unchanged. Then, when
+  `decisionNotifyThread` is set, it sends that thread
+  `[decision reply] <ref> r:<short>.r<round> "<title>": the user replied via the button. ...`
+  in queue mode. That message is only a wake-up and may be lost or repeated:
+  treat the `answer` comment on the card as the user's reply, and find
+  unrouted ones by reading the cards.
 
 It never closes, relabels, reassigns or moves items. A comment from that actor
 on your flagged item is the user's answer; read it with

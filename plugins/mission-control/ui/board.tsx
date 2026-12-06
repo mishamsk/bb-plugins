@@ -2,6 +2,7 @@ import { UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { Coordinator, Initiative, NextItem } from "../contract.ts";
 import { ago, cx } from "./format.ts";
 import { Glyph } from "./icons.tsx";
+import { NeedsYouTag } from "./decisions.tsx";
 import { StatusMark, statusLabel } from "./primitives.tsx";
 
 /** An arc with a dot on the uphill (figuring it out) or downhill (making it happen) side. */
@@ -92,7 +93,7 @@ function BlockedTag() {
 /** The task view's By initiative tab for one initiative, when that plugin is installed. */
 export type TasksLink = ((ref: string) => string) | null;
 
-export function InitiativeRow({ item, position, now, tasksHref = null }: { item: Initiative; position: number; now: number; tasksHref?: TasksLink }) {
+export function InitiativeRow({ item, position, now, tasksHref = null, needsYou = 0 }: { item: Initiative; position: number; now: number; tasksHref?: TasksLink; needsYou?: number }) {
   const tasks = tasksHref ? tasksHref(item.ref) : null;
   return <li className={cx("relative grid grid-cols-[2rem_minmax(0,1fr)] gap-x-3 gap-y-2 px-4 py-3 @min-[46rem]/now:grid-cols-[2rem_minmax(0,1fr)_5.5rem_2rem_2.5rem_7rem_minmax(0,11rem)] @min-[46rem]/now:items-center",
     item.blocked && "bg-surface-destructive/40 before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-r-full before:bg-destructive")}>
@@ -102,6 +103,7 @@ export function InitiativeRow({ item, position, now, tasksHref = null }: { item:
     <div className="min-w-0">
       <p className="flex min-w-0 items-center gap-2">
         {item.blocked ? <BlockedTag /> : null}
+        <NeedsYouTag count={needsYou} />
         <span className="truncate text-sm font-medium text-foreground" title={item.title}>{item.title}</span>
       </p>
       <p className="mt-0.5 flex items-center gap-2"><Ref refText={item.ref} url={item.url} /><span className="text-[11px] text-muted-foreground/70">· {ago(item.updatedAt, now)}</span>
@@ -119,13 +121,14 @@ export function InitiativeRow({ item, position, now, tasksHref = null }: { item:
   </li>;
 }
 
-export function NextStrip({ items, unavailable, tasksHref = null }: { items: NextItem[]; unavailable?: boolean; tasksHref?: TasksLink }) {
+export function NextStrip({ items, unavailable, tasksHref = null, needsYou }: { items: NextItem[]; unavailable?: boolean; tasksHref?: TasksLink; needsYou?: Map<string, number> }) {
   if (items.length === 0) return <p className="px-1 text-xs text-muted-foreground">{unavailable ? "Unavailable: Kata could not be read." : "Nothing queued in Next."}</p>;
   return <ul className="flex flex-wrap gap-2">
     {items.map(item => <li key={item.ref} className={cx("flex max-w-full items-center gap-2 rounded-lg border bg-card px-2.5 py-1.5",
       item.blocked ? "border-destructive/40" : "border-border")}>
       {item.blocked ? <><Glyph name="warning" className="size-3 shrink-0 text-destructive" /><span className="sr-only">Blocked:</span></> : null}
       <Ref refText={item.shortId} url={item.url} />
+      <NeedsYouTag count={needsYou?.get(item.ref) ?? 0} />
       <span className="min-w-0 max-w-[18rem] truncate text-xs text-foreground" title={item.title}>{item.title}</span>
       {item.stage ? <span className="text-[11px] text-muted-foreground">{item.stage}</span> : null}
       {item.appetite ? <span className="font-mono text-[11px] text-muted-foreground">{item.appetite}</span> : null}
