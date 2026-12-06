@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { WriteResult } from "../contract.ts";
+import type { Item, Writer, WriteResult } from "../contract.ts";
 
 /**
  * A reply being written. Its request id is Kata's idempotency key: every send of the draft uses
@@ -10,7 +10,10 @@ export type Draft = {
   requestId: string;
   /** What the sends under this request id did so far: none yet, certainly nothing, or maybe posted. */
   sent: "never" | "no" | "unknown";
-  /** The write scope the first send under this request id went out under. */
+  /**
+   * The write scope the draft was started under (bound at the first edit), and so the actor and
+   * attention key it was written for. Sends go out under this scope only.
+   */
   scope: string | null;
   /**
    * Why sending again needs you to check first: Kata holds an earlier version of the reply under
@@ -30,17 +33,48 @@ export const newDraft = (requestId = newRequestId(), body = ""): Draft => ({ bod
  * can never post two comments from one draft.
  */
 export function editDraft(draft: Draft, body: string, nextId = newRequestId): Draft {
-  if (draft.sent === "no" && body !== draft.body) return newDraft(nextId(), body);
+  if (draft.sent === "no" && body !== draft.body) return { ...newDraft(nextId(), body), scope: draft.scope };
   return { ...draft, body };
 }
 
 /**
- * Why the draft cannot be sent as it is under `scope`, or null. A scope lives at most six days,
- * inside Kata's seven-day memory of a key, so a retry under the same scope is always safe.
+ * Why the draft cannot be sent as it is under `scope`, or null: one of the reconcile reasons, or
+ * `moved` when the draft was started under another scope and certainly posted nothing there, so
+ * you confirm it for the new settings first. A scope lives at most three days, well inside Kata's
+ * seven-day memory of a key, so a retry under the same scope is always safe.
  */
-export function sendBlock(draft: Draft, scope: string): Draft["reconcile"] {
+export type SendBlock = NonNullable<Draft["reconcile"]> | "moved";
+export function sendBlock(draft: Draft, scope: string): SendBlock | null {
   if (draft.reconcile) return draft.reconcile;
-  if (draft.sent === "unknown" && draft.scope !== null && draft.scope !== scope) return "scope";
+  if (draft.scope !== null && draft.scope !== scope) return draft.sent === "unknown" ? "scope" : "moved";
+  return null;
+}
+
+/**
+ * What a Resolve confirmation shows and acts on, all from one detail read: the writer (scope,
+ * actor, attention keys) and the item's revision, attention value and message.
+ */
+export type Target = Pick<Writer, "scope" | "actor" | "attentionKey" | "attentionMessageKey"> & { revision: number | null; attention: string | null; message: string | null };
+export const targetOf = (writer: Writer, item: Item): Target => ({
+  scope: writer.scope, actor: writer.actor, attentionKey: writer.attentionKey, attentionMessageKey: writer.attentionMessageKey,
+  revision: item.revision, attention: item.attention, message: item.attentionMessage,
+});
+
+/** Why a scope is no longer the live one, as the live writer tells it. */
+export const scopeMoved = (issue: Writer["issue"] | null) => issue === "expired"
+  ? "the write scope it was opened under expired (they last three days)"
+  : issue === "start" ? "the plugin restarted" : "the Kata write settings changed";
+
+/**
+ * Why an open confirmation no longer matches the detail read now shown, or null: it closes rather
+ * than act on anything other than what it showed.
+ */
+export function targetChange(opened: Target, now: Target | null, issue: Writer["issue"] | null): string | null {
+  if (!now) return "Writes are off now.";
+  if (opened.scope !== now.scope) return `Closed because ${scopeMoved(issue)}. Check what Resolve would write now.`;
+  if (opened.actor !== now.actor) return `Closed because the write actor changed from ${opened.actor} to ${now.actor}.`;
+  if (opened.attentionKey !== now.attentionKey || opened.attentionMessageKey !== now.attentionMessageKey) return "Closed because the attention keys Resolve clears changed.";
+  if (opened.revision !== now.revision || opened.attention !== now.attention || opened.message !== now.message) return "Closed because the item changed since you opened it.";
   return null;
 }
 
@@ -80,21 +114,29 @@ export function useWriteEntry(ref: string): WriteEntry {
   return useSyncExternalStore(subscribe, () => entryOf(ref));
 }
 
+/** A new draft with this text, bound to `scope`. */
+const restart = (body: string, scope: string): Draft => ({ ...newDraft(newRequestId(), body), scope });
+
 export const writes = {
-  edit: (ref: string, body: string) => update(ref, entry => ({ ...entry, draft: editDraft(entry.draft, body) })),
+  /** The text changed; a draft started now is bound to `scope`, the scope of the detail shown. */
+  edit: (ref: string, body: string, scope: string) => update(ref, entry => {
+    const draft = editDraft(entry.draft, body);
+    return { ...entry, draft: draft.scope === null ? { ...draft, scope } : draft };
+  }),
   dismiss: (ref: string) => update(ref, entry => ({ ...entry, result: null })),
-  /** After you checked the comments: the same text as a new reply, under a new request id. */
-  startNew: (ref: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: newDraft(newRequestId(), entry.draft.body) }),
+  /** After you checked the comments: the same text as a new reply under `scope`, with a new request id. */
+  startNew: (ref: string, scope: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: restart(entry.draft.body, scope) }),
+  /** A draft that posted nothing under its old scope, confirmed for `scope`: a new request there. */
+  keep: (ref: string, scope: string) => update(ref, entry => entry.busy || entry.draft.sent === "unknown" ? entry : { ...entry, draft: restart(entry.draft.body, scope) }),
   discard: (ref: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: newDraft() }),
   /** Send the draft once; a second send while one is in flight is ignored, and so is a blocked draft. */
   async send(ref: string, kind: "comment" | "resolve", scope: string, call: (draft: Draft) => Promise<WriteResult>) {
     const { draft: current, busy } = entryOf(ref);
     if (busy || current.body.trim() === "") return;
     const block = sendBlock(current, scope);
+    if (block === "moved") return;
     if (block) { update(ref, entry => ({ ...entry, draft: { ...entry.draft, reconcile: block } })); return; }
-    // Nothing was posted under the old settings, so the text goes out as a new request here.
-    const draft = current.scope !== null && current.scope !== scope ? newDraft(newRequestId(), current.body) : current;
-    const sending = { ...draft, scope: draft.scope ?? scope };
+    const sending = { ...current, scope: current.scope ?? scope };
     update(ref, entry => ({ ...entry, busy: kind, draft: sending }));
     let result: WriteResult;
     try {

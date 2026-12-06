@@ -105,6 +105,21 @@ export const viewSchema = z.object({
 }).strict();
 export type TaskView = z.infer<typeof viewSchema>;
 
+/**
+ * A write's target as of one detail read. `scope` is an opaque nonce: a new one is issued on a
+ * restart, when where, as whom or on what writes land changes, and after three days (or a clock
+ * reset); a write under any other scope, actor or attention key writes nothing. `issue` says
+ * why the current scope was issued.
+ */
+export const writerSchema = z.object({
+  scope: z.string(),
+  actor: z.string(),
+  attentionKey: z.string(),
+  attentionMessageKey: z.string().nullable(),
+  issue: z.enum(["start", "settings", "expired"]),
+}).strict();
+export type Writer = z.infer<typeof writerSchema>;
+
 export const detailSchema = z.object({
   state: z.enum(["ok", "setup", "stale", "error"]),
   error: errorSchema.nullable(),
@@ -118,12 +133,8 @@ export const detailSchema = z.object({
   activityDays: z.number(),
   /** Why activity could not be read; the rest still shows. */
   activityError: z.string().nullable(),
-  /**
-   * The write scope this read was made under: an opaque nonce writes about the item send back.
-   * It changes on a restart, when where, as whom or on what writes land changes, and after six
-   * days; a write under any other scope writes nothing. Null when writes are off.
-   */
-  writeScope: z.string().nullable(),
+  /** What a write about this item does, as of this read; the composer shows these and sends them back. Null when writes are off. */
+  writer: writerSchema.nullable(),
 }).strict();
 export type TaskDetail = z.infer<typeof detailSchema>;
 
@@ -155,16 +166,11 @@ const bodyInput = z.string().max(20_000).refine(value => value.trim().length > 0
 /** Reused when retrying the same write, so Kata posts the comment once. */
 const requestIdInput = z.string().regex(/^[A-Za-z0-9-]{8,64}$/);
 /**
- * The `writeScope` of the detail read the write acts on. Kata's idempotency key comes from it and
- * the request id, so a request id reused under a new scope is a new comment.
+ * The `writer` of the detail read the write acts on: its scope, actor and attention key. Kata's
+ * idempotency key comes from the scope and the request id, so a request id reused under a new
+ * scope is a new comment.
  */
-const scopeInput = z.string().min(1).max(64);
-
-/**
- * How long a write scope lives. Kata remembers an idempotency key for seven days, so retries of
- * a request id under one scope always fall inside that.
- */
-export const WRITE_SCOPE_LIFETIME_MS = 6 * 86_400_000;
+const writerInput = { scope: z.string().min(1).max(64), actor: z.string().min(1).max(200), attentionKey: z.string().min(1).max(200) };
 
 /** `null` (what `bb plugin rpc call` sends without an input file) reads the cache. */
 const viewInput = z.object({
@@ -194,13 +200,13 @@ export const rpcContract = defineRpcContract({
   },
   comment: {
     experimental_description: "Post a comment as the configured write actor on an item flagged for attention.",
-    input: z.object({ ref: refInput, body: bodyInput, requestId: requestIdInput, scope: scopeInput }).strict(),
+    input: z.object({ ref: refInput, body: bodyInput, requestId: requestIdInput, ...writerInput }).strict(),
     output: writeResultSchema,
   },
   resolve: {
     experimental_description: "Post a comment and clear the item's attention flag and message, only if the item has not changed since it was read.",
     input: z.object({
-      ref: refInput, body: bodyInput, requestId: requestIdInput, scope: scopeInput,
+      ref: refInput, body: bodyInput, requestId: requestIdInput, ...writerInput,
       /** The revision, attention value and message the user saw. */
       revision: z.number().int().nonnegative(), attention: z.string().min(1), message: z.string().nullable(),
     }).strict(),

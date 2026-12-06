@@ -257,7 +257,7 @@ export function TaskViewPage({ subPath }: PluginNavPanelProps) {
         </div>
       </div>
       {route.open ? <aside ref={detailRef} tabIndex={-1} aria-label="Item detail" className="flex min-h-0 w-full flex-col outline-none border-border bg-card @min-[900px]/page:w-[28rem] @min-[900px]/page:shrink-0 @min-[900px]/page:border-l">
-        <DetailPane key={route.open} itemRef={route.open} features={data?.features ?? null} onClose={close} onOpen={open} now={now} />
+        <DetailPane key={route.open} itemRef={route.open} onClose={close} onOpen={open} now={now} />
       </aside> : null}
     </div>
   </div>;

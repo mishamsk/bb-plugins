@@ -1,10 +1,10 @@
 import { experimental_useRpcQuery as useRpcQuery, Markdown, UrlLink, useRpc } from "@get-bb/plugin-sdk/app";
 import { useEffect, useId, useState } from "react";
-import { rpcContract, type Item, type TaskView, type WriteResult } from "../contract.ts";
+import { rpcContract, type Item, type Writer, type WriteResult } from "../contract.ts";
 import { ago, cx } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { ErrorBanner, IconButton, SkeletonRows } from "./primitives.tsx";
-import { sendBlock, writes, useWriteEntry } from "./draft.ts";
+import { scopeMoved, sendBlock, targetChange, targetOf, writes, useWriteEntry, type Target } from "./draft.ts";
 import { AttentionBadge, PriorityMark } from "./rows.tsx";
 
 
@@ -19,68 +19,88 @@ function Section({ title, aside, children }: { title: string; aside?: React.Reac
 }
 
 /**
- * Answer an item that needs attention. Comment posts as the write actor. Resolve first lists
- * exactly what it will write, then posts the comment and clears the attention value and message,
- * only if the item is still at the revision shown. The draft lives in the write store, so it
- * survives switching items and a retry reuses its request id.
+ * Answer an item that needs attention. Everything shown and sent comes from one detail read: the
+ * item and its writer (scope, actor, attention keys). Comment posts as that actor. Resolve first
+ * lists exactly what it will write and then acts on exactly that; when a newer read differs, the
+ * confirmation closes and says why. The draft lives in the write store, bound to the scope it was
+ * started under, so it survives switching items and a retry reuses its request id.
  */
-function Composer({ item, features, scope }: { item: Item; features: TaskView["features"]; scope: string }) {
+function Composer({ item, writer }: { item: Item; writer: Writer }) {
   const rpc = useRpc<typeof rpcContract>();
   const { draft, busy } = useWriteEntry(item.ref);
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<Target | null>(null);
+  const [closedWhy, setClosedWhy] = useState<string | null>(null);
   const fieldId = useId();
-  useEffect(() => { setConfirming(false); }, [item.ref]);
-  const actor = features.writeActor!;
-  const block = sendBlock(draft, scope);
+  useEffect(() => { setConfirming(null); setClosedWhy(null); }, [item.ref]);
+  const current = targetOf(writer, item);
+  const changed = confirming && busy !== "resolve" ? targetChange(confirming, current, writer.issue) : null;
+  useEffect(() => { if (changed) { setConfirming(null); setClosedWhy(changed); } }, [changed]);
+  const open = changed ? null : confirming;
+  const block = sendBlock(draft, writer.scope);
   const ready = draft.body.trim().length > 0 && busy === null && block === null;
+  const shown = { scope: writer.scope, actor: writer.actor, attentionKey: writer.attentionKey };
 
-  const send = (kind: "comment" | "resolve") => {
-    void writes.send(item.ref, kind, scope, ({ body, requestId }) => kind === "comment"
-      ? rpc.call("comment", { ref: item.ref, body, requestId, scope })
-      : rpc.call("resolve", { ref: item.ref, body, requestId, scope, revision: item.revision ?? 0, attention: item.attention!, message: item.attentionMessage }))
-      .finally(() => setConfirming(false));
+  const comment = () => {
+    setClosedWhy(null);
+    void writes.send(item.ref, "comment", shown.scope, ({ body, requestId }) => rpc.call("comment", { ref: item.ref, body, requestId, ...shown }));
   };
+  /** Acts on the confirmation's own values, which are what it showed. */
+  const resolve = (target: Target) => {
+    void writes.send(item.ref, "resolve", target.scope, ({ body, requestId }) => rpc.call("resolve", {
+      ref: item.ref, body, requestId, scope: target.scope, actor: target.actor, attentionKey: target.attentionKey,
+      revision: target.revision ?? 0, attention: target.attention!, message: target.message,
+    })).finally(() => setConfirming(null));
+  };
+  const button = "rounded-md px-3 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
   return <div className="mt-3 space-y-2">
     <label htmlFor={fieldId} className="flex items-center justify-between text-xs text-muted-foreground">
-      <span>Reply</span><span>Post as <code className="rounded bg-surface-recessed px-1 font-mono text-[11px] text-foreground">{actor}</code></span>
+      <span>Reply</span><span>Post as <code className="rounded bg-surface-recessed px-1 font-mono text-[11px] text-foreground">{writer.actor}</code></span>
     </label>
-    <textarea id={fieldId} value={draft.body} onChange={event => { writes.edit(item.ref, event.target.value); setConfirming(false); }} rows={3} maxLength={20_000}
+    <textarea id={fieldId} value={draft.body} onChange={event => { writes.edit(item.ref, event.target.value, writer.scope); setConfirming(null); }} rows={3} maxLength={20_000}
       placeholder="What should happen next?" disabled={busy !== null}
       className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" />
-    {block ? <div className="rounded-lg border border-warning/40 p-3 text-xs text-warning-text" role="group" aria-label="Check before sending">
+    {block === "moved" ? <div className="rounded-lg border border-warning/40 p-3 text-xs text-warning-text" role="group" aria-label="Check before sending">
+      <p>This reply was started before {scopeMoved(writer.issue)}. It now posts as <code className="font-mono">{writer.actor}</code>; nothing of it was posted before.</p>
+      <div className="mt-2 flex gap-2">
+        <button type="button" onClick={() => writes.keep(item.ref, writer.scope)} disabled={busy !== null} className={cx(button, "border border-border bg-card font-medium text-foreground hover:bg-surface-raised")}>Keep for the new settings</button>
+        <button type="button" onClick={() => writes.discard(item.ref)} disabled={busy !== null} className={cx(button, "text-muted-foreground hover:bg-surface-raised hover:text-foreground")}>Discard</button>
+      </div>
+    </div>
+      : block ? <div className="rounded-lg border border-warning/40 p-3 text-xs text-warning-text" role="group" aria-label="Check before sending">
       <p>{block === "mismatch"
         ? "An earlier version of this reply was already posted under the same request, so Kata will not take this text under it."
-        : "This reply may already be posted, and the Kata settings changed or the plugin restarted since, so sending it again would be a new request and could post it twice."}
+        : `This reply may already be posted, and since then ${scopeMoved(writer.issue)}, so sending it again would be a new request and could post it twice.`}
       {" "}Reload and check the comments, then start a new reply to send this text, or discard it.</p>
       <div className="mt-2 flex gap-2">
-        <button type="button" onClick={() => writes.startNew(item.ref)} disabled={busy !== null} className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Start a new reply</button>
-        <button type="button" onClick={() => writes.discard(item.ref)} disabled={busy !== null} className="rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-surface-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Discard</button>
+        <button type="button" onClick={() => writes.startNew(item.ref, writer.scope)} disabled={busy !== null} className={cx(button, "border border-border bg-card font-medium text-foreground hover:bg-surface-raised")}>Start a new reply</button>
+        <button type="button" onClick={() => writes.discard(item.ref)} disabled={busy !== null} className={cx(button, "text-muted-foreground hover:bg-surface-raised hover:text-foreground")}>Discard</button>
       </div>
     </div>
       : draft.sent === "unknown" ? <p className="text-[11px] text-muted-foreground">This reply may already be posted. Sending it again reuses the same request, so Kata posts it at most once.</p> : null}
-    {confirming ? <div className="rounded-lg border border-border bg-surface-recessed p-3 text-xs" role="group" aria-label="Confirm resolve">
+    {closedWhy && !open ? <p className="text-[11px] text-warning-text" role="status">{closedWhy}</p> : null}
+    {open ? <div className="rounded-lg border border-border bg-surface-recessed p-3 text-xs" role="group" aria-label="Confirm resolve">
       <p className="mb-2 font-medium text-foreground">Resolve writes this to Kata:</p>
       <ol className="list-decimal space-y-1 pl-4 text-muted-foreground">
-        <li>A comment on <code className="font-mono text-foreground">{item.ref}</code> as <code className="font-mono text-foreground">{actor}</code>.</li>
-        <li>Clear <code className="font-mono text-foreground">{features.attentionKey}</code> (now <code className="font-mono text-foreground">{item.attention}</code>), only if the item is still at revision {item.revision ?? "?"}.</li>
-        {features.attentionMessageKey ? <li>Clear <code className="font-mono text-foreground">{features.attentionMessageKey}</code>, if it is set, only if it still holds the value read.</li> : null}
+        <li>A comment on <code className="font-mono text-foreground">{item.ref}</code> as <code className="font-mono text-foreground">{open.actor}</code>.</li>
+        <li>Clear <code className="font-mono text-foreground">{open.attentionKey}</code> (now <code className="font-mono text-foreground">{open.attention}</code>), only if the item is still at revision {open.revision ?? "?"}.</li>
+        {open.attentionMessageKey ? <li>Clear <code className="font-mono text-foreground">{open.attentionMessageKey}</code>, if it is set, only if it still holds the value read.</li> : null}
       </ol>
       <p className="mt-2 text-muted-foreground">If the item changed since you opened it, nothing is cleared.</p>
       <div className="mt-3 flex gap-2">
-        <button type="button" onClick={() => send("resolve")} disabled={!ready}
-          className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
+        <button type="button" onClick={() => resolve(open)} disabled={!ready}
+          className={cx(button, "bg-primary font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50")}>
           {busy === "resolve" ? "Resolving…" : "Resolve"}
         </button>
-        <button type="button" onClick={() => setConfirming(false)} className="rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-surface-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Cancel</button>
+        <button type="button" onClick={() => setConfirming(null)} className={cx(button, "text-muted-foreground hover:bg-surface-raised hover:text-foreground")}>Cancel</button>
       </div>
     </div> : <div className="flex flex-wrap gap-2">
-      <button type="button" onClick={() => send("comment")} disabled={!ready}
-        className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
+      <button type="button" onClick={comment} disabled={!ready}
+        className={cx(button, "border border-border bg-card font-medium text-foreground hover:bg-surface-raised disabled:opacity-50")}>
         {busy === "comment" ? "Posting…" : "Comment"}
       </button>
-      <button type="button" onClick={() => setConfirming(true)} disabled={!ready}
-        className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
+      <button type="button" onClick={() => { setClosedWhy(null); setConfirming(current); }} disabled={!ready}
+        className={cx(button, "bg-primary font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50")}>
         Resolve…
       </button>
     </div>}
@@ -108,8 +128,8 @@ function WriteOutcome({ itemRef }: { itemRef: string }) {
 }
 
 /** One item: header, attention with the composer, body, comments, links and recent activity. */
-export function DetailPane({ itemRef, features, onClose, onOpen, now }: {
-  itemRef: string; features: TaskView["features"] | null; onClose: () => void; onOpen: (ref: string) => void; now: number;
+export function DetailPane({ itemRef, onClose, onOpen, now }: {
+  itemRef: string; onClose: () => void; onOpen: (ref: string) => void; now: number;
 }) {
   const query = useRpcQuery({ contract: rpcContract, method: "detail", input: { ref: itemRef, refresh: false } });
   const detail = query.data;
@@ -150,7 +170,7 @@ export function DetailPane({ itemRef, features, onClose, onOpen, now }: {
         {item.attention ? <section className="mx-5 mb-4 rounded-xl border border-destructive/40 bg-surface-destructive/60 p-4">
           <div className="flex flex-wrap items-center gap-2"><AttentionBadge value={item.attention} /><span className="text-[11px] text-muted-foreground">revision {item.revision ?? "?"}</span></div>
           <p className="mt-2 text-sm font-medium leading-snug text-foreground">{item.attentionMessage ?? "Flagged without a message."}</p>
-          {features?.writeActor && detail?.writeScope && item.status !== "closed" ? <Composer item={item} features={features} scope={detail.writeScope} />
+          {detail?.writer && item.status !== "closed" ? <Composer item={item} writer={detail.writer} />
             : <p className="mt-2 text-xs text-muted-foreground">Read-only: set <code className="font-mono">writeActor</code> to answer from here.</p>}
         </section> : null}
         {item.blockedBy.length > 0 ? <Section title="Blocked by">
