@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+Author: @mishamsk
+
+- On a phone the card modal's header starts right of bb's sidebar button, and on wider screens the modal starts below that button's row, so the button no longer covers the card's ref and title.
+
 ## 0.4.0
 
 Author: @mishamsk

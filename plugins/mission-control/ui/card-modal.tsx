@@ -152,12 +152,16 @@ export function CardModal({ entry, links, onClose, onReplied }: {
   const url = item?.url ?? entry.url;
   const cardHref = links.card?.(entry.ref) ?? null;
 
-  return <div className="fixed inset-0 z-50 flex items-stretch justify-center sm:items-center sm:p-6">
+  // bb draws its sidebar button in a fixed row at the window's top left (the safe-area insets
+  // plus --bb-app-chrome-row-height square). The modal keeps clear of it by layout, not by
+  // stacking: on a phone the header starts right of that square; on wider screens the dialog
+  // starts below its row.
+  return <div className="fixed inset-0 z-50 flex items-stretch justify-center sm:items-center sm:p-6 sm:pt-[calc(env(safe-area-inset-top)+var(--bb-app-chrome-row-height,3rem))]">
     <div aria-hidden className="absolute inset-0 bg-background/70 backdrop-blur-[2px]" onClick={onClose} />
     <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
       onKeyDown={onKeyDown}
-      className="relative flex h-full w-full flex-col bg-card outline-none pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] sm:h-auto sm:max-h-[min(90vh,64rem)] sm:max-w-3xl sm:rounded-xl sm:border sm:border-border sm:pb-0 sm:pt-0 sm:shadow-2xl">
-      <header className="flex items-start gap-2 border-b border-border px-5 py-3">
+      className="relative flex h-full w-full flex-col bg-card outline-none pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] sm:h-auto sm:max-h-[min(90vh,64rem,calc(100dvh-env(safe-area-inset-top)-var(--bb-app-chrome-row-height,3rem)-1.5rem))] sm:max-w-3xl sm:rounded-xl sm:border sm:border-border sm:pb-0 sm:pt-0 sm:shadow-2xl">
+      <header className="flex items-start gap-2 border-b border-border py-3 pl-[calc(env(safe-area-inset-left)+var(--bb-app-chrome-row-height,3rem)+0.5rem)] pr-5 sm:pl-5">
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-x-2 font-mono text-[11px] text-muted-foreground">
             <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-foreground">Decision</span>
