@@ -51,10 +51,16 @@ export function maskEmails(text: string): string {
   return text.replace(EMAIL, EMAIL_MASK);
 }
 
-/** A stable key for the page that does not expose the provider's account key. */
-const opaqueKey = (key: string) => createHash("sha256").update(key).digest("hex").slice(0, 16);
+/**
+ * A stable key for the page that does not expose what it is derived from. The salt is random per
+ * installation, so a key cannot be matched against a guessed email or account key.
+ */
+const opaqueKey = (salt: string, key: string) => createHash("sha256").update(`${salt}\0${key}`).digest("hex").slice(0, 16);
 
-const machineOf = (resource: Resource) => resource.scope?.hostName ?? resource.scope?.label ?? null;
+const UNKNOWN_MACHINE = "unknown machine";
+/** The machine's bb name: the resource's own, else bb's name for its host id. Never a resource id. */
+const machineOf = (resource: Resource, hostNames: ReadonlyMap<string, string>) => resource.scope?.hostName
+  ?? (resource.scope?.hostId ? hostNames.get(resource.scope.hostId) : undefined) ?? resource.scope?.label ?? null;
 
 /**
  * Whether usage is read for `resource`. Entries for its provider win over entries for every
@@ -79,14 +85,7 @@ function unmatchedEntries(resources: readonly Resource[], machines: readonly Usa
     .map(entry => maskEmails(entry.valid ? `usageMachines: "${entry.raw}" matches no machine` : `usageMachines: "${entry.raw}" is not valid`));
 }
 
-const accountKeyOf = (reading: Reading) => reading.result?.accountKey ?? reading.resource.accountKey ?? null;
-/** The account email, hashed: used only to match readings and never returned. */
-const emailOf = (reading: Reading) => {
-  const email = reading.result?.usage.accountEmail?.trim().toLowerCase();
-  return email ? opaqueKey(`email:${email}`) : null;
-};
 const isOk = (reading: Reading) => reading.result?.usage.status === "ok";
-const machineName = (reading: Reading) => maskEmails(machineOf(reading.resource) ?? reading.resource.id);
 const messageOf = (reading: Reading) => {
   const usage = reading.result?.usage;
   const message = reading.error ?? usage?.message ?? (usage ? STATUS_MESSAGE[usage.status] ?? null : null);
@@ -98,61 +97,92 @@ const labelOf = (resource: Resource) => {
 };
 
 /**
- * Merge readings into one card per account. Readings join a card only on a confirmed identity:
- * the same account key, or else the same account email. The best reading wins, every machine is
- * listed, and machines whose reading failed are noted on a successful card. A failed reading with
- * no identity becomes a provider notice, never part of another account's card.
+ * A reading's account identity. The account read (GET) wins over the listed one (LIST); a GET key
+ * that differs from the LIST key leaves the reading unidentified. A key known only from LIST is
+ * `listed`: it is dropped later when the reading's email contradicts that key's card.
  */
-export function mergeReadings(readings: readonly Reading[]): Pick<ProviderUsage, "accounts" | "notices"> {
-  const cards = new Map<string, { provider: string; emails: Set<string>; readings: Reading[] }>();
-  const add = (key: string, reading: Reading) => {
+type Identity = { key: string | null; listed: boolean; email: string | null; conflict: boolean };
+function identityOf(reading: Reading, salt: string): Identity {
+  const getKey = reading.result?.accountKey ?? null;
+  const listKey = reading.resource.accountKey ?? null;
+  const address = reading.result?.usage.accountEmail?.trim().toLowerCase();
+  const email = address ? opaqueKey(salt, `email:${address}`) : null;
+  if (getKey && listKey && getKey !== listKey) return { key: null, listed: false, email: null, conflict: true };
+  return { key: getKey ?? listKey, listed: !getKey && Boolean(listKey), email, conflict: false };
+}
+
+type Card = { provider: string; emails: Set<string>; readings: Reading[] };
+
+/**
+ * Merge readings into one card per account. A reading joins a card only on an unambiguous
+ * identity: the same account key, or, without a key, the same email when exactly one card has it.
+ * A successful reading with an ambiguous identity gets its own card; a failed one becomes a
+ * provider notice, never part of another account's card.
+ */
+export function mergeReadings(readings: readonly Reading[], salt: string, hostNames: ReadonlyMap<string, string> = new Map()): Pick<ProviderUsage, "accounts" | "notices"> {
+  const cards = new Map<string, Card>();
+  const notices: ProviderUsage["notices"] = [];
+  const machine = (reading: Reading) => maskEmails(machineOf(reading.resource, hostNames) ?? UNKNOWN_MACHINE);
+  const add = (key: string, reading: Reading, identity: Identity) => {
     const card = cards.get(key) ?? { provider: reading.resource.providerId, emails: new Set<string>(), readings: [] };
     card.readings.push(reading);
-    const email = emailOf(reading);
-    if (email) card.emails.add(email);
+    if (identity.email) card.emails.add(identity.email);
     cards.set(key, card);
   };
-  const notices: ProviderUsage["notices"] = [];
-  const keyed = readings.filter(reading => accountKeyOf(reading));
-  for (const reading of keyed) add(`${reading.resource.providerId}:${accountKeyOf(reading)}`, reading);
-  for (const reading of readings.filter(reading => !accountKeyOf(reading))) {
-    const provider = reading.resource.providerId;
-    const email = emailOf(reading);
-    if (email) {
-      const matches = [...cards].filter(([, card]) => card.provider === provider && card.emails.has(email));
-      // An email shared by several accounts (say, personal and team) does not say which one this is.
-      if (matches.length === 1) add(matches[0]![0], reading);
-      else if (matches.length === 0) add(`${provider}:${email}`, reading);
-      else notices.push(noticeOf(reading));
-    } else if (isOk(reading)) add(`${reading.pluginId}:${reading.resource.id}`, reading);
-    else notices.push(noticeOf(reading));
+  const alone = (reading: Reading) => {
+    if (isOk(reading)) add(`resource:${reading.pluginId}:${reading.resource.id}`, reading, { key: null, listed: false, email: null, conflict: false });
+    else notices.push({ providerId: maskEmails(reading.resource.providerId), label: labelOf(reading.resource), machine: machine(reading), message: messageOf(reading) });
+  };
+  const identified = readings.map(reading => ({ reading, identity: identityOf(reading, salt) }));
+  const keyOf = (reading: Reading, identity: Identity) => `key:${reading.resource.providerId}:${identity.key}`;
+  // Keys confirmed by the account read first, so a listed key is checked against their emails.
+  for (const { reading, identity } of identified) if (identity.key && !identity.listed) add(keyOf(reading, identity), reading, identity);
+  const unkeyed: typeof identified = [];
+  for (const entry of identified) {
+    const { reading, identity } = entry;
+    if (identity.conflict) alone(reading);
+    else if (identity.key && identity.listed) {
+      const card = cards.get(keyOf(reading, identity));
+      const contradicts = identity.email && card && card.emails.size > 0 && !card.emails.has(identity.email);
+      if (contradicts) alone(reading);
+      else add(keyOf(reading, identity), reading, identity);
+    } else if (!identity.key) unkeyed.push(entry);
   }
+  for (const { reading, identity } of unkeyed) {
+    if (!identity.email) { alone(reading); continue; }
+    const matches = [...cards].filter(([, card]) => card.provider === reading.resource.providerId && card.emails.has(identity.email!));
+    if (matches.length === 1) add(matches[0]![0], reading, identity);
+    else if (matches.length === 0) add(`email:${reading.resource.providerId}:${identity.email}`, reading, identity);
+    else alone(reading);
+  }
+
+  const seen = new Map<string, number>();
   const accounts = [...cards].map(([key, { readings: group }]): UsageAccount => {
     const best = [...group].sort((a, b) => score(b) - score(a))[0]!;
     const usage = best.result?.usage;
+    const base = labelOf(best.resource);
+    // Several accounts of one provider are told apart by number, never by an identifier.
+    const index = (seen.get(base) ?? 0) + 1;
+    seen.set(base, index);
     return {
-      key: opaqueKey(key),
+      key: opaqueKey(salt, key),
       providerId: maskEmails(best.resource.providerId),
-      label: labelOf(best.resource),
+      label: index > 1 ? `${base} · account ${index}` : base,
       planLabel: usage?.planLabel ? maskEmails(usage.planLabel) : null,
       status: usage?.status ?? "error",
       message: messageOf(best),
       windows: usage?.status === "ok" ? (usage.windows ?? []).map(window => ({
         // Provider-supplied ids are hashed and other strings masked: none may carry an email.
-        id: opaqueKey(window.id), label: maskEmails(window.label), kind: maskEmails(window.kind),
+        id: opaqueKey(salt, window.id), label: maskEmails(window.label), kind: maskEmails(window.kind),
         usedPercent: window.usedPercent ?? null, resetsAt: window.resetsAt ?? null,
       })) : [],
-      machines: [...new Set(group.map(reading => machineOf(reading.resource)).filter((name): name is string => Boolean(name)).map(maskEmails))],
-      // Only noted beside a successful reading; a failed card already says it failed.
-      failures: isOk(best) ? group.filter(reading => !isOk(reading)).map(reading => ({ machine: machineName(reading), message: messageOf(reading) })) : [],
+      machines: [...new Set(group.map(machine))],
+      // Every failed machine with its own diagnostic, on a successful card and a failed one alike.
+      failures: group.filter(reading => !isOk(reading)).map(reading => ({ machine: machine(reading), message: messageOf(reading) })),
       observedAt: best.result?.observedAt ?? null,
     };
   });
   return { accounts, notices };
-}
-
-function noticeOf(reading: Reading): ProviderUsage["notices"][number] {
-  return { providerId: maskEmails(reading.resource.providerId), label: labelOf(reading.resource), machine: machineName(reading), message: messageOf(reading) };
 }
 
 /** Rank readings: a successful one first, then the most recently observed. */
@@ -162,7 +192,8 @@ function score(reading: Reading): number {
 }
 
 /** Read every account, on the configured machines, from each plugin that publishes the provider-usage contract. */
-export async function readProviderUsage(sdk: Sdk, refresh: boolean, signal: AbortSignal, machines: readonly UsageMachine[] = []): Promise<ProviderUsage> {
+export async function readProviderUsage(sdk: Sdk, options: { refresh: boolean; signal: AbortSignal; machines: readonly UsageMachine[]; salt: string }): Promise<ProviderUsage> {
+  const { refresh, signal, machines, salt } = options;
   const errors: string[] = [];
   const methods = await sdk.plugins.experimental_discoverRpc({ method: LIST, signal });
   const pluginIds = [...new Set(methods.map(method => method.pluginId))];
@@ -186,5 +217,16 @@ export async function readProviderUsage(sdk: Sdk, refresh: boolean, signal: Abor
       return { pluginId, resource, result: null, error: error instanceof Error ? error.message : String(error) };
     }
   });
-  return { ...mergeReadings(readings), errors, filteredOut: all.length - selected.length, fetchedAt: Date.now() };
+  return { ...mergeReadings(readings, salt, await hostNamesFor(sdk, selected.map(({ resource }) => resource))), errors, filteredOut: all.length - selected.length, fetchedAt: Date.now() };
+}
+
+/** bb's names for hosts that resources name only by id; empty when bb cannot be asked. */
+async function hostNamesFor(sdk: Sdk, resources: readonly Resource[]): Promise<Map<string, string>> {
+  if (!resources.some(resource => resource.scope?.hostId && !resource.scope.hostName)) return new Map();
+  try {
+    const hosts = await sdk.hosts.list() as { id: string; name?: string | null }[];
+    return new Map(hosts.filter(host => host.name).map(host => [host.id, host.name!]));
+  } catch {
+    return new Map();
+  }
 }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -58,20 +59,29 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
             { id: "one-beta", accountKey: "acct-1", providerId: "one", label: "One", scope: { kind: "host", hostName: "Beta" } },
             { id: "one-gamma", accountKey: null, providerId: "one", label: "someone@example.com", scope: { kind: "host", hostName: "Gamma" } },
             { id: "one-delta", accountKey: null, providerId: "one", label: "One", scope: { kind: "host", hostName: "Delta" } },
+            { id: "one-eta", accountKey: null, providerId: "one", label: "One", scope: { kind: "host", hostName: "Eta" } },
             { id: "one-epsilon", accountKey: null, providerId: "one", label: "One", scope: { kind: "host", hostName: "Epsilon" } },
+            { id: "one-theta", accountKey: "acct-1", providerId: "one", label: "One", scope: { kind: "host", hostName: "Theta" } },
+            { id: "one-iota", accountKey: "acct-1", providerId: "one", label: "One", scope: { kind: "host", hostName: "Iota" } },
+            { id: "one:acct-1:zeta", accountKey: null, providerId: "one", label: "One", scope: { kind: "host", hostId: "host_z" } },
             { id: "two-alpha", accountKey: "acct-2", providerId: "two", label: "Two", scope: { kind: "host", hostId: "host_a", hostName: "Alpha" } },
           ] };
-          if (input.resourceId === "one-gamma") {
-            return { accountKey: null, observedAt: null, usage: { status: "unauthenticated", plan: null, accountEmail: "someone@example.com", planLabel: null,
+          const failed = (accountEmail: string | null, message: string) => ({ accountKey: null, observedAt: null, usage: { status: "error", plan: null, planLabel: "Pro", message, accountEmail } });
+          const ok = (accountKey: string, observedAt: number) => ({ accountKey, observedAt, usage: { status: "ok", plan: null, accountEmail: "someone@example.com", planLabel: "Team",
+            windows: [{ kind: "weekly", id: "weekly:someone@example.com", label: "Weekly", usedPercent: observedAt / 100, resetsAt: "2026-01-09T00:00:00Z", model: null, cost: null }] } });
+          switch (input.resourceId) {
+            case "one-alpha": return ok("acct-1", 2000);
+            case "one-gamma": return { accountKey: null, observedAt: null, usage: { status: "unauthenticated", plan: null, accountEmail: "someone@example.com", planLabel: null,
               message: "Sign in again as someone@example.com" } };
+            case "one-delta": return failed("other@example.com", "Could not read plan usage");
+            case "one-eta": return failed("other@example.com", "Timed out");
+            case "one-epsilon": return failed(null, "Could not read plan usage");
+            case "one-theta": return ok("acct-9", 3000);
+            case "one-iota": return failed("stranger@example.com", "Signed out");
+            case "one:acct-1:zeta": return failed(null, "Could not read plan usage");
+            case "two-alpha": return ok("acct-2", 1000);
+            default: return ok("acct-1", 1000);
           }
-          if (input.resourceId === "one-delta" || input.resourceId === "one-epsilon") {
-            return { accountKey: null, observedAt: null, usage: { status: "error", plan: null, planLabel: "Pro", message: "Could not read plan usage",
-              accountEmail: input.resourceId === "one-delta" ? "other@example.com" : null } };
-          }
-          const observedAt = input.resourceId === "one-alpha" ? 2000 : 1000;
-          return { accountKey: input.resourceId === "two-alpha" ? "acct-2" : "acct-1", observedAt, usage: { status: "ok", plan: null, accountEmail: "someone@example.com", planLabel: "Team",
-            windows: [{ kind: "weekly", id: "weekly:someone@example.com", label: "Weekly", usedPercent: observedAt / 100, resetsAt: "2026-01-09T00:00:00Z", model: null, cost: null }] } };
         },
       },
     },
@@ -132,16 +142,28 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.ok(nowCalls.some(call => call.args.includes("--cursor")));
 
   const usage = await harness.behavior.callRpc("providerUsage", { refresh: true }) as ProviderUsage;
-  // One card per account. A failed reading without an account key joins the card with the same
-  // email (Gamma), gets its own card with another email (Delta), and is a notice with none (Epsilon).
+  // One card per account, joined only on an unambiguous identity:
+  // - Gamma has no key but the email of exactly one card, so it joins that card.
+  // - Delta and Eta share another email: a card of their own, with each machine's diagnostic.
+  // - Theta's account read names another key than its listing: a successful reading gets its own card.
+  // - Iota is listed under acct-1 but reads another email, Epsilon and the unnamed host name nothing: notices.
   const cards = (value: ProviderUsage) => value.accounts.map(account => [account.label, account.status, account.machines, account.failures.map(failure => failure.machine), account.windows.map(window => window.usedPercent)]);
   assert.deepEqual(cards(usage), [
     ["One", "ok", ["Alpha", "Beta", "Gamma"], ["Gamma"], [20]],
     ["Two", "ok", ["Alpha"], [], [10]],
-    ["One", "error", ["Delta"], [], []],
+    ["One · account 2", "ok", ["Theta"], [], [30]],
+    ["One · account 3", "error", ["Delta", "Eta"], ["Delta", "Eta"], []],
   ]);
   assert.equal(usage.accounts[0]!.failures[0]!.message, "Sign in again as [email]");
-  assert.deepEqual(usage.notices, [{ providerId: "one", label: "One", machine: "Epsilon", message: "Could not read plan usage" }]);
+  assert.deepEqual(usage.accounts[3]!.failures.map(failure => failure.message), ["Could not read plan usage", "Timed out"]);
+  assert.deepEqual(usage.notices.map(notice => [notice.machine, notice.message]), [
+    ["Iota", "Signed out"], ["Epsilon", "Could not read plan usage"], ["unknown machine", "Could not read plan usage"],
+  ]);
+  // Keys are salted per installation, so none matches a hash of a guessed account key.
+  const salt = await bb.storage.kv.get<string>("usage-salt");
+  assert.equal(salt?.length, 32);
+  const unsalted = createHash("sha256").update("key:one:acct-1").digest("hex").slice(0, 16);
+  assert.ok(!usage.accounts.some(account => account.key === unsalted));
   assert.ok(!JSON.stringify(usage).includes("@") && !JSON.stringify(usage).includes("acct-1"));
   assert.ok(usageCalls.filter(call => call.method.endsWith("getResource")).every(call => (call.input as { refresh: boolean }).refresh));
   // usageMachines limits one provider to its listed machines, by name or id, and leaves the others alone.
@@ -153,7 +175,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   // An entry that matches nothing is reported; one that selects no machine of a provider hides it.
   await harness.behavior.setSettings({ usageMachines: "host_a,nowhere" });
   const selected = await harness.behavior.callRpc("providerUsage", { refresh: false }) as ProviderUsage;
-  assert.deepEqual([cards(selected).map(card => card[0]), selected.errors, selected.filteredOut], [["Two"], ['usageMachines: "nowhere" matches no machine'], 5]);
+  assert.deepEqual([cards(selected).map(card => card[0]), selected.errors, selected.filteredOut], [["Two"], ['usageMachines: "nowhere" matches no machine'], 9]);
   await assert.rejects(harness.behavior.setSettings({ usageMachines: "one:" }));
   // A read still running when usageMachines changes answers with the new selection.
   let open!: () => void;

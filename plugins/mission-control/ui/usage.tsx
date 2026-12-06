@@ -38,11 +38,16 @@ function AccountCard({ account, now }: { account: UsageAccount; now: number }) {
     </div>
     {ok && account.windows.length > 0
       ? <div className="grid gap-x-6 gap-y-3 @min-[24rem]/usage:grid-cols-2 @min-[38rem]/usage:grid-cols-3">{account.windows.map(window => <UsageMeter key={window.id} window={window} now={now} />)}</div>
+      : !ok && account.failures.length > 1
+      ? <ul className="space-y-1">{account.failures.map((failure, index) => <li key={index} className="flex items-start gap-1.5 text-xs text-muted-foreground">
+        <Glyph name="slash" className="mt-0.5 size-3.5 shrink-0" />
+        <span className="min-w-0"><span className="text-foreground">{failure.machine}</span>: {failure.message ?? "Usage could not be read."}</span>
+      </li>)}</ul>
       : <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <Glyph name={ok ? "info" : "slash"} className="size-3.5" />
         {ok ? "This plan reports no usage limits." : account.message ?? "Usage could not be read."}
       </p>}
-    {account.failures.length > 0
+    {ok && account.failures.length > 0
       ? <p className="truncate text-[11px] text-muted-foreground" title={account.failures.map(failure => `${failure.machine}: ${failure.message ?? "could not be read"}`).join("\n")}>
         Could not read on {account.failures.map(failure => failure.machine).join(", ")}
       </p>
@@ -69,7 +74,7 @@ export function UsagePanel({ data, isLoading, error, now, onRetry }: { data: Pro
         : <ul className="divide-y divide-border">{data.accounts.map(account => <AccountCard key={account.key} account={account} now={now} />)}</ul>}
       {data.notices.length > 0
         ? <ul className={cx("space-y-1 px-4 py-3", data.accounts.length > 0 && "border-t border-border")}>
-          {data.notices.map(notice => <li key={`${notice.providerId}:${notice.machine}`} className="flex items-start gap-1.5 text-[11px] text-muted-foreground">
+          {data.notices.map((notice, index) => <li key={index} className="flex items-start gap-1.5 text-[11px] text-muted-foreground">
             <Glyph name="slash" className="mt-px size-3 shrink-0" />
             <span className="min-w-0">{notice.label} could not read on {notice.machine}{notice.message ? `: ${notice.message}` : ""}</span>
           </li>)}

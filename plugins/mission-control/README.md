@@ -12,11 +12,13 @@ One page in BB's navigation for what is in flight and what needs you:
   badge shows the count.
 - **Counters**: ideas waiting for triage and decay candidates.
 - **Usage**: provider usage windows for each account, merged across machines
-  into one card per account. A machine whose reading fails joins an account's
-  card only when it reports the same account key or account email, and the card
-  notes it. A failure that names no account is listed as a notice for its
-  provider. Email addresses in provider labels and messages are masked, and
-  account emails are compared only as hashes on the bb server.
+  into one card per account. A reading joins a card only on an unambiguous
+  identity: the same account key, or, without one, the same account email when
+  exactly one card has it. A failure that cannot be placed is listed as a notice
+  for its provider, and several accounts of one provider are numbered. Email
+  addresses in provider labels and messages are masked, account emails are
+  compared only as hashes on the bb server, and card keys are salted per
+  installation.
 - **Disk**: free space on each of your machines, collected through Rex and dysk.
 
 Each widget loads on its own, so a slow Kata or Rex call never holds up the

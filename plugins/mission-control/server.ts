@@ -13,6 +13,7 @@ import { readProviderUsage } from "./usage.ts";
 const LAST_SNAPSHOT_KEY = "last-snapshot";
 const DISK_CACHE_KEY = "disk-cache";
 const INSTALLATION_KEY = "installation-id";
+const USAGE_SALT_KEY = "usage-salt";
 const SUGGESTIONS_TTL_MS = 5 * 60_000;
 const KATA_CONCURRENCY = 4;
 /** The least time one board read may take; three kata timeouts when that is longer. */
@@ -114,6 +115,12 @@ export default async function plugin(bb: BbPluginApi) {
     await bb.storage.kv.set(INSTALLATION_KEY, installationId);
   }
   const rexSessions = new RexSessions(installationId);
+  // Salts the usage keys the page sees, so none can be matched against a guessed email or account key.
+  let usageSalt = await bb.storage.kv.get<string>(USAGE_SALT_KEY);
+  if (!usageSalt) {
+    usageSalt = randomBytes(16).toString("hex");
+    await bb.storage.kv.set(USAGE_SALT_KEY, usageSalt);
+  }
   const readConfig = async () => parseConfig(await settings.get());
   const kataConnections = new KataConnections();
   const invalidate = (list: string[]) => { if (!lifetime.signal.aborted) bb.rpc.experimental_invalidate(list); };
@@ -300,7 +307,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   const usage = cachedLoader({
-    load: (force, run) => readProviderUsage(bb.sdk, force, run.signal, run.config.usageMachines),
+    load: (force, run) => readProviderUsage(bb.sdk, { refresh: force, signal: run.signal, machines: run.config.usageMachines, salt: usageSalt }),
     scopeOf: config => hash(config.usageMachines), isCurrent,
     onExpire: () => invalidate([tags.usage]),
   });
