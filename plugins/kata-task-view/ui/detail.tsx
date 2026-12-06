@@ -4,7 +4,7 @@ import { rpcContract, type Item, type TaskView, type WriteResult } from "../cont
 import { ago, cx } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { ErrorBanner, IconButton, SkeletonRows } from "./primitives.tsx";
-import { writes, useWriteEntry } from "./draft.ts";
+import { sendBlock, writes, useWriteEntry } from "./draft.ts";
 import { AttentionBadge, PriorityMark } from "./rows.tsx";
 
 
@@ -24,14 +24,15 @@ function Section({ title, aside, children }: { title: string; aside?: React.Reac
  * only if the item is still at the revision shown. The draft lives in the write store, so it
  * survives switching items and a retry reuses its request id.
  */
-function Composer({ item, features }: { item: Item; features: TaskView["features"] }) {
+function Composer({ item, features, now }: { item: Item; features: TaskView["features"]; now: number }) {
   const rpc = useRpc<typeof rpcContract>();
   const { draft, busy } = useWriteEntry(item.ref);
   const [confirming, setConfirming] = useState(false);
   const fieldId = useId();
   useEffect(() => { setConfirming(false); }, [item.ref]);
   const actor = features.writeActor!;
-  const ready = draft.body.trim().length > 0 && busy === null;
+  const block = sendBlock(draft, now);
+  const ready = draft.body.trim().length > 0 && busy === null && block === null;
 
   const send = (kind: "comment" | "resolve") => {
     void writes.send(item.ref, kind, ({ body, requestId }) => kind === "comment"
@@ -47,7 +48,17 @@ function Composer({ item, features }: { item: Item; features: TaskView["features
     <textarea id={fieldId} value={draft.body} onChange={event => { writes.edit(item.ref, event.target.value); setConfirming(false); }} rows={3} maxLength={20_000}
       placeholder="What should happen next?" disabled={busy !== null}
       className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" />
-    {draft.sent === "unknown" ? <p className="text-[11px] text-muted-foreground">This reply may already be posted. Sending it again reuses the same request, so Kata posts it at most once.</p> : null}
+    {block ? <div className="rounded-lg border border-warning/40 p-3 text-xs text-warning-text" role="group" aria-label="Check before sending">
+      <p>{block === "mismatch"
+        ? "An earlier version of this reply was already posted under the same request, so Kata will not take this text under it."
+        : "This reply may already be posted, and Kata keeps its record of the request for only seven days, so sending it again could post it twice."}
+      {" "}Reload and check the comments, then start a new reply to send this text, or discard it.</p>
+      <div className="mt-2 flex gap-2">
+        <button type="button" onClick={() => writes.startNew(item.ref)} disabled={busy !== null} className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Start a new reply</button>
+        <button type="button" onClick={() => writes.discard(item.ref)} disabled={busy !== null} className="rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-surface-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Discard</button>
+      </div>
+    </div>
+      : draft.sent === "unknown" ? <p className="text-[11px] text-muted-foreground">This reply may already be posted. Sending it again reuses the same request, so Kata posts it at most once.</p> : null}
     {confirming ? <div className="rounded-lg border border-border bg-surface-recessed p-3 text-xs" role="group" aria-label="Confirm resolve">
       <p className="mb-2 font-medium text-foreground">Resolve writes this to Kata:</p>
       <ol className="list-decimal space-y-1 pl-4 text-muted-foreground">
@@ -139,7 +150,7 @@ export function DetailPane({ itemRef, features, onClose, onOpen, now }: {
         {item.attention ? <section className="mx-5 mb-4 rounded-xl border border-destructive/40 bg-surface-destructive/60 p-4">
           <div className="flex flex-wrap items-center gap-2"><AttentionBadge value={item.attention} /><span className="text-[11px] text-muted-foreground">revision {item.revision ?? "?"}</span></div>
           <p className="mt-2 text-sm font-medium leading-snug text-foreground">{item.attentionMessage ?? "Flagged without a message."}</p>
-          {features?.writeActor && item.status !== "closed" ? <Composer item={item} features={features} />
+          {features?.writeActor && item.status !== "closed" ? <Composer item={item} features={features} now={now} />
             : <p className="mt-2 text-xs text-muted-foreground">Read-only: set <code className="font-mono">writeActor</code> to answer from here.</p>}
         </section> : null}
         {item.blockedBy.length > 0 ? <Section title="Blocked by">

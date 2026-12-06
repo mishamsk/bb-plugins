@@ -10,11 +10,24 @@ export type Draft = {
   requestId: string;
   /** What the sends under this request id did so far: none yet, certainly nothing, or maybe posted. */
   sent: "never" | "no" | "unknown";
+  /** When the first send under this request id started (ms since epoch). */
+  firstSentAt: number | null;
+  /**
+   * Why sending again needs you to check first: Kata no longer remembers the request (so a retry
+   * could post twice), or it holds an earlier version of the reply under this request.
+   */
+  reconcile: "expired" | "mismatch" | null;
 };
+
+/**
+ * Kata remembers an idempotency key for seven days. A retry after that could post the reply a
+ * second time, so retries stop a day early, counted from the first send.
+ */
+export const RETRY_WINDOW_MS = 6 * 86_400_000;
 
 export const newRequestId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9-]/g, "").slice(0, 64);
 
-export const newDraft = (requestId = newRequestId()): Draft => ({ body: "", requestId, sent: "never" });
+export const newDraft = (requestId = newRequestId(), body = ""): Draft => ({ body, requestId, sent: "never", firstSentAt: null, reconcile: null });
 
 /**
  * The text changed. The request id stays, unless a send under it certainly posted nothing: only
@@ -22,12 +35,22 @@ export const newDraft = (requestId = newRequestId()): Draft => ({ body: "", requ
  * can never post two comments from one draft.
  */
 export function editDraft(draft: Draft, body: string, nextId = newRequestId): Draft {
-  if (draft.sent === "no" && body !== draft.body) return { body, requestId: nextId(), sent: "never" };
+  if (draft.sent === "no" && body !== draft.body) return newDraft(nextId(), body);
   return { ...draft, body };
 }
 
+/** Why the draft cannot be sent as it is, or null. */
+export function sendBlock(draft: Draft, now: number): Draft["reconcile"] {
+  if (draft.reconcile) return draft.reconcile;
+  if (draft.sent === "unknown" && draft.firstSentAt !== null && now - draft.firstSentAt >= RETRY_WINDOW_MS) return "expired";
+  return null;
+}
+
 /** A send finished. A posted comment consumes the draft: the next reply is a new, empty draft. */
-export function settleDraft(draft: Draft, posted: WriteResult["posted"], nextId = newRequestId): Draft {
+export function settleDraft(draft: Draft, result: Pick<WriteResult, "posted" | "mismatch">, nextId = newRequestId): Draft {
+  // An earlier version of this reply was posted under its request id; you check before going on.
+  if (result.mismatch) return { ...draft, sent: "unknown", reconcile: "mismatch" };
+  const { posted } = result;
   if (posted === "yes") return newDraft(nextId());
   if (posted === "unknown" || draft.sent === "unknown") return { ...draft, sent: "unknown" };
   return { ...draft, sent: "no" };
@@ -52,6 +75,9 @@ const update = (ref: string, change: (entry: WriteEntry) => WriteEntry) => {
   for (const listener of listeners) listener();
 };
 
+/** The entry outside React, for tests. */
+export const readWriteEntry = (ref: string): WriteEntry => entryOf(ref);
+
 export function useWriteEntry(ref: string): WriteEntry {
   return useSyncExternalStore(subscribe, () => entryOf(ref));
 }
@@ -59,19 +85,25 @@ export function useWriteEntry(ref: string): WriteEntry {
 export const writes = {
   edit: (ref: string, body: string) => update(ref, entry => ({ ...entry, draft: editDraft(entry.draft, body) })),
   dismiss: (ref: string) => update(ref, entry => ({ ...entry, result: null })),
-  /** Send the draft once; a second send while one is in flight is ignored. */
-  async send(ref: string, kind: "comment" | "resolve", call: (draft: Draft) => Promise<WriteResult>) {
+  /** After you checked the comments: the same text as a new reply, under a new request id. */
+  startNew: (ref: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: newDraft(newRequestId(), entry.draft.body) }),
+  discard: (ref: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: newDraft() }),
+  /** Send the draft once; a second send while one is in flight is ignored, and so is a blocked draft. */
+  async send(ref: string, kind: "comment" | "resolve", call: (draft: Draft) => Promise<WriteResult>, now = Date.now()) {
     const { draft, busy } = entryOf(ref);
     if (busy || draft.body.trim() === "") return;
-    update(ref, entry => ({ ...entry, busy: kind }));
+    const block = sendBlock(draft, now);
+    if (block) { update(ref, entry => ({ ...entry, draft: { ...entry.draft, reconcile: block } })); return; }
+    const sending = { ...draft, firstSentAt: draft.firstSentAt ?? now };
+    update(ref, entry => ({ ...entry, busy: kind, draft: sending }));
     let result: WriteResult;
     try {
-      result = await call(draft);
+      result = await call(sending);
     } catch (error) {
       // The request may have reached the plugin and Kata before the answer was lost.
       const reason = error instanceof Error ? error.message : String(error);
       result = { status: "unknown", step: null, posted: "unknown", message: `The page got no answer (${reason}), so whether anything was written is not known. Reload to check.`, fresh: null };
     }
-    update(ref, entry => ({ busy: null, result, draft: settleDraft(entry.draft, result.posted) }));
+    update(ref, entry => ({ busy: null, result, draft: settleDraft(entry.draft, result) }));
   },
 };

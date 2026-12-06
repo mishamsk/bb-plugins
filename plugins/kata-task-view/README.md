@@ -95,7 +95,11 @@ sent.
 Each reply draft has one idempotency key. Retries reuse it, so Kata posts a
 draft at most once; it changes only when you edit the text after a send that
 certainly posted nothing. Once the comment is posted the draft is consumed and
-the box starts empty. Results stay on the item, also after Resolve hides the
+the box starts empty. Kata remembers a key for seven days, so a reply whose
+outcome is unknown is retried for six days from its first send; after that, or
+when Kata says it already holds an earlier version of the reply under the key
+(`idempotency_mismatch`), the page asks you to check the comments and then
+start a new reply (a new key) or discard the draft. Results stay on the item, also after Resolve hides the
 composer. Writes run one at a time and are never cancelled
 once started. Logs name the command, the item and the outcome, never the text.
 
