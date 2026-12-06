@@ -88,29 +88,29 @@ and what is not known. When Kata may have received a write but did not answer
 the outcome is reported as unknown, never as not written; only a refused
 connection or a timeout while connecting counts as nothing sent, and never when
 kata's diagnostic says "mutation result may be unknown". The outcome is read from
-kata's raw output before anything is redacted, and a connect failure only from
-kata's error itself, not from earlier lines.
+kata's raw output before anything is redacted: from its error envelope's code
+and message when kata printed one, otherwise from its last three lines.
 
-Every write carries the write scope the page was read under (`features.writeScope`
-in the view): the Kata server, token, environment and conventions, the actor,
-and whether writes are on. A write whose scope no longer matches the settings
-writes nothing. Writes wait in the same queue as reads; right before each kata
-process starts, retries included, the write checks the scope again, and stops
-if the settings changed.
+Every item detail carries a write scope (`writeScope`): a random value the
+plugin keeps in memory. Comment and Resolve send back the scope of the detail
+read they act on, and a write under any other scope writes nothing. The plugin
+issues a new scope when it starts, when a setting that decides where, as whom
+or on what writes land changes (`kataServer`, `kataAuthToken`, `kataEnv`,
+`kataExecutable`, `writeActor`, the attention keys and values), and once a
+scope is six days old; display settings such as `recentDays` keep it. Writes
+wait in the same queue as reads; right before each kata process starts, retries
+included, the write checks again that its scope is still current.
 
-Each reply draft has one idempotency key. Retries reuse it, so Kata posts a
-draft at most once; it changes only when you edit the text after a send that
-certainly posted nothing. Once the comment is posted the draft is consumed and
-the box starts empty. Kata remembers a key for seven days, so a reply whose
-outcome is unknown is retried for six days from its first send; after that, or
-when Kata says it already holds an earlier version of the reply under the key
+Each reply draft has one request id. Kata's idempotency key is derived from the
+scope and the request id, so retries under the same scope post a draft at most
+once, and as a scope lives at most six days, Kata's seven-day memory of a key
+always covers them. A request id reused under a new scope is a new comment. The
+id changes only when you edit the text after a send that certainly posted
+nothing. Once the comment is posted the draft is consumed and the box starts
+empty. When a reply's outcome is unknown and its scope has since been replaced,
+or Kata says it already holds an earlier version of the reply under the key
 (`idempotency_mismatch`), the page asks you to check the comments and then
-start a new reply (a new key) or discard the draft. A reply that may have been
-posted under another write scope (another server, token or actor) is never
-sent again under its key either. The plugin enforces this too: it records when
-and under which scope each request id first reached the comment step, and
-refuses a retry after six days or under another scope (records are kept 90
-days). Results stay on the item, also after Resolve hides the
+start a new reply or discard the draft. Results stay on the item, also after Resolve hides the
 composer. Writes run one at a time and are never cancelled
 once started. Logs name the command, the item and the outcome, never the text.
 
@@ -183,7 +183,7 @@ shorter than 4 characters cannot be removed safely, so when one appears in an
 error the text is dropped and only the kind of error, the command and kata's
 fixed phrases about whether anything was sent remain. This applies only to
 kata's own output; the plugin's own messages, such as where kata was not
-found, always show.
+found, always show, with configured secrets still removed.
 
 When Kata is unreachable, each list keeps its last complete copy and the page
 says how old it is. Copies are tied to the settings they were read with and to the version of

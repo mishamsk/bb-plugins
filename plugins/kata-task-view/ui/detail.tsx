@@ -24,15 +24,14 @@ function Section({ title, aside, children }: { title: string; aside?: React.Reac
  * only if the item is still at the revision shown. The draft lives in the write store, so it
  * survives switching items and a retry reuses its request id.
  */
-function Composer({ item, features, now }: { item: Item; features: TaskView["features"]; now: number }) {
+function Composer({ item, features, scope }: { item: Item; features: TaskView["features"]; scope: string }) {
   const rpc = useRpc<typeof rpcContract>();
   const { draft, busy } = useWriteEntry(item.ref);
   const [confirming, setConfirming] = useState(false);
   const fieldId = useId();
   useEffect(() => { setConfirming(false); }, [item.ref]);
   const actor = features.writeActor!;
-  const scope = features.writeScope!;
-  const block = sendBlock(draft, now, scope);
+  const block = sendBlock(draft, scope);
   const ready = draft.body.trim().length > 0 && busy === null && block === null;
 
   const send = (kind: "comment" | "resolve") => {
@@ -52,8 +51,7 @@ function Composer({ item, features, now }: { item: Item; features: TaskView["fea
     {block ? <div className="rounded-lg border border-warning/40 p-3 text-xs text-warning-text" role="group" aria-label="Check before sending">
       <p>{block === "mismatch"
         ? "An earlier version of this reply was already posted under the same request, so Kata will not take this text under it."
-        : block === "scope" ? "This reply may already be posted under other Kata settings (another server, token or actor), and Kata here cannot tell, so sending it again could post it twice."
-        : "This reply may already be posted, and Kata keeps its record of the request for only seven days, so sending it again could post it twice."}
+        : "This reply may already be posted, and the Kata settings changed or the plugin restarted since, so sending it again would be a new request and could post it twice."}
       {" "}Reload and check the comments, then start a new reply to send this text, or discard it.</p>
       <div className="mt-2 flex gap-2">
         <button type="button" onClick={() => writes.startNew(item.ref)} disabled={busy !== null} className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Start a new reply</button>
@@ -152,7 +150,7 @@ export function DetailPane({ itemRef, features, onClose, onOpen, now }: {
         {item.attention ? <section className="mx-5 mb-4 rounded-xl border border-destructive/40 bg-surface-destructive/60 p-4">
           <div className="flex flex-wrap items-center gap-2"><AttentionBadge value={item.attention} /><span className="text-[11px] text-muted-foreground">revision {item.revision ?? "?"}</span></div>
           <p className="mt-2 text-sm font-medium leading-snug text-foreground">{item.attentionMessage ?? "Flagged without a message."}</p>
-          {features?.writeActor && item.status !== "closed" ? <Composer item={item} features={features} now={now} />
+          {features?.writeActor && detail?.writeScope && item.status !== "closed" ? <Composer item={item} features={features} scope={detail.writeScope} />
             : <p className="mt-2 text-xs text-muted-foreground">Read-only: set <code className="font-mono">writeActor</code> to answer from here.</p>}
         </section> : null}
         {item.blockedBy.length > 0 ? <Section title="Blocked by">

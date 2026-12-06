@@ -53,6 +53,8 @@ test("a failed write counts as not written only when kata's raw output says it n
     kataFailure(2, "invalid flag"),
     kataFailure(7, envelope(7, "daemon_unavailable", "kata timed out while connecting to the daemon")),
     kataFailure(7, envelope(7, "daemon_unavailable", "selected daemon refused the connection")),
+    // Without an envelope, kata's last three lines count, so a help line after the error does not hide it.
+    kataFailure(7, "kata: timed out while connecting to the daemon\nhint: check KATA_SERVER"),
   ];
   const mayHaveLanded = [
     kataFailure(7, envelope(7, "daemon_unavailable", "timed out awaiting response headers")),
@@ -70,11 +72,12 @@ test("a failed write counts as not written only when kata's raw output says it n
   assert.deepEqual(mayHaveLanded.map(certainlyNotWritten), mayHaveLanded.map(() => false));
 });
 
-test("the plugin's own errors are never withheld, even with a short configured value", async () => {
-  const client = new KataClient({ ...settings({ FAKE_KATA_FLAG: "at" }), kata: { ...settings({ FAKE_KATA_FLAG: "at" }).kata, executable: "/nonexistent/kata" } }, new KataConnections());
+test("the plugin's own errors are never withheld, but configured secrets in them are redacted", async () => {
+  const base = settings({ FAKE_KATA_FLAG: "at", FAKE_KATA_SECRET: "hidden-dir" });
+  const client = new KataClient({ ...base, kata: { ...base.kata, executable: "/nonexistent/hidden-dir/kata" } }, new KataConnections());
   const error = await client.run(["show", "acme#a1", "--json"]).catch((caught: unknown) => caught);
   assert.ok(error instanceof KataError && error.kind === "executable_missing");
-  assert.match(error.message, /kata was not found at "\/nonexistent\/kata"/);
+  assert.equal(error.message, 'kata was not found at "/nonexistent/[redacted]/kata". Set kataExecutable to its absolute path.');
 });
 
 test("kata diagnostics from a write never keep any part of an inherited token", async () => {

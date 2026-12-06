@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
-import { RECEIPT_RETRY_MS } from "./contract.ts";
+import { WRITE_SCOPE_LIFETIME_MS } from "./contract.ts";
 import { certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
 import { buildInitiatives, classifyThread, detailLinks, issueActivity, ItemBuilder, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
 import { missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
@@ -35,17 +35,11 @@ type Recent = {
 };
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
-/** Everything that changes what Kata returns or how it is filtered. Hashed, as it includes the token. */
+/** Everything that changes what Kata returns or how it is filtered; keys the caches. Hashed, as it includes the token; never leaves the server. */
 const kataScope = (config: Config) => hash({ ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, writeActor: "" });
-/**
- * Where and as whom a write lands: the Kata scope (server, token, environment and conventions),
- * the actor, and whether writes are on. A write runs only under the scope the page showed.
- */
-const writeScope = (config: Config) => hash({ kata: kataScope(config), actor: config.writeActor, on: writesEnabled(config) });
-/** Request ids seen by the comment step, with when and under which write scope; kept 90 days. */
-const RECEIPTS_KEY = "receipts:v1";
-const RECEIPTS_KEEP_MS = 90 * 86_400_000;
-type Receipts = Record<string, { at: number; scope: string }>;
+/** The settings that decide where, as whom and on what a write lands. Compared in memory only. */
+const writeSettings = (config: Config) => JSON.stringify([config.kata.server, config.kata.authToken, config.kata.env, config.kata.executable,
+  config.writeActor, writesEnabled(config), config.attentionKey, config.attentionValues, config.attentionMessageKey]);
 
 /**
  * One read: the settings and the generation they were read in, captured together, a signal that
@@ -118,6 +112,24 @@ export default async function plugin(bb: BbPluginApi) {
   const readConfig = async () => parseConfig(await settings.get());
   const kataConnections = new KataConnections();
   const invalidate = (list: string[]) => { if (!lifetime.signal.aborted) bb.rpc.experimental_invalidate(list); };
+  /**
+   * The write scope: a random nonce, held only in memory, that a write must send back. A new one
+   * is issued at start (so a restart, with whatever environment and token it inherits, starts
+   * fresh), whenever a setting that decides where, as whom or on what writes land changes, and
+   * once it is six days old. Display settings never rotate it. Kata's idempotency key is derived
+   * from it, so a key lives at most six days in one plugin instance, inside Kata's seven-day receipt.
+   */
+  let scope: { nonce: string; issuedAt: number; settings: string } | null = null;
+  const scopeFor = (config: Config): string | null => {
+    const settings = writeSettings(config);
+    if (!scope || scope.settings !== settings || Date.now() - scope.issuedAt >= WRITE_SCOPE_LIFETIME_MS) {
+      scope = { nonce: randomBytes(16).toString("hex"), issuedAt: Date.now(), settings };
+    }
+    return writesEnabled(config) ? scope.nonce : null;
+  };
+  /** Kata's idempotency key for a request id under a scope: a reused id under a new scope is a new comment. */
+  const idempotencyKey = (nonce: string, requestId: string) => createHash("sha256").update(`${nonce}:${requestId}`).digest("hex").slice(0, 40);
+
   /** Bumped on every settings change; a run from an older generation never stores or changes shared state. */
   let settingsGeneration = 0;
   /** Aborted on every settings change, so the old settings' queued and running Kata reads stop. */
@@ -295,7 +307,6 @@ export default async function plugin(bb: BbPluginApi) {
       someday: Boolean(config?.somedayKey),
       initiatives: config ? missingInitiativeSettings(config).length === 0 : false,
       writeActor: config && writesEnabled(config) ? config.writeActor : null,
-      writeScope: config && writesEnabled(config) ? writeScope(config) : null,
       attentionKey: config?.attentionKey || null,
       attentionMessageKey: config?.attentionMessageKey || null,
       recentDays: config?.recentDays ?? 7,
@@ -412,6 +423,8 @@ export default async function plugin(bb: BbPluginApi) {
     const base: TaskDetail = {
       state: "ok", error: null, fetchedAt: null, item: null, body: null, comments: [], commentsTruncated: false,
       links: [], activity: [], activityDays: config.recentDays, activityError: null,
+      // Writes about this item send back the scope of the read they act on.
+      writeScope: scopeFor(config),
     };
     let show: KataShow;
     try {
@@ -450,9 +463,11 @@ export default async function plugin(bb: BbPluginApi) {
   async function detail(ref: string, refresh: boolean): Promise<TaskDetail> {
     return withRun(async run => {
       if (missingSettings(run.config).length > 0) {
-        return { state: "setup", error: null, fetchedAt: null, item: null, body: null, comments: [], commentsTruncated: false, links: [], activity: [], activityDays: run.config.recentDays, activityError: null };
+        return { state: "setup", error: null, fetchedAt: null, item: null, body: null, comments: [], commentsTruncated: false, links: [], activity: [], activityDays: run.config.recentDays, activityError: null, writeScope: null };
       }
-      const result = await detailLoader(ref).get(run, run.config.cacheMs, refresh);
+      let result = await detailLoader(ref).get(run, run.config.cacheMs, refresh);
+      // A copy read under a scope that has since been replaced is read again, so its scope is live.
+      if (result.writeScope !== scopeFor(run.config)) result = await detailLoader(ref).get(run, run.config.cacheMs, true);
       if (refresh) invalidate([detailTag(ref)]);
       return result;
     });
@@ -464,22 +479,6 @@ export default async function plugin(bb: BbPluginApi) {
   type WriteRequest = { kind: "comment"; ref: string; body: string; requestId: string; scope: string }
     | { kind: "resolve"; ref: string; body: string; requestId: string; scope: string; revision: number; attention: string; message: string | null };
 
-  /**
-   * Record the first time a request id reaches the comment step, under its write scope. Kata
-   * remembers an idempotency key for seven days, so a retry of the same id is refused after six
-   * (it could post twice), and under another scope (another server's receipts do not protect it).
-   * Returns why the id cannot be sent, or null. Writes run one at a time, so this cannot race.
-   */
-  async function claimReceipt(requestId: string, scope: string): Promise<"expired" | "scope" | "unrecorded" | null> {
-    const now = Date.now();
-    let receipts: Receipts;
-    try { receipts = await bb.storage.kv.get<Receipts>(RECEIPTS_KEY) ?? {}; } catch { return "unrecorded"; }
-    const seen = receipts[requestId];
-    if (seen) return seen.scope !== scope ? "scope" : now - seen.at >= RECEIPT_RETRY_MS ? "expired" : null;
-    const kept = Object.fromEntries(Object.entries(receipts).filter(([, entry]) => now - entry.at < RECEIPTS_KEEP_MS));
-    try { await bb.storage.kv.set(RECEIPTS_KEY, { ...kept, [requestId]: { at: now, scope } }); } catch { return "unrecorded"; }
-    return null;
-  }
   let writeQueue: Promise<unknown> = Promise.resolve();
   function write(request: WriteRequest): Promise<WriteResult> {
     const job = writeQueue.then(() => runWrite(request));
@@ -494,21 +493,21 @@ export default async function plugin(bb: BbPluginApi) {
     if (!writesEnabled(config)) {
       return { status: "error", step: null, posted: "no", message: "Writes are off: set writeActor, attentionKey and attentionValues.", fresh: null };
     }
-    // The write lands only where, and as whom, the page showed: a write queued behind others, or
-    // sent from a page read under other settings, writes nothing.
-    if (writeScope(config) !== request.scope) {
-      return { status: "error", step: null, posted: "no", message: "Nothing was written: the Kata settings changed since the page was read. Reload and check before sending again.", fresh: null };
+    // The write lands only under the scope of the read it acts on: one queued behind others, one
+    // from a read under other settings, or one whose scope is over six days old writes nothing.
+    if (request.scope !== scopeFor(config)) {
+      return { status: "error", step: null, posted: "no", message: "Nothing was written: the Kata settings changed, or the page was read too long ago. Reload and check before sending again.", fresh: null };
     }
     /** Raised by the launch check below, before kata starts, so that step certainly did not run. */
     const settingsChanged = new KataError("refused", "the settings changed during the write");
     // Writes wait in kata's shared queue behind reads. Right before each kata process starts
-    // (retries included), the settings must still be current and give the same write scope:
-    // the same server, token, environment and actor, with writes on. Otherwise nothing more is sent.
+    // (retries included), the settings must still be current and the scope still live.
+    // Otherwise nothing more is sent.
     const kata = new KataClient(config, kataConnections, {
       beforeLaunch: async () => {
         if (!isCurrent(run)) throw settingsChanged;
         const now = await readConfig();
-        if (!isCurrent(run) || writeScope(now) !== request.scope) throw settingsChanged;
+        if (!isCurrent(run) || scopeFor(now) !== request.scope) throw settingsChanged;
       },
     });
     /** Trimmed for display and for comparing with what the page showed; guards use the raw values. */
@@ -578,20 +577,7 @@ export default async function plugin(bb: BbPluginApi) {
       // Whether there is a message to clear is decided on the raw value: one of only spaces is cleared too.
       if (request.kind === "resolve") planned = ["comment", "attention", ...rawMessage !== undefined && config.attentionMessageKey ? ["message" as const] : []];
 
-      const receipt = await claimReceipt(request.requestId, request.scope);
-      if (receipt) {
-        log("comment", `refused (${receipt})`);
-        return receipt === "unrecorded"
-          ? { status: "error", step: "comment", posted: "no", message: "Nothing was written: the request could not be recorded, so a retry could not be checked. Try again.", fresh }
-          : {
-            status: "error", step: "comment", posted: "no", reconcile: receipt, fresh,
-            message: receipt === "expired"
-              ? "Not sent: this reply was first sent more than six days ago, and Kata may no longer remember it, so sending it again could post it twice. Reload and check the comments, then start a new reply."
-              : "Not sent: this reply was first sent under other Kata settings, where it may have been posted. Check the comments there, then start a new reply.",
-          };
-      }
-
-      try { await kata.comment(ref, request.body, request.requestId); } catch (error) { return stop("comment", error); }
+      try { await kata.comment(ref, request.body, idempotencyKey(request.scope, request.requestId)); } catch (error) { return stop("comment", error); }
       done.push("comment");
       log("comment", "posted");
       if (request.kind === "comment") return { status: "ok", step: null, posted: "yes", message: `Comment posted as ${config.writeActor}.`, fresh };

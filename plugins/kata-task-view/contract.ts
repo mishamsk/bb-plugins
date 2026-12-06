@@ -97,8 +97,6 @@ export const viewSchema = z.object({
     attentionKey: z.string().nullable(),
     attentionMessageKey: z.string().nullable(),
     recentDays: z.number(),
-    /** Where and as whom writes land; writes send it back and run only under it. Null when read-only. */
-    writeScope: z.string().nullable(),
   }).strict(),
   items: z.array(itemSchema),
   initiatives: z.array(initiativeNodeSchema),
@@ -120,6 +118,12 @@ export const detailSchema = z.object({
   activityDays: z.number(),
   /** Why activity could not be read; the rest still shows. */
   activityError: z.string().nullable(),
+  /**
+   * The write scope this read was made under: an opaque nonce writes about the item send back.
+   * It changes on a restart, when where, as whom or on what writes land changes, and after six
+   * days; a write under any other scope writes nothing. Null when writes are off.
+   */
+  writeScope: z.string().nullable(),
 }).strict();
 export type TaskDetail = z.infer<typeof detailSchema>;
 
@@ -137,10 +141,10 @@ export const writeResultSchema = z.object({
   message: z.string(),
   /**
    * Why this request id cannot be sent again until you check the comments: Kata holds an earlier
-   * version under it (`mismatch`), it was first sent too long ago for Kata to remember it
-   * (`expired`), or under other Kata settings (`scope`).
+   * version under it (`mismatch`), or it may have been posted under a write scope that is no
+   * longer live (`scope`), whose key Kata would not match.
    */
-  reconcile: z.enum(["expired", "mismatch", "scope"]).optional(),
+  reconcile: z.enum(["mismatch", "scope"]).optional(),
   /** The item's attention as last read from Kata, when it was read. */
   fresh: z.object({ revision: z.number(), attention: z.string().nullable(), attentionMessage: z.string().nullable() }).strict().nullable(),
 }).strict();
@@ -150,14 +154,17 @@ const refInput = z.string().regex(/^[A-Za-z0-9][\w.-]*#[A-Za-z0-9]+$/, "Use a Ka
 const bodyInput = z.string().max(20_000).refine(value => value.trim().length > 0, "Write a comment");
 /** Reused when retrying the same write, so Kata posts the comment once. */
 const requestIdInput = z.string().regex(/^[A-Za-z0-9-]{8,64}$/);
-/** The view's `features.writeScope`: the write runs only if the settings still give it. */
+/**
+ * The `writeScope` of the detail read the write acts on. Kata's idempotency key comes from it and
+ * the request id, so a request id reused under a new scope is a new comment.
+ */
 const scopeInput = z.string().min(1).max(64);
 
 /**
- * Kata remembers an idempotency key for seven days. A retry after that could post the reply a
- * second time, so retries of a request id stop a day early, counted from its first send.
+ * How long a write scope lives. Kata remembers an idempotency key for seven days, so retries of
+ * a request id under one scope always fall inside that.
  */
-export const RECEIPT_RETRY_MS = 6 * 86_400_000;
+export const WRITE_SCOPE_LIFETIME_MS = 6 * 86_400_000;
 
 /** `null` (what `bb plugin rpc call` sends without an input file) reads the cache. */
 const viewInput = z.object({

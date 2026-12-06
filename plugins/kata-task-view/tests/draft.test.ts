@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RECEIPT_RETRY_MS, type WriteResult } from "../contract.ts";
+import type { WriteResult } from "../contract.ts";
 import { editDraft, newDraft, readWriteEntry, settleDraft, writes, type Draft } from "../ui/draft.ts";
 
 const ok: WriteResult = { status: "ok", step: null, posted: "yes", message: "Comment posted.", fresh: null };
@@ -31,33 +31,27 @@ test("a draft keeps one request id across retries, until it is posted or must be
   assert.equal(editDraft(draft, "Monday", nextId).requestId, "id-1");
   assert.deepEqual(fresh(editDraft(draft, "Tuesday", nextId)), { body: "Tuesday", requestId: "id-2", sent: "never" });
 
-  // A send whose answer never reaches the page is unknown, and the retry reuses its id.
+  // A send whose answer never reaches the page is unknown, and the retry under the same scope reuses its id.
   const sent: Draft[] = [];
   const record = (result: () => Promise<WriteResult>) => async (request: Draft) => { sent.push(request); return await result(); };
   writes.edit("acme#a1", "Done.");
-  await writes.send("acme#a1", "comment", "scope-a", record(lost), 0);
-  await writes.send("acme#a1", "comment", "scope-a", record(lost), 86_400_000);
-  assert.deepEqual(sent.map(request => [request.requestId, request.firstSentAt, request.scope]), [[sent[0]!.requestId, 0, "scope-a"], [sent[0]!.requestId, 0, "scope-a"]]);
-
-  // Regression: once Kata may have forgotten the request, a retry waits for you to check.
-  await writes.send("acme#a1", "comment", "scope-a", record(async () => ok), RECEIPT_RETRY_MS);
-  assert.deepEqual([sent.length, readWriteEntry("acme#a1").draft.reconcile], [2, "expired"]);
-  writes.startNew("acme#a1");
-  await writes.send("acme#a1", "comment", "scope-a", record(async () => ok), RECEIPT_RETRY_MS);
-  assert.deepEqual([sent.length, sent[2]!.body, sent[2]!.requestId === sent[0]!.requestId], [3, "Done.", false]);
+  await writes.send("acme#a1", "comment", "scope-a", record(lost));
+  await writes.send("acme#a1", "comment", "scope-a", record(async () => ok));
+  assert.deepEqual(sent.map(request => [request.requestId, request.scope]), [[sent[0]!.requestId, "scope-a"], [sent[0]!.requestId, "scope-a"]]);
+  assert.equal(readWriteEntry("acme#a1").draft.body, "");
 
   // Regression: a reply that may have posted under other Kata settings never reuses its id here.
   writes.edit("acme#a2", "Later.");
-  await writes.send("acme#a2", "comment", "scope-a", record(lost), 0);
-  await writes.send("acme#a2", "comment", "scope-b", record(async () => ok), 0);
-  assert.deepEqual([sent.length, readWriteEntry("acme#a2").draft.reconcile], [4, "scope"]);
+  await writes.send("acme#a2", "comment", "scope-a", record(lost));
+  await writes.send("acme#a2", "comment", "scope-b", record(async () => ok));
+  assert.deepEqual([sent.length, readWriteEntry("acme#a2").draft.reconcile], [3, "scope"]);
   writes.startNew("acme#a2");
-  await writes.send("acme#a2", "comment", "scope-b", record(async () => ok), 0);
-  assert.deepEqual([sent.length, sent[4]!.scope, sent[4]!.requestId === sent[3]!.requestId], [5, "scope-b", false]);
+  await writes.send("acme#a2", "comment", "scope-b", record(async () => ok));
+  assert.deepEqual([sent.length, sent[3]!.scope, sent[3]!.requestId === sent[2]!.requestId], [4, "scope-b", false]);
 
   // A reply that certainly posted nothing goes out under the new settings as a new request.
   writes.edit("acme#a3", "Soon.");
-  await writes.send("acme#a3", "comment", "scope-a", record(async () => nothing), 0);
-  await writes.send("acme#a3", "comment", "scope-b", record(async () => ok), 0);
-  assert.deepEqual([sent.length, sent[6]!.scope, sent[6]!.requestId === sent[5]!.requestId], [7, "scope-b", false]);
+  await writes.send("acme#a3", "comment", "scope-a", record(async () => nothing));
+  await writes.send("acme#a3", "comment", "scope-b", record(async () => ok));
+  assert.deepEqual([sent.length, sent[5]!.scope, sent[5]!.requestId === sent[4]!.requestId], [6, "scope-b", false]);
 });

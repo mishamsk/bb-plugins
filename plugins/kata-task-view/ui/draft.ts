@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { RECEIPT_RETRY_MS, type WriteResult } from "../contract.ts";
+import type { WriteResult } from "../contract.ts";
 
 /**
  * A reply being written. Its request id is Kata's idempotency key: every send of the draft uses
@@ -10,21 +10,19 @@ export type Draft = {
   requestId: string;
   /** What the sends under this request id did so far: none yet, certainly nothing, or maybe posted. */
   sent: "never" | "no" | "unknown";
-  /** When the first send under this request id started (ms since epoch). */
-  firstSentAt: number | null;
-  /** The write scope (Kata server, token and actor) the first send went to. */
+  /** The write scope the first send under this request id went out under. */
   scope: string | null;
   /**
-   * Why sending again needs you to check first: Kata no longer remembers the request (so a retry
-   * could post twice), it holds an earlier version of the reply under this request, or the reply
-   * may have been posted under other Kata settings, whose receipts do not protect a retry here.
+   * Why sending again needs you to check first: Kata holds an earlier version of the reply under
+   * this request, or the reply may have been posted under a write scope that is no longer live,
+   * so a send now would use a new Kata key and could post it twice.
    */
   reconcile: NonNullable<WriteResult["reconcile"]> | null;
 };
 
 export const newRequestId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9-]/g, "").slice(0, 64);
 
-export const newDraft = (requestId = newRequestId(), body = ""): Draft => ({ body, requestId, sent: "never", firstSentAt: null, scope: null, reconcile: null });
+export const newDraft = (requestId = newRequestId(), body = ""): Draft => ({ body, requestId, sent: "never", scope: null, reconcile: null });
 
 /**
  * The text changed. The request id stays, unless a send under it certainly posted nothing: only
@@ -36,12 +34,13 @@ export function editDraft(draft: Draft, body: string, nextId = newRequestId): Dr
   return { ...draft, body };
 }
 
-/** Why the draft cannot be sent as it is under `scope`, or null. */
-export function sendBlock(draft: Draft, now: number, scope: string): Draft["reconcile"] {
+/**
+ * Why the draft cannot be sent as it is under `scope`, or null. A scope lives at most six days,
+ * inside Kata's seven-day memory of a key, so a retry under the same scope is always safe.
+ */
+export function sendBlock(draft: Draft, scope: string): Draft["reconcile"] {
   if (draft.reconcile) return draft.reconcile;
-  if (draft.sent !== "unknown") return null;
-  if (draft.scope !== null && draft.scope !== scope) return "scope";
-  if (draft.firstSentAt !== null && now - draft.firstSentAt >= RECEIPT_RETRY_MS) return "expired";
+  if (draft.sent === "unknown" && draft.scope !== null && draft.scope !== scope) return "scope";
   return null;
 }
 
@@ -88,14 +87,14 @@ export const writes = {
   startNew: (ref: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: newDraft(newRequestId(), entry.draft.body) }),
   discard: (ref: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: newDraft() }),
   /** Send the draft once; a second send while one is in flight is ignored, and so is a blocked draft. */
-  async send(ref: string, kind: "comment" | "resolve", scope: string, call: (draft: Draft) => Promise<WriteResult>, now = Date.now()) {
+  async send(ref: string, kind: "comment" | "resolve", scope: string, call: (draft: Draft) => Promise<WriteResult>) {
     const { draft: current, busy } = entryOf(ref);
     if (busy || current.body.trim() === "") return;
-    const block = sendBlock(current, now, scope);
+    const block = sendBlock(current, scope);
     if (block) { update(ref, entry => ({ ...entry, draft: { ...entry.draft, reconcile: block } })); return; }
     // Nothing was posted under the old settings, so the text goes out as a new request here.
     const draft = current.scope !== null && current.scope !== scope ? newDraft(newRequestId(), current.body) : current;
-    const sending = { ...draft, firstSentAt: draft.firstSentAt ?? now, scope: draft.scope ?? scope };
+    const sending = { ...draft, scope: draft.scope ?? scope };
     update(ref, entry => ({ ...entry, busy: kind, draft: sending }));
     let result: WriteResult;
     try {

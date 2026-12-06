@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,7 +16,7 @@ const logLines = (path: string) => readFileSync(path, "utf8").trim().split("\n")
 test("serves every tab, an item's detail, and the two writes through the plugin's RPC methods", async () => {
   const dir = mkdtempSync(join(tmpdir(), "kata-task-view-"));
   const kataLog = join(dir, "kata.log");
-  const { bb, harness } = createFakePluginHost({
+  const host = () => createFakePluginHost({
     pluginId: "kata-task-view",
     settings: {
       kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example",
@@ -32,6 +33,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
       },
     },
   });
+  const { bb, harness } = host();
   await plugin(bb);
   const view = async (tab: string, extra: Record<string, unknown> = {}) => await harness.behavior.callRpc("view", { tab, ...extra }) as TaskView;
 
@@ -39,8 +41,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   const ready = await view("ready");
   assert.equal(ready.state, "ok");
   assert.deepEqual(ready.items.map(item => [item.ref, item.blockedBy.length]), [["acme#a4", 0]]);
-  const scope = ready.features.writeScope!;
-  assert.deepEqual(ready.features, { attention: true, someday: true, initiatives: true, writeActor: "tester", attentionKey: "attention", attentionMessageKey: "attention_msg", recentDays: 7, writeScope: scope });
+  assert.deepEqual(ready.features, { attention: true, someday: true, initiatives: true, writeActor: "tester", attentionKey: "attention", attentionMessageKey: "attention_msg", recentDays: 7 });
 
   const progress = await view("in-progress");
   assert.deepEqual(progress.items.map(item => [item.ref, item.owner, item.initiative?.title]), [["tools#t1", "bo", "Faster onboarding"], ["acme#a1", "ana", "Faster onboarding"]]);
@@ -75,7 +76,10 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
 
   // Comment, then Resolve with what the page showed. A comment leaves the revision as it was, so
   // the revision shown guards the first clear and the revision that clear returns guards the second.
-  // Writes send back the write scope the page showed.
+  // Writes send back the write scope of the detail read they act on; Kata's key comes from it.
+  const scopeOf = async (ref = "acme#a1") => (await harness.behavior.callRpc("detail", { ref }) as TaskDetail).writeScope;
+  let scope = detail.writeScope!;
+  const key = (requestId: string, under = scope) => `bb-ktv-${createHash("sha256").update(`${under}:${requestId}`).digest("hex").slice(0, 40)}`;
   const call = async (method: string, input: Record<string, unknown>) => await harness.behavior.callRpc(method, { scope, ...input }) as WriteResult;
   assert.equal((await call("comment", { ref: "acme#a1", body: "Friday it is.", requestId: "req-0001" })).status, "ok");
   const shown = (await harness.behavior.callRpc("detail", { ref: "acme#a1" }) as TaskDetail).item!;
@@ -84,8 +88,8 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   assert.deepEqual([resolved.status, resolved.posted, resolved.fresh], ["ok", "yes", { revision: 9, attention: null, attentionMessage: null }]);
   const isWrite = (args: string[]) => args[0] === "comment" || args.slice(0, 2).join(" ") === "meta unset";
   assert.deepEqual(logLines(kataLog).map(entry => entry.args).filter(isWrite), [
-    ["comment", "acme#a1", "--body=Friday it is.", "--as", "tester", "--idempotency-key", "bb-ktv-req-0001", "--json"],
-    ["comment", "acme#a1", "--body=Done.", "--as", "tester", "--idempotency-key", "bb-ktv-req-0002", "--json"],
+    ["comment", "acme#a1", "--body=Friday it is.", "--as", "tester", "--idempotency-key", key("req-0001"), "--json"],
+    ["comment", "acme#a1", "--body=Done.", "--as", "tester", "--idempotency-key", key("req-0002"), "--json"],
     ["meta", "unset", "acme#a1", "attention", "--if-match", "7", "--if-value=needs-help", "--as", "tester", "--json"],
     ["meta", "unset", "acme#a1", "attention_msg", "--if-match", "8", "--if-value=Pick the rollout date", "--as", "tester", "--json"],
   ]);
@@ -161,14 +165,19 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   assert.deepEqual(logLines(kataLog).slice(before).map(entry => entry.args).filter(isWrite).at(-1),
     ["meta", "unset", "acme#a1", "attention_msg", "--if-match", "76", "--if-value=   ", "--as", "tester", "--json"]);
 
-  // Regression: the comment RPC refuses a request id first sent more than six days ago, as
-  // Kata may have forgotten it, without launching kata.
+  // Regression: a scope older than six days is refused before kata launches, as Kata may forget a key after seven.
   flag(85);
-  const receipts = await bb.storage.kv.get<Record<string, unknown>>("receipts:v1") ?? {};
-  await bb.storage.kv.set("receipts:v1", { ...receipts, "req-old1": { at: Date.now() - 7 * 86_400_000, scope } });
-  const expired = await call("comment", { ref: "acme#a1", body: "Old.", requestId: "req-old1" });
-  assert.deepEqual([expired.status, expired.posted, expired.reconcile], ["error", "no", "expired"]);
-  assert.equal(logLines(kataLog).some(entry => entry.args.includes("bb-ktv-req-old1")), false);
+  const realNow = Date.now;
+  Date.now = () => realNow() + 6 * 86_400_000;
+  try {
+    before = logLines(kataLog).length;
+    const old = await call("comment", { ref: "acme#a1", body: "Old.", requestId: "req-old1" });
+    assert.deepEqual([old.status, old.posted], ["error", "no"]);
+    assert.deepEqual(writesSince(before), []);
+    scope = (await scopeOf())!;
+  } finally {
+    Date.now = realNow;
+  }
 
   // Regression: writes queued while the settings change to another target write nothing: the
   // one waiting in kata's queue is stopped at launch, the one behind it never starts there.
@@ -183,16 +192,30 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   rmSync(join(dir, "slow"));
   assert.deepEqual((await Promise.all([first, second])).map(result => [result.status, result.posted]), [["error", "no"], ["error", "no"]]);
   await blocking;
-  assert.equal(logLines(kataLog).some(entry => entry.args.includes("bob") || entry.args.includes("bb-ktv-req-0012") || entry.args.includes("bb-ktv-req-0013")), false);
+  assert.equal(logLines(kataLog).some(entry => entry.args.includes("bob") || entry.args.includes("--body=As tester.") || entry.args.includes("--body=Also as tester.")), false);
   await harness.behavior.setSettings({ writeActor: "tester" });
+  scope = (await scopeOf())!;
 
-  // Regression: a request id that reached Kata under one target is never sent under another.
-  await harness.behavior.setSettings({ kataAuthToken: "other-token" });
-  const otherScope = (await view("blocked")).features.writeScope;
-  assert.notEqual(otherScope, scope);
-  const moved = await call("comment", { ref: "acme#a1", body: "First.", requestId: "req-0009", scope: otherScope });
-  assert.deepEqual([moved.status, moved.posted, moved.reconcile], ["error", "no", "scope"]);
-  await harness.behavior.setSettings({ kataAuthToken: null });
+  // The scope survives a display setting, but not a change of where writes land.
+  await harness.behavior.setSettings({ recentDays: 14 });
+  assert.equal(await scopeOf(), scope);
+  await harness.behavior.setSettings({ kataServer: "https://kata.other.example" });
+  const elsewhere = await scopeOf();
+  await harness.behavior.setSettings({ kataServer: "https://kata.example", recentDays: 7 });
+  assert.ok(elsewhere && elsewhere !== scope && (await scopeOf()) !== scope);
+
+  // Regression: a stale detail's scope paired with a newer read writes nothing.
+  flag(88);
+  const staleScope = scope;
+  scope = (await scopeOf())!;
+  before = logLines(kataLog).length;
+  const mixed = await call("resolve", { ref: "acme#a1", body: "Done.", requestId: "req-0014", scope: staleScope, revision: 88, attention: "stuck", message: "Waiting on access" });
+  assert.deepEqual([mixed.status, mixed.posted, writesSince(before)], ["error", "no", []]);
+
+  // The same request id under a new scope is a new comment, under a different Kata key.
+  assert.equal((await call("comment", { ref: "acme#a1", body: "Again.", requestId: "req-0001" })).status, "ok");
+  assert.deepEqual(logLines(kataLog).at(-1)!.args.slice(-2), [key("req-0001"), "--json"]);
+  assert.notEqual(key("req-0001"), key("req-0001", staleScope));
 
   // Regression: a write queued behind a slow read does not launch once writes are turned off.
   writeFileSync(join(dir, "slow"), "");
@@ -206,13 +229,14 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   const late = await queued;
   await held;
   assert.deepEqual([late.status, late.posted], ["error", "no"]);
-  assert.equal(logLines(kataLog).some(entry => entry.args.includes("bb-ktv-req-0010")), false);
+  assert.equal(logLines(kataLog).some(entry => entry.args.includes("--body=Late.")), false);
   await harness.behavior.setSettings({ writeActor: "tester" });
+  scope = (await scopeOf())!;
 
   // Regression: the connect-timeout retry checks the settings again before it launches.
   writeFileSync(join(dir, "connect"), "");
   writeFileSync(join(dir, "hold"), "");
-  const launches = () => logLines(kataLog).filter(entry => entry.args.includes("bb-ktv-req-0011")).length;
+  const launches = () => logLines(kataLog).filter(entry => entry.args.includes("--body=Retry.")).length;
   const retried = call("comment", { ref: "acme#a1", body: "Retry.", requestId: "req-0011" });
   while (launches() === 0) await delay(10);
   await harness.behavior.setSettings({ writeActor: null });
@@ -221,6 +245,13 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   rmSync(join(dir, "connect"));
   assert.deepEqual([notRetried.status, notRetried.posted, launches()], ["error", "no", 1]);
   await harness.behavior.setSettings({ writeActor: "tester" });
+
+  // A restart issues a new scope, even with the same settings.
+  const restarted = host();
+  await plugin(restarted.bb);
+  const restartedScope = (await restarted.harness.behavior.callRpc("detail", { ref: "acme#a1" }) as TaskDetail).writeScope;
+  assert.ok(restartedScope && restartedScope !== scope);
+  await restarted.harness.lifecycle.dispose();
 
   // Kata going down keeps the last good data, marked stale.
   const good = await view("blocked", { refresh: true });

@@ -338,8 +338,8 @@ export function assertAllowed(args: readonly string[], policy: KataSettings): vo
 
 /** The write commands, built only from validated values. */
 export const writeArgs = {
-  comment: (ref: string, body: string, actor: string, requestId: string) =>
-    ["comment", ref, `--body=${body}`, "--as", actor, "--idempotency-key", `bb-ktv-${requestId}`, "--json"],
+  comment: (ref: string, body: string, actor: string, key: string) =>
+    ["comment", ref, `--body=${body}`, "--as", actor, "--idempotency-key", `bb-ktv-${key}`, "--json"],
   unset: (ref: string, key: string, ifMatch: number, ifValue: string, actor: string) =>
     ["meta", "unset", ref, key, "--if-match", String(ifMatch), `--if-value=${ifValue}`, "--as", actor, "--json"],
 };
@@ -460,8 +460,9 @@ export class KataClient {
   }
 
   /** Post a comment as the write actor; returns the revision kata printed, if any. Never aborted once started. */
-  async comment(ref: string, body: string, requestId: string): Promise<number | null> {
-    return revisionOf(await this.run(writeArgs.comment(ref, body, this.config.writeActor, requestId)));
+  /** Post a comment; `key` makes it idempotent (`bb-ktv-<key>`), so a retry posts it once. */
+  async comment(ref: string, body: string, key: string): Promise<number | null> {
+    return revisionOf(await this.run(writeArgs.comment(ref, body, this.config.writeActor, key)));
   }
 
   /** Clear one attention key only if the issue is still at `ifMatch` and the key still holds `ifValue`. */
@@ -551,7 +552,8 @@ export class KataClient {
       result = await runProcess(executable, args, { env, timeoutMs: config.kata.timeoutMs, signal });
     } catch (error) {
       if (error instanceof ExecutableMissingError) {
-        throw new KataError("executable_missing", `kata was not found at "${config.kata.executable}". Set kataExecutable to its absolute path.`);
+        // The plugin's own message is never withheld, but a configured secret in the path is still redacted.
+        throw new KataError("executable_missing", redact(`kata was not found at "${config.kata.executable}". Set kataExecutable to its absolute path.`, effectiveSecrets(env, config.kata.env)));
       }
       throw error;
     }
@@ -583,27 +585,30 @@ export function connectSeconds(timeoutMs: number): number {
 
 /**
  * Map kata's failure to a KataError. Exit 5 is a conflict. The outcome is classified on kata's raw
- * output, before any redaction, since a configured value can be any word: the "may be unknown"
- * marker anywhere in it, and a connect failure only in kata's error (the envelope's message, or
- * else its last line), never in a preamble. Only the text shown is redacted, before anything
- * shortens it, or withheld whole when it holds a secret too short to redact.
+ * output, before any redaction, since a configured value can be any word. When kata printed its
+ * error envelope, only the envelope's code and message count, never a preamble. Otherwise its last
+ * three lines decide a connect failure (so a help line after it does not hide it), and the "may be
+ * unknown" marker counts anywhere. Only the text shown is redacted, before anything shortens it,
+ * or withheld whole when it holds a secret too short to redact.
  */
 export function kataFailure(code: number | null, output: string, shown: { command?: string; secrets?: string[] } = {}): KataError {
   let kind: KataErrorKind = code === 7 ? "daemon_unavailable" : code === 5 ? "conflict" : "failed";
   let envelopeCode: string | null = null;
   let envelopeMessage: string | null = null;
+  let structured = false;
   const start = output.indexOf("{");
   if (start >= 0) {
     try {
       const envelope = JSON.parse(output.slice(start)) as { error?: { code?: string; message?: string } };
+      structured = typeof envelope.error === "object" && envelope.error !== null;
       if (envelope.error?.message) envelopeMessage = envelope.error.message;
       if (typeof envelope.error?.code === "string") envelopeCode = envelope.error.code;
       if (envelope.error?.code === "daemon_unavailable") kind = "daemon_unavailable";
     } catch { /* keep the text */ }
   }
-  const errorLine = envelopeMessage ?? output.trim().split("\n").at(-1) ?? "";
-  const connect = CONNECT_TIMEOUT.test(errorLine) ? "timeout" as const : CONNECT_REFUSED.test(errorLine) ? "refused" as const : null;
-  const maybeSent = MAYBE_SENT.test(output);
+  const error = structured ? `${envelopeCode ?? ""} ${envelopeMessage ?? ""}` : output.trim().split("\n").slice(-3).join(" ");
+  const connect = CONNECT_TIMEOUT.test(error) ? "timeout" as const : CONNECT_REFUSED.test(error) ? "refused" as const : null;
+  const maybeSent = MAYBE_SENT.test(structured ? error : output);
   const secrets = shown.secrets ?? [];
   const text = envelopeMessage ?? output;
   let message: string;
