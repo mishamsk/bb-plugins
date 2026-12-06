@@ -49,11 +49,19 @@ test("a diagnostic holding a secret too short to redact is dropped, keeping kata
   }
 });
 
-test("the plugin's own errors are never withheld, even with a short kataEnv value", async () => {
-  const config = parseConfig({ kataExecutable: "/nonexistent/kata", kataServer: "https://kata.example", kataEnv: "FAKE_KATA_FLAG=at" });
+test("the plugin's own errors are never withheld, but configured secrets in them are redacted", async () => {
+  const config = parseConfig({ kataExecutable: "/nonexistent/hidden-dir/kata", kataServer: "https://kata.example", kataEnv: "FAKE_KATA_FLAG=at; FAKE_KATA_SECRET=hidden-dir" });
   const error = await new KataClient(config, new KataConnections()).list({ project: "acme" }).catch((caught: unknown) => caught);
   assert.ok(error instanceof KataError && error.kind === "executable_missing");
-  assert.match(error.message, /kata was not found at "\/nonexistent\/kata"/);
+  assert.equal(error.message, 'kata was not found at "/nonexistent/[redacted]/kata". Set kataExecutable to its absolute path.');
+});
+
+test("a plain-text connect timeout followed by a help line still gets the DNS retry", async () => {
+  const log = join(mkdtempSync(join(tmpdir(), "mission-control-")), "kata.log");
+  const config = parseConfig({ kataExecutable: fakeKata, kataServer: "https://kata.example", kataEnv: `FAKE_KATA_DNS=plain; FAKE_KATA_LOG=${log}` });
+  const list = await new KataClient(config, new KataConnections()).list({ project: "acme", meta: ["lane=next"] });
+  assert.ok(list.issues.length > 0);
+  assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).godebug), [null, "netdns=go"]);
 });
 
 test("kata output is parsed as printed even when a configured value matches a JSON key", async () => {

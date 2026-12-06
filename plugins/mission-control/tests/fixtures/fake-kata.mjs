@@ -22,6 +22,11 @@ if (env.FAKE_KATA_PREAMBLE) {
 }
 if (env.KATA_SERVER !== "https://kata.example" || env.KATA_DAEMON) fail("no explicit daemon");
 if (env.FAKE_KATA_DOWN_FILE && existsSync(env.FAKE_KATA_DOWN_FILE)) fail("selected daemon refused the connection");
+// FAKE_KATA_DNS=plain prints the timeout as plain text with a help line after it, and exits 7.
+if (env.FAKE_KATA_DNS === "plain" && !(env.GODEBUG ?? "").includes("netdns=go")) {
+  process.stderr.write("kata: selected daemon timed out while connecting\nhint: check KATA_SERVER\n");
+  process.exit(7);
+}
 // FAKE_KATA_DNS=leak also prints the token, as a diagnostic that must be withheld.
 if (env.FAKE_KATA_DNS && !(env.GODEBUG ?? "").includes("netdns=go")) fail(`selected daemon timed out while connecting${env.FAKE_KATA_DNS === "leak" ? ` token=${env.KATA_AUTH_TOKEN}` : ""}`);
 
