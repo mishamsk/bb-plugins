@@ -1,11 +1,12 @@
 import { experimental_useRpcQuery as useRpcQuery, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { z } from "zod";
 import { missionSnapshotSchema, rpcContract, type MissionSnapshot } from "../contract.ts";
 import { BlockedList } from "./blocked.tsx";
 import { NeedsYouList, needsYouByInitiative, type ReplyLink } from "./decisions.tsx";
 import { InitiativeRow, NextStrip, type TasksLink } from "./board.tsx";
 import { DiskPanel } from "./disk.tsx";
-import { ago, cx, useNow } from "./format.ts";
+import { ago, cx, tasksLinks, useNow } from "./format.ts";
 import { EmptyState, ErrorBanner, IconButton, Panel, SectionLabel, SetupCard, SkeletonRows, StatTile, StatusMark } from "./primitives.tsx";
 import { UsagePanel } from "./usage.tsx";
 
@@ -135,19 +136,30 @@ function KataBanners({ snapshot, now }: { snapshot: MissionSnapshot; now: number
  * its version has Reply, a decision card's detail with the reply box. bb has no navigation call
  * for another plugin's panel, so this builds its documented route.
  */
-function useTasksLinks(): { tasks: TasksLink; reply: ReplyLink } {
+const replyStatusSchema = z.object({ reply: z.boolean() }).loose();
+
+/**
+ * Links into the Kata task view. Reply shows only when the task view says a reply can go out now
+ * (its writes are on and decision cards are set up); otherwise a card opens there read-only.
+ */
+function useTasksLinks(): { tasks: TasksLink; reply: ReplyLink; open: ReplyLink } {
   const sdk = useSdk();
   const [methods, setMethods] = useState<string[]>([]);
+  const [canReply, setCanReply] = useState(false);
   useEffect(() => {
     let live = true;
-    sdk.plugins.experimental_discoverRpc({ pluginId: "kata-task-view" })
-      .then(found => { if (live) setMethods(found.filter(method => method.pluginId === "kata-task-view").map(method => method.method)); }, () => { if (live) setMethods([]); });
+    void (async () => {
+      const found = await sdk.plugins.experimental_discoverRpc({ pluginId: "kata-task-view" }).catch(() => []);
+      const names = found.filter(method => method.pluginId === "kata-task-view").map(method => method.method);
+      if (!live) return;
+      setMethods(names);
+      if (!names.includes("replyStatus")) return;
+      const status = await sdk.plugins.callRpc({ pluginId: "kata-task-view", method: "replyStatus", input: {}, outputSchema: replyStatusSchema }).catch(() => null);
+      if (live) setCanReply(status?.reply === true);
+    })();
     return () => { live = false; };
   }, [sdk]);
-  return useMemo(() => ({
-    tasks: methods.includes("view") ? ref => `/plugins/kata-task-view/tasks/initiatives/${encodeURIComponent(ref)}` : null,
-    reply: methods.includes("reply") ? ref => `/plugins/kata-task-view/tasks/decisions/${encodeURIComponent(ref)}` : null,
-  }), [methods]);
+  return useMemo(() => tasksLinks(methods, canReply), [methods, canReply]);
 }
 
 export function MissionControlPage() {
@@ -156,7 +168,7 @@ export function MissionControlPage() {
   const usage = useUsage();
   const disk = useDisk();
   const now = useNow();
-  const { tasks: tasksHref, reply: replyHref } = useTasksLinks();
+  const { tasks: tasksHref, reply: replyHref, open: openHref } = useTasksLinks();
   const [refreshingMachines, setRefreshingMachines] = useState<ReadonlySet<string>>(new Set());
   const refreshMachine = useCallback(async (label: string) => {
     setRefreshingMachines(current => new Set(current).add(label));
@@ -171,16 +183,22 @@ export function MissionControlPage() {
   useEffect(() => { if (outdated) void snapshot.refetch(); }, [outdated]);
   const needsYou = useMemo(() => needsYouByInitiative(data?.decisions ?? []), [data]);
   const setup = data?.state === "setup";
+  const incompatible = !data && outdated && !snapshot.isFetching;
   return <div className="@container h-full overflow-y-auto">
     <div className="mx-auto w-full max-w-[96rem] space-y-6 p-4 md:p-6">
       {snapshot.error && !data ? <ErrorBanner title="The board could not be loaded">{snapshot.error.message}</ErrorBanner> : null}
+      {/* The read again still has another build's shape: say so, with Retry, rather than load forever. */}
+      {incompatible ? <ErrorBanner title="The board's data does not match this version of the page">
+        Retry, or reload bb if it stays like this.
+        <button type="button" onClick={() => { void snapshot.refetch(); }} className="mt-2 block rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-raised">Retry</button>
+      </ErrorBanner> : null}
       {data && !setup ? <KataBanners snapshot={data} now={now} /> : null}
 
       {setup ? <SetupCard title="Connect Mission control to your Kata project" settings={data.missingSettings}>
         Now, Next and Blocked need these settings. Usage and Disk below work without them.
       </SetupCard> : null}
 
-      {!setup ? <>
+      {!setup && !incompatible ? <>
         {data ? <Tiles snapshot={data} /> : <div className="grid gap-3 @min-[36rem]:grid-cols-3">{[0, 1, 2].map(index => <Panel key={index}><SkeletonRows rows={2} /></Panel>)}</div>}
 
         <div className="grid gap-6 @min-[900px]:grid-cols-3">
@@ -202,7 +220,7 @@ export function MissionControlPage() {
           <section className="order-1 min-w-0 space-y-6 @min-[900px]:order-2" aria-label="Needs you and Blocked">
             {data && data.decisions.length > 0 ? <div>
               <SectionLabel aside={<span className="font-mono tabular-nums text-destructive-text">{data.decisions.length}</span>}>Needs you</SectionLabel>
-              <NeedsYouList decisions={data.decisions} replyHref={replyHref} partial={data.unavailable.includes("attention")} />
+              <NeedsYouList decisions={data.decisions} replyHref={replyHref} openHref={openHref} partial={data.unavailable.includes("attention")} />
             </div> : null}
             <div>
             <SectionLabel aside={data && data.summary.blocked > 0 ? <span className="font-mono tabular-nums text-destructive-text">{data.summary.blocked}</span> : null}>Blocked</SectionLabel>

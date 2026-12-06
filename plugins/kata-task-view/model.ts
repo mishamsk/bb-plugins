@@ -15,8 +15,10 @@ export type ViewData = {
   threads?: Map<string, Coordinator>;
   /** bb could not be read: a linked thread missing from `threads` is unknown, not a broken link. */
   threadsUnavailable?: boolean;
-  /** Decision cards: the open ones, and the ones closed in the recent window. */
+  /** Open decision cards. */
   decisions?: KataIssue[];
+  /** Decision cards closed in the recent window; absent when they could not be read. */
+  decisionsClosed?: KataIssue[];
 };
 
 const meta = (issue: KataIssue, key: string) => key ? issue.metadata[key]?.trim() || null : null;
@@ -223,10 +225,13 @@ export function classifyThread(threadId: string, row: ThreadRow | undefined): Co
   return as("idle");
 }
 
-/** A decision card: labelled `decisionLabel`, in the initiative project when one is set. */
+/**
+ * A decision card: labelled `decisionLabel` and in the initiative project. Without an initiative
+ * project there are no decision cards, so the tab, the card detail and Reply are all off.
+ */
 export const isDecision = (issue: Pick<KataIssue, "labels" | "qualified_id" | "project_name">, config: Config) =>
-  Boolean(config.decisionLabel) && issue.labels.includes(config.decisionLabel)
-  && (!config.initiativeProject || projectOf(issue) === config.initiativeProject);
+  Boolean(config.decisionLabel) && Boolean(config.initiativeProject) && issue.labels.includes(config.decisionLabel)
+  && projectOf(issue) === config.initiativeProject;
 
 /**
  * Decision cards by state. They are listed even when their project is excluded (they are the
@@ -235,8 +240,9 @@ export const isDecision = (issue: Pick<KataIssue, "labels" | "qualified_id" | "p
  */
 export function decisionGroups(config: Config, data: ViewData): DecisionGroups | null {
   if (!data.decisions) return null;
-  const builder = new ItemBuilder(config, [...data.open ?? [], ...data.lanes?.flatMap(lane => lane.issues) ?? [], ...data.decisions]);
-  const items = data.decisions.filter(issue => isDecision(issue, config) && !issue.labels.some(label => config.excludedLabels.includes(label)))
+  const cards = [...data.decisions, ...data.decisionsClosed ?? []];
+  const builder = new ItemBuilder(config, [...data.open ?? [], ...data.lanes?.flatMap(lane => lane.issues) ?? [], ...cards]);
+  const items = cards.filter(issue => isDecision(issue, config) && !issue.labels.some(label => config.excludedLabels.includes(label)))
     .map(issue => builder.item(issue));
   const open = items.filter(item => item.status !== "closed");
   return {
@@ -270,7 +276,8 @@ function decisionLink(raw: z.infer<typeof linkInputSchema>, config: Config): Dec
       return threadId && THREAD_ID.test(threadId) && path && isStoragePath(path) ? { kind, label: label ?? path, threadId, path } : text;
     case "file": {
       if (!path || !isAbsolutePath(path)) return text;
-      const hostId = str(record.hostId) ?? (config.decisionFileHost || null);
+      // The host is the setting's, never the card's: a card cannot point the page at another bb host.
+      const hostId = config.decisionFileHost || null;
       return { kind, label: label ?? path, path, hostId };
     }
     case "url": {
@@ -282,10 +289,14 @@ function decisionLink(raw: z.infer<typeof linkInputSchema>, config: Config): Dec
   }
 }
 
-/** A card's round, `decision.round` (`2` or `"2"`): 1 when unset, null when set to anything else. */
+/**
+ * A card's round, `decision.round` (`2` or `"2"`): 1 when the key is absent, null when it is set
+ * to anything else, a blank value included.
+ */
 export function roundOf(metadata: Record<string, string>): number | null {
-  const raw = metadata["decision.round"]?.trim();
-  if (!raw) return 1;
+  if (!Object.hasOwn(metadata, "decision.round")) return 1;
+  const raw = metadata["decision.round"]!.trim();
+  if (!raw) return null;
   const value = jsonOrText(raw);
   const number = typeof value === "number" ? value : typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : NaN;
   return Number.isSafeInteger(number) && number > 0 ? number : null;
@@ -297,6 +308,15 @@ export function answerComment(shortId: string, round: number, body: string): str
   return `answer r:${shortId}.r${round} · src button\n${quoted}`;
 }
 
+/**
+ * The comment that answers this round, from any source (the button, chat): its first line starts
+ * `answer r:<short>.r<round>`, with no further digit, so round 1 never matches round 10.
+ */
+export function answerOf<T extends { body: string }>(comments: readonly T[], shortId: string, round: number): T | null {
+  const head = new RegExp(`^answer r:${shortId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.r${round}(?!\\d)`);
+  return comments.find(comment => head.test(comment.body.trimStart())) ?? null;
+}
+
 /** A metadata value that may be JSON: parsed when it is, else the raw string. */
 function jsonOrText(raw: string): unknown {
   try { return JSON.parse(raw); } catch { return raw; }
@@ -306,7 +326,7 @@ function jsonOrText(raw: string): unknown {
  * What a decision card's metadata says, every field optional. A field that is set but cannot be
  * read is left empty and named in `unreadable`, so the page still shows the question and body.
  */
-export function parseDecision(issue: KataIssue, item: Item, config: Config): Decision {
+export function parseDecision(issue: KataIssue, item: Item, config: Config, comments: readonly { body: string }[] = []): Decision {
   const metadata = issue.metadata;
   const unreadable: string[] = [];
   let options: Decision["options"] = [];
@@ -339,6 +359,7 @@ export function parseDecision(issue: KataIssue, item: Item, config: Config): Dec
   if (round === null) unreadable.push("decision.round");
   return {
     state: item.status === "closed" ? "closed" : item.attention ? "needs-you" : "answered",
-    question: meta(issue, config.attentionMessageKey), options, recommendedKey, recommendation, links, round: round ?? 1, unreadable,
+    question: meta(issue, config.attentionMessageKey), options, recommendedKey, recommendation, links, round: round ?? 1,
+    answered: round !== null && answerOf(comments, issue.qualified_id.slice(issue.qualified_id.indexOf("#") + 1), round) !== null, unreadable,
   };
 }

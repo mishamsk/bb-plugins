@@ -240,7 +240,9 @@ export function buildBoard(input: BoardInput): Omit<MissionSnapshot, "state" | "
     decisionRefs.add(entry.ref);
     decisions.push(entry);
   };
-  const isDecision = (issue: KataIssue) => Boolean(config.decisionLabel) && issue.labels.includes(config.decisionLabel) && issue.status !== "closed";
+  // The task view's rule: labelled decisionLabel and in the initiative project (here `project`).
+  const isDecision = (issue: KataIssue) => Boolean(config.decisionLabel) && issue.labels.includes(config.decisionLabel) && issue.status !== "closed"
+    && issue.qualified_id.slice(0, issue.qualified_id.indexOf("#")) === config.project;
   for (const { value, issues } of input.attention) {
     for (const issue of issues) {
       if (isExcluded(issue, excluded)) continue;

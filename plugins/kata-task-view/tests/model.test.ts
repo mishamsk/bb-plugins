@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { issueSchema, type KataIssue } from "../kata.ts";
-import { answerComment, buildInitiatives, decisionGroups, parseDecision, tabItems } from "../model.ts";
+import { answerComment, answerOf, buildInitiatives, decisionGroups, isDecision, parseDecision, roundOf, tabItems } from "../model.ts";
 import { parseConfig } from "../settings.ts";
 
 const config = parseConfig({
@@ -53,7 +53,27 @@ test("a decision card reads with every field optional, and splits by state", () 
   // No options or links: only the question (none here) and a free-text recommendation; the body carries the rest.
   const [first] = groups.needsYou;
   assert.deepEqual(parseDecision(cards[0]!, first!, config), {
-    state: "needs-you", question: null, options: [], recommendedKey: null, recommendation: "Ship it, then measure", links: [], round: 1, unreadable: [],
+    state: "needs-you", question: null, options: [], recommendedKey: null, recommendation: "Ship it, then measure", links: [], round: 1, answered: false, unreadable: [],
   });
   assert.equal(answerComment("d1", 2, "B\n\nbut later  "), "answer r:d1.r2 · src button\n> B\n>\n> but later");
+
+  // Without an initiative project there are no decision cards at all.
+  const noProject = { ...config, initiativeProject: "", decisionLabel: "decision" };
+  assert.equal(isDecision(cards[0]!, noProject), false);
+  assert.deepEqual(decisionGroups(noProject, { decisions: cards }), { needsYou: [], answered: [], closed: [] });
+
+  // Only an absent round is round 1; a blank or malformed one is unreadable.
+  assert.deepEqual([roundOf({}), roundOf({ "decision.round": "2" }), roundOf({ "decision.round": " " }), roundOf({ "decision.round": "x" })], [1, 2, null, null]);
+
+  // An answer for the round from any source counts; round 1 never matches round 10.
+  const comments = [{ body: "answer r:d1.r10 · src chat\n> A" }, { body: "note" }];
+  assert.equal(answerOf(comments, "d1", 1), null);
+  assert.equal(answerOf(comments, "d1", 10), comments[0]);
+  const linked = issue("plans#d6", { labels: ["decision"], metadata: {
+    attention: "needs-help", "decision.round": "2",
+    "decision.links": JSON.stringify([{ kind: "file", path: "/work/a.md", hostId: "host_elsewhere" }]),
+  } });
+  const parsed = parseDecision(linked, first!, { ...config, decisionFileHost: "host_files" }, [{ body: "answer r:d6.r2 · src chat\n> B" }]);
+  // A file link opens on the configured host only, never on one the card names.
+  assert.deepEqual([parsed.round, parsed.answered, parsed.links], [2, true, [{ kind: "file", label: "/work/a.md", path: "/work/a.md", hostId: "host_files" }]]);
 });

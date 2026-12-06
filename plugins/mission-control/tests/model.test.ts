@@ -67,6 +67,8 @@ test("maps children, attention and open blockers to their initiative", () => {
     issue("acme#card1", { labels: ["decision"], parent: { qualified_id: "acme#nextone" }, metadata: { attention_msg: "Pick A or B?" } }),
     issue("acme#card2", { labels: ["decision"] }),
     issue("acme#card3", { labels: ["decision", "scratch"] }),
+    // Outside the initiative project the label does not make a card: the task view would not show it as one.
+    issue("tools#card5", { labels: ["decision"] }),
   ] }, { value: "on-hold", issues: [issue("acme#nextone", { labels: [] }), issue("acme#card4", { labels: ["decision"], parent: { qualified_id: "acme#one" } })] }];
   const threads = new Map([["thr_one", { threadId: "thr_one", title: "Coordinator", status: "running" as const, detail: null }]]);
 
@@ -89,10 +91,10 @@ test("maps children, attention and open blockers to their initiative", () => {
   ]);
   assert.equal(board.blocked.find(entry => entry.itemRef === "acme#two")!.reason, "Pick a vendor");
   assert.equal(board.blocked.find(entry => entry.itemRef === "acme#nextone")!.lane, "next");
-  assert.deepEqual(board.other.map(entry => entry.itemRef), ["acme#stray"]);
+  assert.deepEqual(board.other.map(entry => entry.itemRef), ["acme#stray", "tools#card5"]);
   assert.equal(two!.blocked, true);
   assert.deepEqual(board.next.map(item => item.blocked), [true, true]);
-  assert.deepEqual(board.summary, { inFlight: 2, running: 1, waiting: 0, failed: 0, idle: 0, unstaffed: 1, other: 0, blocked: 6, needsYou: 3 });
+  assert.deepEqual(board.summary, { inFlight: 2, running: 1, waiting: 0, failed: 0, idle: 0, unstaffed: 1, other: 0, blocked: 7, needsYou: 3 });
   // Now's initiatives first, then Next's, then cards under neither.
   assert.deepEqual(board.decisions.map(entry => [entry.ref, entry.initiativeRef, entry.lane, entry.question]), [
     ["acme#card4", "acme#one", "now", null],
@@ -186,4 +188,16 @@ test("never presents kept data as current while a read runs or after it failed",
   const state = (hasData: boolean, error: boolean, isFetching: boolean, isLoading = false) => readState({ hasData, error, isLoading, isFetching });
   assert.deepEqual([state(false, false, true, true), state(false, true, false), state(true, false, false), state(true, false, true), state(true, true, false)],
     ["loading", "error", "current", "refreshing", "stale"]);
+});
+
+test("Reply links to the task view's card only when the task view says it can reply now", async () => {
+  const { tasksLinks } = await import("../ui/format.ts");
+  const can = tasksLinks(["view", "reply", "replyStatus"], true);
+  assert.deepEqual([can.reply?.("acme#c1"), can.open?.("acme#c1")], ["/plugins/kata-task-view/tasks/decisions/acme%23c1", "/plugins/kata-task-view/tasks/decisions/acme%23c1"]);
+  // Writes off there, or an older task view without replyStatus: Open card only.
+  const off = tasksLinks(["view", "reply", "replyStatus"], false);
+  assert.deepEqual([off.reply, off.open !== null], [null, true]);
+  // No task view: neither; the card falls back to its Kata link.
+  const none = tasksLinks([], false);
+  assert.deepEqual([none.reply, none.open, none.tasks], [null, null, null]);
 });

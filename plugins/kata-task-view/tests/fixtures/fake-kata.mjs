@@ -167,8 +167,14 @@ if (words === "projects list") {
   const state = stateFor(args[2]);
   print({ ref: args[2], revision: state.revision, metadata: state.metadata });
 } else if (words === "meta unset") {
+  // With the unset hold file, an unset waits until it is removed (the test changes settings meanwhile).
+  hold(env.FAKE_KATA_UNSET_HOLD_FILE);
   const state = stateFor(args[2]);
   const key = args[3];
+  // With the unset fail file, clearing the key it names fails as a conflict.
+  if (env.FAKE_KATA_UNSET_FAIL_FILE && existsSync(env.FAKE_KATA_UNSET_FAIL_FILE) && readFileSync(env.FAKE_KATA_UNSET_FAIL_FILE, "utf8") === key) {
+    fail(5, "conflict", `revision mismatch on ${args[2]}`);
+  }
   const ifValue = args.find(arg => arg.startsWith("--if-value="))?.slice("--if-value=".length);
   if ((env.FAKE_KATA_CONFLICT_FILE && existsSync(env.FAKE_KATA_CONFLICT_FILE)) || Number(flag("--if-match")) !== state.revision
     || (ifValue !== undefined && state.metadata[key] !== ifValue)) {
@@ -199,6 +205,11 @@ if (words === "projects list") {
   const receipts = state.receipts ?? {};
   if (key in receipts && receipts[key] !== body) fail(5, "idempotency_mismatch", "idempotency key was used with a different request");
   writeState({ ...state, receipts: { ...receipts, [key]: body } });
+  // A decision card keeps its comments, so show lists an answer posted earlier (once per key).
+  if (isCard(args[1]) && !(key in receipts)) {
+    const card = readDecision();
+    writeDecision({ ...card, comments: [...card.comments ?? [], { author: recordedActor() ?? "tester", body, created_at: new Date().toISOString() }] });
+  }
   print({ comment: { author: recordedActor() }, event: { actor: recordedActor() }, changed: true });
   // With the swap file, the token file is replaced right after the comment posts.
   if (env.FAKE_KATA_SWAP_FILE && existsSync(env.FAKE_KATA_SWAP_FILE)) {
@@ -221,9 +232,11 @@ if (words === "projects list") {
     ? [{ type: "parent", from: { qualified_id: ref, status: "open" }, to: { qualified_id: "plans#one", status: "open" } },
       { type: "parent", from: { qualified_id: "acme#a2", status: "open" }, to: { qualified_id: ref, status: "open" } }]
     : [];
+  const card = isCard(ref) ? readDecision() : null;
   print({
     web_url, issue: { ...subject, body: "Decide **when** to roll out." }, links, children: [],
-    comments: [{ author: "bo", body: "Friday works for me.", created_at: daysAgo(1) }],
+    comments: [{ author: "bo", body: "Friday works for me.", created_at: daysAgo(1) }, ...card?.comments ?? []],
+    ...card?.truncated ? { comments_truncated: true } : {},
   });
 } else if (args[0] === "digest") {
   print({ project_id: Number(flag("--project-id")), actors: [{ actor: "ana", issues: [{ issue_uid: "uid-a1", issue_short_id: "a1", actions: ["commented", "assigned:ana"] }] }] });
@@ -233,6 +246,7 @@ if (words === "projects list") {
   const status = flag("--status");
   const project = flag("--project");
   if (project === "plans" && flag("--label") === "decision") {
+    if (status === "closed" && env.FAKE_KATA_DECISION_CLOSED_FAIL && existsSync(env.FAKE_KATA_DECISION_CLOSED_FAIL)) fail(1, "internal", "closed list failed");
     print({ issues: status === "closed" ? decisionClosed() : open().filter(item => item.labels.includes("decision")), complete: true });
   } else if (status === "closed") {
     const closed = project === "acme"

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { Item, Writer, WriteResult } from "../contract.ts";
-import { editDraft, newDraft, pickOption, readWriteEntry, sendBlock, settleDraft, targetChange, targetOf, writes, type Draft } from "../ui/draft.ts";
+import type { Decision, Item, Writer, WriteResult } from "../contract.ts";
+import { editDraft, newDraft, pickOption, readWriteEntry, replyMode, sendBlock, settleDraft, targetChange, targetOf, writes, type Draft } from "../ui/draft.ts";
 
 const ok: WriteResult = { status: "ok", step: null, posted: "yes", message: "Comment posted.", fresh: null };
 const nothing: WriteResult = { status: "error", step: "comment", posted: "no", message: "Nothing was written.", fresh: null };
@@ -96,4 +96,52 @@ test("picking a decision option puts its key in the reply, keeping what you wrot
   assert.equal(pickOption("A", "B", keys), "B");
   assert.equal(pickOption("A: but keep auto-merge off", "B", keys), "B: but keep auto-merge off");
   assert.equal(pickOption("Only if it is cheap", "C", keys), "C: Only if it is cheap");
+});
+
+test("a reply is bound to its round and question, and a partial one is finished, never posted twice", async () => {
+  const sent: Draft[] = [];
+  const partial: WriteResult = { status: "partial", step: "attention", posted: "yes", message: "Comment posted; attention not cleared.", fresh: null };
+  const send = (result: WriteResult, target = { round: 1, question: "Lean plan?" }, finish = false) =>
+    writes.send("plans#d1", "reply", "scope-a", async request => { sent.push(request); return result; }, { target, finish });
+
+  // The answer posts but the flag stays: the draft and its request id stay, so Reply finishes it.
+  writes.edit("plans#d1", "B", "scope-a", { round: 1, question: "Lean plan?" });
+  await send(partial);
+  const kept = readWriteEntry("plans#d1").draft;
+  assert.deepEqual([kept.body, kept.sent, kept.requestId], ["B", "posted", sent[0]!.requestId]);
+  await send(ok);
+  assert.deepEqual([sent.length, sent[1]!.requestId, readWriteEntry("plans#d1").draft.body], [2, sent[0]!.requestId, ""]);
+
+  // An earlier send that may have posted, and then a new round: never sent as the new round's answer.
+  writes.edit("plans#d1", "C", "scope-a", { round: 1, question: "Lean plan?" });
+  await send({ status: "unknown", step: "comment", posted: "unknown", message: "Not known.", fresh: null });
+  const round2 = { round: 2, question: "Lean plan, then?" };
+  assert.equal(sendBlock(readWriteEntry("plans#d1").draft, "scope-a", round2), "retarget");
+  await send(ok, round2);
+  assert.equal(sent.length, 3);
+  // You review it and use it for round 2: the same text under a new request id, bound to round 2.
+  writes.retarget("plans#d1", "scope-a", round2);
+  await send(ok, round2);
+  assert.deepEqual([sent.length, sent[3]!.body, sent[3]!.requestId === sent[2]!.requestId, sent[3]!.target], [4, "C", false, round2]);
+  // A changed question in the same round needs the same review.
+  writes.edit("plans#d1", "A", "scope-a", round2);
+  assert.equal(sendBlock(readWriteEntry("plans#d1").draft, "scope-a", { round: 2, question: "Something else?" }), "retarget");
+
+  // Finishing an answer already on the card goes out even with an empty draft.
+  writes.discard("plans#d1");
+  await send(ok, round2, true);
+  assert.deepEqual([sent.length, sent[4]!.body], [5, ""]);
+});
+
+test("a decision card offers Reply, Finish, or nothing, from what the read shows", () => {
+  const writer: Writer = { scope: "scope-a", actor: "tester", actorFrom: "setting", attentionKey: "attention", attentionMessageKey: "attention_msg", issue: "start" };
+  const card = { status: "open", attention: "needs-help", attentionMessage: "Lean plan?" } as Item;
+  const decision: Decision = { state: "needs-you", question: "Lean plan?", options: [], recommendedKey: null, recommendation: null, links: [], round: 1, answered: false, unreadable: [] };
+  assert.equal(replyMode(card, decision, writer), "reply");
+  assert.equal(replyMode(card, decision, null), "none");
+  // An answer for the round is already on the card: Reply only finishes, with the flag set or only the question left.
+  assert.equal(replyMode(card, { ...decision, answered: true }, writer), "finish");
+  assert.equal(replyMode({ ...card, attention: null, attentionMessage: null }, { ...decision, state: "answered", answered: true }, writer), "finish");
+  assert.equal(replyMode({ ...card, attention: null, attentionMessage: null }, { ...decision, state: "answered", question: null, answered: true }, writer), "none");
+  assert.equal(replyMode(card, { ...decision, unreadable: ["decision.round"] }, writer), "round");
 });

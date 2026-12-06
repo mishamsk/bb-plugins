@@ -108,7 +108,7 @@ function Toolbar({ tab, prefs, setPrefs, features }: { tab: Tab; prefs: Prefs; s
 }
 
 const PART_LABEL: Record<string, string> = {
-  decisions: "decision cards", open: "open items", ready: "the ready list", initiatives: "initiatives", recent: "recent closes", "close-details": "close details", coordinators: "coordinator threads",
+  decisions: "decision cards", "decisions-closed": "recently closed decision cards", open: "open items", ready: "the ready list", initiatives: "initiatives", recent: "recent closes", "close-details": "close details", coordinators: "coordinator threads",
 };
 
 function Banners({ view, now }: { view: TaskView; now: number }) {
@@ -283,7 +283,7 @@ function TaskViewContent({ subPath }: PluginNavPanelProps) {
   } else if (route.tab === "decisions") {
     body = data.state === "error" || !data.decisions
       ? <EmptyState icon="warning" title="Decisions are unavailable">Kata could not be read, so the decision cards are not known.</EmptyState>
-      : <DecisionList groups={data.decisions} selected={route.open} compact={compact} now={now} onOpen={open} recentDays={data.features.recentDays} complete={data.complete} />;
+      : <DecisionList groups={data.decisions} selected={route.open} compact={compact} now={now} onOpen={open} recentDays={data.features.recentDays} complete={data.complete} closedUnavailable={data.unavailable.includes("decisions-closed")} />;
   } else {
     body = items.length === 0
       ? <EmptyState icon={data.state === "error" ? "warning" : route.tab === "blocked" && data.complete ? "shield" : "inbox"} title={data.state === "error" ? "Unavailable" : (data.complete ? EMPTY : EMPTY_INCOMPLETE)[route.tab].title}>

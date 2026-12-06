@@ -4,9 +4,9 @@
 
 Author: @mishamsk
 
-- Show decision cards (flagged items with the `decisionLabel` label, default `decision`) under a new Needs you section, grouped by initiative as "Needs you · N" with a Decision chip and the question, instead of under Blocked. Each card's Reply opens it in the Kata task view, whose reply box writes the answer; without a task view that can reply, it links to the card in Kata.
+- Show decision cards (flagged items in `project` with the `decisionLabel` label, default `decision`, the Kata task view's rule) under a new Needs you section, grouped by initiative as "Needs you · N" with a Decision chip and the question, instead of under Blocked; long text wraps on phones. Each card's Reply opens it in the Kata task view, whose reply box writes the answer, and shows only when the task view says it can reply now; otherwise Open card opens it there read-only, or in Kata.
 - Add a Needs you tile and a "Needs you · N" tag on Now rows and Next cards. Cards are counted apart from In flight's "waiting", which still counts only coordinators waiting for input. The navigation badge counts blocked entries plus cards.
-- Read a board cached by an older build of the page again instead of rendering it.
+- Read a board cached by an older build of the page again instead of rendering it; when the board read again still does not match, say so with Retry instead of loading forever.
 
 ## 0.2.2
 

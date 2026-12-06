@@ -133,7 +133,7 @@ export function DetailPane({ itemRef, onClose, onOpen, now }: {
           {itemRef}{item ? <span>· {item.status}</span> : null}
           {detail?.state === "stale" ? <span className="text-warning-text">· stale</span> : null}
         </p>
-        <h2 className="mt-0.5 text-base font-semibold leading-snug text-foreground">{item?.title ?? (query.isLoading ? "Loading…" : itemRef)}</h2>
+        <h2 className="mt-0.5 text-base font-semibold leading-snug text-foreground wrap-anywhere">{item?.title ?? (query.isLoading ? "Loading…" : itemRef)}</h2>
       </div>
       {item?.url ? <UrlLink href={item.url} className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-surface-raised hover:text-foreground">
         Open in Kata<Glyph name="external" className="size-3" />

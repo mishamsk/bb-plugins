@@ -105,15 +105,17 @@ export const decisionSchema = z.object({
   /** A recommendation that names no option, as text. */
   recommendation: z.string().nullable(),
   links: z.array(decisionLinkSchema),
-  /** `decision.round`, 1 when unset. */
+  /** `decision.round`, 1 when the key is absent; also 1 when it is unreadable (then named in `unreadable`). */
   round: z.number().int().positive(),
+  /** Whether the card's comments hold an answer for this round (`answer r:<short>.r<round>`). */
+  answered: z.boolean(),
   /** The metadata keys that were set but could not be read. */
   unreadable: z.array(z.string()),
 }).strict();
 export type Decision = z.infer<typeof decisionSchema>;
 
 /** Parts of a view that could not be read; the rest still shows. */
-export const unavailablePartSchema = z.enum(["open", "ready", "initiatives", "recent", "close-details", "coordinators", "decisions"]);
+export const unavailablePartSchema = z.enum(["open", "ready", "initiatives", "recent", "close-details", "coordinators", "decisions", "decisions-closed"]);
 export type UnavailablePart = z.infer<typeof unavailablePartSchema>;
 
 const countSchema = z.object({ total: z.number(), someday: z.number() }).strict().nullable();
@@ -261,6 +263,11 @@ export const rpcContract = defineRpcContract({
     input: z.object({}).strict().nullable(),
     output: z.object({ missionControl: z.boolean() }).strict(),
   },
+  replyStatus: {
+    experimental_description: "Whether this page can reply to decision cards now: writes are on and decision cards are set up. Does not contact Kata.",
+    input: z.object({}).strict().nullable(),
+    output: z.object({ reply: z.boolean() }).strict(),
+  },
   comment: {
     experimental_description: "Post a comment as the configured write actor on an item flagged for attention.",
     input: z.object({ ref: refInput, body: bodyInput, requestId: requestIdInput, ...writerInput }).strict(),
@@ -269,9 +276,12 @@ export const rpcContract = defineRpcContract({
   reply: {
     experimental_description: "Answer a decision card: post the reply as an answer comment, clear its attention flag and message only if the card has not changed since it was read, then notify the thread that handles decision replies.",
     input: z.object({
-      ref: refInput, body: bodyInput, requestId: requestIdInput, ...writerInput,
-      /** The revision, attention value, message and round the user saw. */
-      revision: z.number().int().nonnegative(), attention: z.string().min(1), message: z.string().nullable(), round: z.number().int().positive(),
+      ref: refInput, body: z.string().max(20_000), requestId: requestIdInput, ...writerInput,
+      /**
+       * The revision, attention value, message and round the user saw. `attention` is null when
+       * an answer is already on the card and only its message is left to clear.
+       */
+      revision: z.number().int().nonnegative(), attention: z.string().min(1).nullable(), message: z.string().nullable(), round: z.number().int().positive(),
     }).strict(),
     output: writeResultSchema,
   },

@@ -31,10 +31,11 @@ Set the item's `attentionKey` to one of `attentionValues` and its
 be the initiative itself, a child or a grandchild; the board files it under its
 initiative. Clear both keys once it is resolved.
 
-A flagged item that also has the `values.decisionLabel` label (default
-`decision`) is a decision card: the board shows it under **Needs you**, grouped
-by initiative, not under Blocked, with a Reply button that opens it in the Kata
-task view.
+A flagged item in the board's project that also has the
+`values.decisionLabel` label (default `decision`) is a decision card: the
+board shows it under **Needs you**, grouped by initiative, not under Blocked,
+with a Reply button that opens it in the Kata task view when that view can
+reply. The label must match the task view's `decisionLabel`.
 
 You do not need to flag a pending question or approval in your own thread: the
 board already shows coordinator threads that wait for input, failed, or end

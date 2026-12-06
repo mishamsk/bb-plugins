@@ -79,8 +79,8 @@ is built in.
 
 ## Needs you
 
-A decision card is a Kata item labelled `decisionLabel` (default `decision`)
-and flagged with one of `attentionValues`: a question only you can answer,
+A decision card is a Kata item in `project`, labelled `decisionLabel` (default
+`decision`) and flagged with one of `attentionValues`: a question only you can answer,
 with the question in `attentionMessageKey`. Such an item **needs you**, which
 is different from a coordinator that is **waiting**:
 
@@ -102,9 +102,17 @@ it is acted on.
 **Reply** opens the card in the [Kata task view](../kata-task-view)
 (`tasks/decisions/<ref>`), with its question, options, links and reply box;
 the task view posts the answer, clears the flag and tells the thread that
-routes your decisions. Without a task view that has Reply, the button is a
-link to the card in Kata. An empty `decisionLabel` treats cards like any other
+routes your decisions. Reply shows only when the task view says it can reply
+now (its `replyStatus`: writes on, decision cards set up). Otherwise each card
+has **Open card**, which opens it in the task view read-only, or in Kata
+without a task view. An empty `decisionLabel` treats cards like any other
 flagged item.
+
+The task view decides what a decision card is by the same rule: its
+`decisionLabel` in its `initiativeProject`. Set both plugins' `decisionLabel`
+to the same label, and the task view's `initiativeProject` to this plugin's
+`project`, so both count the same cards. A labelled item in another project
+is an ordinary flagged item here, under Blocked.
 
 ## Coordinators
 
@@ -173,7 +181,7 @@ empty hides itself. Without `kataServer`, `project`, `laneKey` and
 | `hillKey`, `hillUphillValue`, `hillDownhillValue` | | Hill key and values. |
 | `threadKey` | | Key holding the coordinator's bb thread id. |
 | `attentionKey`, `attentionValues`, `attentionMessageKey` | | Attention key, comma-separated values that count as blocked, and the reason key. |
-| `decisionLabel` | `decision` | Label that marks decision cards; flagged ones show under Needs you. Empty treats them as any other flagged item. |
+| `decisionLabel` | `decision` | Label that marks decision cards in `project`; flagged ones show under Needs you. Must match the Kata task view's `decisionLabel`. Empty treats them as any other flagged item. |
 | `ideaLabel`, `triageStageValue`, `decayKey` | | Optional counters. |
 | `usageMachines` | | Comma-separated bb machines to read usage from, by machine id or name. `<provider>:<machine>` limits only that provider (such as `claude-code:<machine>`) and wins over plain entries for it. Only an empty value reads every machine; an entry with an empty half, or separators alone, is rejected, and the page reports entries that match no machine. |
 | `cacheSeconds` | 60 | How long Kata, bb and usage data are cached. |

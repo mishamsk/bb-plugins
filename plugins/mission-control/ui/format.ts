@@ -56,3 +56,19 @@ export function readState({ hasData, error, isLoading, isFetching }: { hasData: 
   if (isFetching) return "refreshing";
   return error ? "stale" : "current";
 }
+
+/** A link into the Kata task view for one ref; null when there is none to offer. */
+export type RefLink = ((ref: string) => string) | null;
+
+/**
+ * Links into the Kata task view, from the methods it publishes and whether it says it can reply
+ * now: Reply only then, and Open card (read-only there) whenever its page is there.
+ */
+export function tasksLinks(methods: readonly string[], canReply: boolean): { tasks: RefLink; reply: RefLink; open: RefLink } {
+  const card = (ref: string) => `/plugins/kata-task-view/tasks/decisions/${encodeURIComponent(ref)}`;
+  return {
+    tasks: methods.includes("view") ? ref => `/plugins/kata-task-view/tasks/initiatives/${encodeURIComponent(ref)}` : null,
+    reply: canReply && methods.includes("reply") ? card : null,
+    open: methods.includes("view") ? card : null,
+  };
+}
