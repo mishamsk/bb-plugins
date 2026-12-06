@@ -5,7 +5,7 @@
 Author: @mishamsk
 
 - Link each Now initiative's child-task bar, and a new "Tasks →" link on Now rows and Next cards, to that initiative in the Kata task view when that plugin is installed.
-- Drop a kata error's text when it holds a secret too short to redact, keeping the error kind, the command and kata's connection phrases, so the DNS retry still works.
+- Drop the text of kata's error when it holds a secret too short to redact, keeping the error kind and the command. Whether a connect timeout earns the DNS retry is read from kata's error itself, before any redaction, so a withheld connect timeout is still retried and a response timeout still gets one try. The plugin's own messages, such as where kata was not found, always show.
 
 ## 0.2.0
 

@@ -15,6 +15,11 @@ if (env.FAKE_KATA_LEAK) {
   process.stderr.write(`${"x".repeat(385)} token=${env.KATA_AUTH_TOKEN}\n`);
   process.exit(1);
 }
+// A response timeout after a preamble that mentions a connect timeout (and the token).
+if (env.FAKE_KATA_PREAMBLE) {
+  process.stderr.write(`warning: an earlier try timed out while connecting token=${env.KATA_AUTH_TOKEN}\n`);
+  fail("timed out awaiting response headers");
+}
 if (env.KATA_SERVER !== "https://kata.example" || env.KATA_DAEMON) fail("no explicit daemon");
 if (env.FAKE_KATA_DOWN_FILE && existsSync(env.FAKE_KATA_DOWN_FILE)) fail("selected daemon refused the connection");
 // FAKE_KATA_DNS=leak also prints the token, as a diagnostic that must be withheld.

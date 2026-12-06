@@ -36,9 +36,24 @@ test("a diagnostic holding a secret too short to redact is dropped, keeping kata
     const list = await new KataClient(dns, new KataConnections()).list({ project: "acme", meta: ["lane=next"] });
     assert.ok(list.issues.length > 0);
     assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).godebug), [null, "netdns=go"]);
+
+    // Regression: kata's own error decides the retry, not a preamble line: a response timeout gets one try.
+    const once = join(mkdtempSync(join(tmpdir(), "mission-control-")), "kata.log");
+    const preamble = parseConfig({ kataExecutable: fakeKata, kataServer: "https://kata.example", kataEnv: `FAKE_KATA_PREAMBLE=1; FAKE_KATA_LOG=${once}` });
+    const timeout = await new KataClient(preamble, new KataConnections()).list({ project: "acme" }).catch((caught: unknown) => caught);
+    assert.ok(timeout instanceof KataError && timeout.kind === "daemon_unavailable" && !timeout.connectTimeout);
+    assert.equal(timeout.message, "timed out awaiting response headers");
+    assert.equal(readFileSync(once, "utf8").trim().split("\n").length, 1);
   } finally {
     delete process.env.KATA_AUTH_TOKEN;
   }
+});
+
+test("the plugin's own errors are never withheld, even with a short kataEnv value", async () => {
+  const config = parseConfig({ kataExecutable: "/nonexistent/kata", kataServer: "https://kata.example", kataEnv: "FAKE_KATA_FLAG=at" });
+  const error = await new KataClient(config, new KataConnections()).list({ project: "acme" }).catch((caught: unknown) => caught);
+  assert.ok(error instanceof KataError && error.kind === "executable_missing");
+  assert.match(error.message, /kata was not found at "\/nonexistent\/kata"/);
 });
 
 test("kata output is parsed as printed even when a configured value matches a JSON key", async () => {
