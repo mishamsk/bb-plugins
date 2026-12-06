@@ -56,6 +56,8 @@ test("a decision card reads with every field optional, and splits by state", () 
     state: "needs-you", question: null, options: [], recommendedKey: null, recommendation: "Ship it, then measure", links: [], round: 1, answered: false, messageSet: false, unreadable: [],
   });
   assert.equal(answerComment("d1", 2, "B\n\nbut later  "), "answer r:d1.r2 · src button\n> B\n>\n> but later");
+  // The request's tag follows the prefix the decision sweep parses.
+  assert.equal(answerComment("d1", 2, "B", "0a1b2c3d"), "answer r:d1.r2 · src button · req 0a1b2c3d\n> B");
 
   // Without an initiative project there are no decision cards at all.
   const noProject = { ...config, initiativeProject: "", decisionLabel: "decision" };

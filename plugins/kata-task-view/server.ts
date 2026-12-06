@@ -3,7 +3,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
 import { inheritedKataEnv, WriteScopes } from "./scope.ts";
 import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, MAX_BODY, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
-import { answerComment, answerOf, buildInitiatives, classifyThread, decisionGroups, detailLinks, isDecision, issueActivity, ItemBuilder, parseDecision, roundOf, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
+import { answerComment, answerOf, requestTag, buildInitiatives, classifyThread, decisionGroups, detailLinks, isDecision, issueActivity, ItemBuilder, parseDecision, roundOf, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
 import { missingDecisionSettings, missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
 
 /** The least time one view read may take; three kata timeouts when that is longer. */
@@ -613,7 +613,8 @@ export default async function plugin(bb: BbPluginApi) {
   async function notifyReply(request: ReplyRequest, result: WriteResult, facts: Facts): Promise<WriteResult> {
     // Only the button's own answer is announced as a button reply; clearing the flag under an
     // answer from another source (the decision thread's chat) sends nothing.
-    if (result.posted !== "yes" || !facts.ownAnswer) return result;
+    // A Finish that did nothing (refused, conflict) is no reply either.
+    if (result.posted !== "yes" || !facts.ownAnswer || (result.status !== "ok" && result.status !== "partial")) return result;
     if (!facts.notifyThread) return { ...result, notified: "off" };
     const soft = (reason: string): WriteResult => {
       bb.log.warn(`kata reply ${request.ref}: the decision thread was not notified: ${reason}`);
@@ -696,6 +697,11 @@ export default async function plugin(bb: BbPluginApi) {
     let fresh: WriteResult["fresh"] = null;
     /** A reply's own answer (from the button) is already on the card: this send only clears. */
     let ownOnCard = false;
+    /** Where another answer on the card came from, when this reply only clears under it. */
+    let otherAnswer: string | null = null;
+    /** Said with any result a reply gets under another source's answer: its own text was not posted. */
+    const notPosted = () => request.kind === "reply" && otherAnswer && !ownOnCard
+      ? ` An answer is already on the card (from ${otherAnswer}), so this text was not posted.` : "";
     const log = (step: string, outcome: string) => bb.log.info(`kata ${request.kind} ${ref}: ${step} ${outcome}`);
     /** Every step named: what was done, what failed or is unknown, and what was not tried. */
     const summary = (failed: Step, unknown: boolean, reason: string | null) => {
@@ -728,7 +734,8 @@ export default async function plugin(bb: BbPluginApi) {
           ? { status: "conflict", step, posted: "no", message: "The item changed; nothing was written.", fresh }
           : { status: "error", step, posted: "no", message: `Nothing was written: ${failure.message}`, fresh };
       }
-      return { status: "partial", step, posted: "yes", message: summary(step, false, reason), fresh };
+      // Partial: a step of this send landed. Posted only when the answer on the card is this request's.
+      return { status: "partial", step, posted: done.includes("comment") || ownOnCard || request.kind !== "reply" ? "yes" : "no", message: summary(step, false, reason) + notPosted(), fresh };
     };
     /** The actor Kata recorded the comment as, when it said. */
     let recordedAs: string | null = null;
@@ -745,7 +752,7 @@ export default async function plugin(bb: BbPluginApi) {
       const parts = [...done.map(each => each === step ? `${DONE[each]} as ${actor}, not as ${request.actor} as shown` : DONE[each]), ...rest.map(each => NOT_DONE[each])];
       const text = parts.join("; ");
       return {
-        status: rest.length > 0 ? "partial" : "ok", step: rest[0] ?? null, posted: "yes", wroteAs: actor, fresh,
+        status: rest.length > 0 ? "partial" : "ok", step: rest[0] ?? null, posted: done.includes("comment") || ownOnCard || request.kind !== "reply" ? "yes" : "no", wroteAs: actor, fresh,
         message: `${text[0]!.toUpperCase()}${text.slice(1)}. Kata records writes with this token as ${actor}; check the Kata token and writeActor.`,
       };
     };
@@ -803,12 +810,16 @@ export default async function plugin(bb: BbPluginApi) {
           return { status: "conflict", step: "preflight", posted: "no", message: "The card is on another round of this decision now. Nothing was written; read the card again.", fresh };
         }
         existing = answerOf(comments, short, round);
-        // The button's own answer: one with this reply's text, or one the button posted (`src button`),
-        // such as the earlier send a Finish with no text completes. Another source's leaves it unposted.
-        const mine = answerComment(short, round, request.body).trim();
-        ownOnCard = comments.some(comment => answerOf([comment], short, round) !== null
-          && (comment.body.trim() === mine || /· src button\s*$/.test(comment.body.trimStart().split("\n")[0]!)));
-        source = existing ? /· src (\S+)/.exec(existing.body.trimStart().split("\n")[0]!)?.[1] ?? "another source" : null;
+        // This request's own answer: its ledger line carries this request's tag (an earlier send of
+        // the same reply). Any other answer (chat, or a Reply from another page) is not this reply's.
+        const lineOf = (comment: { body: string }) => comment.body.trimStart().split(/\r?\n/)[0]!;
+        const tagged = (comment: { body: string }) => /· req ([0-9a-f]{8})(?:\s|$)/.exec(lineOf(comment))?.[1] === requestTag(request.requestId);
+        const answers = comments.filter(comment => answerOf([comment], short, round) !== null);
+        ownOnCard = answers.some(tagged);
+        const other = answers.find(comment => !tagged(comment));
+        const src = other ? /· src (\S+)/.exec(lineOf(other))?.[1] ?? null : null;
+        source = other ? src === "button" ? "another Reply" : src ?? "another source" : null;
+        if (!ownOnCard) otherAnswer = source;
         facts.ownAnswer = ownOnCard;
         if (!existing && commentsCut) {
           log("preflight", "comments cut off");
@@ -832,7 +843,7 @@ export default async function plugin(bb: BbPluginApi) {
         log("preflight", "changed");
         return { status: "conflict", step: "preflight", posted: "no", message: "The item changed since it was read. Nothing was written; review it and try again.", fresh };
       }
-      const body = request.kind === "reply" ? answerComment(short, request.round, request.body) : request.body;
+      const body = request.kind === "reply" ? answerComment(short, request.round, request.body, requestTag(request.requestId)) : request.body;
       if (body.length > MAX_BODY) {
         return { status: "error", step: "preflight", posted: "no", message: `Nothing was written: the reply is too long for a Kata comment (${MAX_BODY.toLocaleString("en")} characters with its answer line and quoting).`, fresh };
       }

@@ -97,15 +97,19 @@ differences:
    `answer r:<short>.r<round>`, from Reply or from the decision thread's
    chat). With one there, no second answer is posted: Reply clears what is left
    of the flag and message (a message of only spaces included) under the same
-   guards, says whether the answer there is the button's own, and refuses with
+   guards, says whether the answer there is this reply's own, and refuses with
    "An answer for round N is already on the card." when nothing is left. Only
-   the button's own answer (one with your text, or one marked `src button`)
-   counts as your reply and gets the decision thread's notice; under another
-   source's answer the flag clears and nobody is told. When Kata cuts the card's comments off and
+   this reply's own answer (one whose `req` tag is this request's: an earlier
+   send of the same reply) counts as posted and gets the decision thread's
+   notice, and only when that send cleared something. Under any other answer,
+   from chat or a Reply on another page, the flag clears, the page keeps your
+   text (it was not posted), and nobody is told. When Kata cuts the card's comments off and
    none of those shown is an answer, Reply refuses rather than risk a second
    one.
-2. The comment is the answer line `answer r:<short>.r<round> · src button`
-   (`<short>` is the id after `#`), then your text, each line quoted with `> `.
+2. The comment is the answer line
+   `answer r:<short>.r<round> · src button · req <tag>` (`<short>` is the id
+   after `#`; `<tag>` is 8 hex characters of the request id's hash), then your
+   text, each line quoted with `> `.
    Its idempotency key comes from the write scope, the request id, the card and
    the round.
 3. The two clears, exactly as Resolve's.

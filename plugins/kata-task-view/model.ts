@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Coordinator, CoordinatorStatus, Decision, DecisionGroups, DecisionLink, InitiativeNode, Item, Tab, TaskDetail, TaskView } from "./contract.ts";
 import { projectOf, type KataCloseRow, type KataDigest, type KataIssue, type KataShow } from "./kata.ts";
@@ -302,11 +303,18 @@ export function roundOf(metadata: Record<string, string>): number | null {
   return Number.isSafeInteger(number) && number > 0 ? number : null;
 }
 
-/** The answer comment a reply posts: the ledger line the decision sweep reads, then the reply quoted. */
-export function answerComment(shortId: string, round: number, body: string): string {
+/**
+ * The answer comment a reply posts: the ledger line the decision sweep reads, then the reply
+ * quoted. The line starts `answer r:<short>.r<round> · src button`, as the sweep parses it; `tag`,
+ * when given, follows as `· req <tag>` and names the request, so a retry knows its own answer.
+ */
+export function answerComment(shortId: string, round: number, body: string, tag?: string): string {
   const quoted = body.trim().split(/\r?\n/).map(line => line.trimEnd() ? `> ${line.trimEnd()}` : ">").join("\n");
-  return `answer r:${shortId}.r${round} · src button\n${quoted}`;
+  return `answer r:${shortId}.r${round} · src button${tag ? ` · req ${tag}` : ""}\n${quoted}`;
 }
+
+/** A request's tag on its answer's ledger line: 8 hex characters of the request id's hash. */
+export const requestTag = (requestId: string) => createHash("sha256").update(requestId).digest("hex").slice(0, 8);
 
 /**
  * The comment that answers this round, from any source (the button, chat): its first line starts

@@ -138,9 +138,10 @@ export function groupItems(items: Item[], grouping: Grouping): Group[] {
 
 export function GroupHeader({ label, hint, count }: { label: string; hint?: string | null; count: number }) {
   return <div className="sticky top-0 z-[1] flex items-baseline gap-2 border-b border-border bg-card/95 px-4 py-1.5 backdrop-blur-sm">
-    {/* On a narrow screen the hint gives way first, so the label stays whole. */}
-    <h3 className="max-w-full shrink-0 truncate text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">{label}</h3>
-    {hint ? <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-muted-foreground/60">{hint}</span> : <span className="flex-1" />}
+    {/* On a narrow screen the hint gives way first (it takes only spare room), then the label is
+        cut; the count always stays inside the panel. */}
+    <h3 className="min-w-0 truncate text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground" title={label}>{label}</h3>
+    {hint ? <span className="min-w-0 flex-1 basis-0 truncate font-mono text-[10.5px] text-muted-foreground/60">{hint}</span> : <span className="flex-1" />}
     <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">{count}</span>
   </div>;
 }

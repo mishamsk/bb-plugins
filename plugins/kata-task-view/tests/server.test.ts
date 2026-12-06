@@ -525,7 +525,8 @@ test("decision cards: the Decisions tab, the card detail, and Reply with its not
     ["ok", "yes", "yes", "Replied: answer posted as tester and the flag cleared. The decision thread was told."]);
   const key = `bb-ktv-${createHash("sha256").update(`${writer.scope}:req-reply1:plans#d1:r1`).digest("hex").slice(0, 40)}`;
   assert.deepEqual(writes(), [
-    ["comment", "plans#d1", "--body=answer r:d1.r1 · src button\n> B\n> keep it small", "--as=tester", "--idempotency-key", key, "--json"],
+    // The ledger line the decision sweep parses, then this request's tag.
+    ["comment", "plans#d1", `--body=answer r:d1.r1 · src button · req ${createHash("sha256").update("req-reply1").digest("hex").slice(0, 8)}\n> B\n> keep it small`, "--as=tester", "--idempotency-key", key, "--json"],
     ["meta", "unset", "plans#d1", "attention", "--if-match", "4", "--if-value=needs-help", "--as=tester", "--json"],
     ["meta", "unset", "plans#d1", "attention_msg", "--if-match", "5", "--if-value=Approve the lean plan (B)?", "--as=tester", "--json"],
   ]);
@@ -614,6 +615,28 @@ test("decision cards: the Decisions tab, the card detail, and Reply with its not
   writeFileSync(join(dir, "decision.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "decision.json"), "utf8")), metadata: { attention_msg: "  ", "decision.round": "1" } }));
   const blank = await detailOf("plans#d1");
   assert.deepEqual([blank.decision?.question, blank.decision?.messageSet, blank.decision?.answered, blank.writer !== null], [null, true, true, true]);
+  // A stale second page with a different request: another Reply's answer is on the card. The flag
+  // clears, this text is not posted (the page keeps it), and nobody is told.
+  const otherTab = { author: "tester", body: "answer r:d1.r1 · src button · req deadbeef\n> A", created_at: new Date().toISOString() };
+  reflag(61, "1", { comments: [otherTab] });
+  let sentAt = sent.length;
+  const stale = await reply({ requestId: "req-stale1", revision: 61, body: "B", scope: await live() });
+  assert.deepEqual([stale.status, stale.posted, stale.message, sent.length - sentAt],
+    ["ok", "no", "An answer for round 1 was already on the card (from another Reply), so this text was not posted; the flag is now cleared.", 0]);
+  // A chat answer and a clear that stops part way: partial, but this text is not posted, and nobody is told.
+  reflag(63, "1", { comments: [{ author: "cos", body: "answer r:d1.r1 · src chat\n> A", created_at: new Date().toISOString() }] });
+  writeFileSync(join(dir, "unset-fail"), "attention_msg");
+  sentAt = sent.length;
+  const chatPartial = await reply({ requestId: "req-chat3", revision: 63, body: "B", scope: await live() });
+  rmSync(join(dir, "unset-fail"));
+  assert.deepEqual([chatPartial.status, chatPartial.posted, /from chat\), so this text was not posted/.test(chatPartial.message), sent.length - sentAt], ["partial", "no", true, 0]);
+  // A Finish that does nothing (this request's answer is there and nothing is left): no second notice.
+  const ownTag = createHash("sha256").update("req-done1").digest("hex").slice(0, 8);
+  writeFileSync(join(dir, "decision.json"), JSON.stringify({ revision: 65, metadata: { "decision.round": "1" },
+    comments: [{ author: "tester", body: `answer r:d1.r1 · src button · req ${ownTag}\n> B`, created_at: new Date().toISOString() }] }));
+  sentAt = sent.length;
+  const noop = await reply({ requestId: "req-done1", revision: 65, attention: null, message: null, scope: await live() });
+  assert.deepEqual([noop.status, noop.posted, noop.message, sent.length - sentAt], ["conflict", "yes", "An answer for round 1 is already on the card.", 0]);
   // Comments Kata cut off could hide an answer: refused rather than risk a second one.
   reflag(60, "1", { truncated: true });
   before = writes().length;

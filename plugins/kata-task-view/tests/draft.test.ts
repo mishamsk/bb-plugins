@@ -109,6 +109,9 @@ test("a reply is bound to its round and question, and a partial one is finished,
   await send(partial);
   const kept = readWriteEntry("plans#d1").draft;
   assert.deepEqual([kept.body, kept.sent, kept.requestId], ["B", "posted", sent[0]!.requestId]);
+  // Another answer was on the card (chat, or a Reply from another page), so this text was not posted: the page keeps it.
+  const unposted = settleDraft({ ...newDraft("id-x", "B"), sent: "never" }, { status: "ok", posted: "no" }, undefined, "reply");
+  assert.deepEqual([unposted.body, unposted.sent, unposted.requestId], ["B", "no", "id-x"]);
   // A clear that fails again never makes it forget the answer is on the card.
   assert.equal(settleDraft(kept, { status: "conflict", posted: "no" }, undefined, "reply").sent, "posted");
   // Under new write settings it goes through "start a new reply", never "keep" (which would post nothing new).
