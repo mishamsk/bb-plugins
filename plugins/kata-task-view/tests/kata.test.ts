@@ -40,7 +40,7 @@ test("only the allowed kata commands run, and writes only as the write actor", a
 
   // The builders' commands pass.
   await client.run(["show", "acme#a1", "--json"]);
-  assert.equal(await client.comment("acme#a1", "--looks like a flag", "12345678"), null);
+  assert.deepEqual(await client.comment("acme#a1", "--looks like a flag", "12345678"), { revision: null, actor: "tester" });
   const calls = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).args);
   assert.deepEqual(calls.at(-1), ["comment", "acme#a1", "--body=--looks like a flag", "--as", "tester", "--idempotency-key", "bb-ktv-12345678", "--json"]);
 });
@@ -56,6 +56,9 @@ test("a failed write counts as not written only when kata's error envelope says 
     // Regression: the envelope is the last JSON object, so a brace in a preamble does not hide it.
     kataFailure(7, `loading {profile} from config\n${envelope(7, "daemon_unavailable", "kata timed out while connecting to the daemon")}`),
     kataFailure(7, `warning: {x}\n${JSON.stringify({ error: { code: "daemon_unavailable", message: "selected daemon refused the connection", exit_code: 7 } }, null, 2)}`),
+    // Regression: an envelope after a prefix on its line, and a multiline one with text after it.
+    kataFailure(7, `kata: ${envelope(7, "daemon_unavailable", "kata timed out while connecting to the daemon")}`),
+    kataFailure(7, `${JSON.stringify({ error: { code: "daemon_unavailable", message: "selected daemon {x} refused the connection", exit_code: 7 } }, null, 2)}\nhint: check KATA_SERVER`),
   ];
   const mayHaveLanded = [
     // Regression: plain text without kata's envelope is never proof that nothing was written.
@@ -74,6 +77,18 @@ test("a failed write counts as not written only when kata's error envelope says 
   ];
   assert.deepEqual(notSent.map(certainlyNotWritten), notSent.map(() => true));
   assert.deepEqual(mayHaveLanded.map(certainlyNotWritten), mayHaveLanded.map(() => false));
+});
+
+test("a retry refused before it starts keeps the first try's outcome", async () => {
+  // Regression: the first try's plain-text connect diagnostic is no proof that nothing was sent,
+  // so a retry the scope check refuses leaves the comment unknown, not "not written".
+  let launches = 0;
+  const client = new KataClient(settings({ FAKE_KATA_PLAIN_CONNECT: "1" }), new KataConnections(), {
+    beforeLaunch: () => { if (++launches > 1) throw new KataError("refused", "the settings changed during the write"); },
+  });
+  const error = await client.comment("acme#a1", "Friday", "12345678").catch((caught: unknown) => caught);
+  assert.ok(error instanceof KataError);
+  assert.deepEqual([launches, error.kind, error.connect, certainlyNotWritten(error)], [2, "daemon_unavailable", "timeout", false]);
 });
 
 test("the plugin's own errors are never withheld, but every configured secret in them is redacted", async () => {

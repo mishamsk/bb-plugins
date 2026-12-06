@@ -58,10 +58,16 @@ test("the plugin's own errors are never withheld, but every configured secret in
   assert.equal(error.message, 'kata was not found at "/nonexistent/[redacted]/[redacted]/[redacted]/kata". Set kataExecutable to its absolute path.');
 });
 
-test("kata's error envelope is the last JSON object it printed, so a brace in a preamble does not hide it", () => {
+test("kata's error envelope is the last JSON object it printed, whatever comes before or after it", () => {
   const envelope = JSON.stringify({ error: { code: "daemon_unavailable", message: "timed out awaiting response headers", exit_code: 7 } });
   const failure = kataFailure(7, `retry {1}: timed out while connecting\n${envelope}`);
   assert.deepEqual([failure.kind, failure.connectTimeout, failure.message], ["daemon_unavailable", false, "timed out awaiting response headers"]);
+  // Regression, as in 0.2.0: an envelope after a prefix on its line decides, so this gets no retry.
+  const prefixed = kataFailure(7, `timed out while connecting: ${envelope}`);
+  assert.deepEqual([prefixed.connectTimeout, prefixed.message], [false, "timed out awaiting response headers"]);
+  // A multiline envelope followed by other text.
+  const trailing = kataFailure(7, `${JSON.stringify(JSON.parse(envelope), null, 2)}\nhint: timed out while connecting`);
+  assert.deepEqual([trailing.connectTimeout, trailing.message], [false, "timed out awaiting response headers"]);
 });
 
 test("a plain-text connect timeout followed by a help line still gets the DNS retry", async () => {

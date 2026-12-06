@@ -250,7 +250,7 @@ export function listArgs(filters: ListFilters, cursor: string | null = null): st
 export const REF_PATTERN = /^[A-Za-z0-9][\w.-]*#[A-Za-z0-9]+$/;
 export const isRef = (value: string) => REF_PATTERN.test(value);
 /** An actor name; never starts with a dash. */
-const ACTOR_PATTERN = /^[A-Za-z0-9][\w.@-]*$/;
+export const ACTOR_PATTERN = /^[A-Za-z0-9][\w.@-]*$/;
 export const MAX_BODY = 20_000;
 
 // ---------------------------------------------------------------------------------------------
@@ -286,6 +286,8 @@ const COMMANDS: CommandSpec[] = [
   { words: ["audit", "closes"], positional: [], flags: { "--project": "value", "--since": "value", "--json": "bool" } },
   { words: ["digest"], positional: [], flags: { "--project-id": "value", "--since": "value", "--json": "bool" } },
   { words: ["meta", "get"], positional: [anyRef], flags: { "--json": "bool" } },
+  // The effective actor: kata status reports the daemon's identity for the token, if it has one.
+  { words: ["status"], positional: [anyRef], flags: { "--json": "bool" } },
   // Writes: a comment, and clearing the two configured attention keys. Each runs as the write actor.
   {
     words: ["comment"], positional: [anyRef], write: true,
@@ -350,6 +352,14 @@ export const writeArgs = {
 };
 
 /** The issue revision a write printed, wherever kata put it; null when it printed none. */
+/** What a write's answer says: the revision it left, and the actor Kata recorded it as. */
+export type WriteReceipt = { revision: number | null; actor: string | null };
+const textAt = (raw: unknown, object: string, field: string): string | null => {
+  const value = ((raw as Record<string, Record<string, unknown> | undefined> | null)?.[object])?.[field];
+  return typeof value === "string" && value !== "" ? value : null;
+};
+const statusSchema = z.object({ actor: z.string().nullish(), actor_source: z.string() });
+
 export function revisionOf(raw: unknown): number | null {
   const record = (raw ?? {}) as Record<string, unknown>;
   for (const candidate of [record.revision, (record.issue as Record<string, unknown> | undefined)?.revision, record.issue_revision]) {
@@ -464,15 +474,30 @@ export class KataClient {
     return { revision: parsed.revision, metadata: parsed.metadata };
   }
 
-  /** Post a comment as the write actor; returns the revision kata printed, if any. Never aborted once started. */
-  /** Post a comment; `key` makes it idempotent (`bb-ktv-<key>`), so a retry posts it once. */
-  async comment(ref: string, body: string, key: string): Promise<number | null> {
-    return revisionOf(await this.run(writeArgs.comment(ref, body, this.config.writeActor, key)));
+  /**
+   * The actor Kata attributes writes to when the token carries an identity (kata status reports
+   * it with source `daemon`; Kata then ignores `--as`), or null when writes keep `--as`.
+   * Throws when kata's answer does not say.
+   */
+  async tokenActor(ref: string, signal?: AbortSignal): Promise<string | null> {
+    const parsed = parseOutput(statusSchema, await this.run(["status", ref, "--json"], signal), "status");
+    return parsed.actor_source === "daemon" ? parsed.actor || null : null;
+  }
+
+  /**
+   * Post a comment as the write actor; `key` makes it idempotent (`bb-ktv-<key>`), so a retry
+   * posts it once. Returns the revision and the author Kata recorded, if it printed them. Never
+   * aborted once started.
+   */
+  async comment(ref: string, body: string, key: string): Promise<WriteReceipt> {
+    const raw = await this.run(writeArgs.comment(ref, body, this.config.writeActor, key));
+    return { revision: revisionOf(raw), actor: textAt(raw, "comment", "author") ?? textAt(raw, "event", "actor") };
   }
 
   /** Clear one attention key only if the issue is still at `ifMatch` and the key still holds `ifValue`. */
-  async unset(ref: string, key: string, ifMatch: number, ifValue: string): Promise<number | null> {
-    return revisionOf(await this.run(writeArgs.unset(ref, key, ifMatch, ifValue, this.config.writeActor)));
+  async unset(ref: string, key: string, ifMatch: number, ifValue: string): Promise<WriteReceipt> {
+    const raw = await this.run(writeArgs.unset(ref, key, ifMatch, ifValue, this.config.writeActor));
+    return { revision: revisionOf(raw), actor: textAt(raw, "event", "actor") };
   }
 
   /**
@@ -540,7 +565,15 @@ export class KataClient {
         && error.connect === "timeout" && !error.maybeSent;
       if (!connectTimeout) throw error;
       if (useFallback || configuredGodebug) await pause(RETRY_PAUSE_MS, signal);
-      const result = await this.attempt(config, args, !configuredGodebug, signal);
+      let result;
+      try {
+        result = await this.attempt(config, args, !configuredGodebug, signal);
+      } catch (retryError) {
+        // A retry refused before it started tells nothing about the first try: its outcome stands,
+        // so an ambiguous first try stays unknown rather than becoming "nothing was written".
+        if (retryError instanceof KataError && retryError.kind === "refused") throw error;
+        throw retryError;
+      }
       if (!configuredGodebug) this.connections.rememberDnsFallback(config);
       return result;
     }
@@ -593,24 +626,39 @@ const secretsOf = (env: NodeJS.ProcessEnv, config: { kata: { authToken: string |
   [...effectiveSecrets(env, config.kata.env), config.kata.authToken].filter((value): value is string => Boolean(value));
 
 /**
- * kata's error envelope: the last line, or block of lines through the end, that parses as a JSON
- * object with an `error` object. Searched from the end, so a brace in a preamble never hides it.
+ * kata's error envelope: the last balanced JSON object in its output that has an `error` object.
+ * Searched from the end, so a brace in a preamble never hides it, and a prefix on the same line
+ * or text after it does not either.
  */
 function errorEnvelope(output: string): { code?: unknown; message?: unknown } | null {
-  const lines = output.split("\n");
-  for (let index = lines.length - 1; index >= 0; index--) {
-    if (!lines[index]!.trimStart().startsWith("{")) continue;
-    for (const candidate of [lines.slice(index).join("\n"), lines[index]!]) {
-      try {
-        const parsed = JSON.parse(candidate) as unknown;
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          const error = (parsed as { error?: unknown }).error;
-          if (error && typeof error === "object" && !Array.isArray(error)) return error as { code?: unknown; message?: unknown };
-        }
-      } catch { /* not this block */ }
-    }
+  for (let start = output.lastIndexOf("{"); start >= 0; start = start > 0 ? output.lastIndexOf("{", start - 1) : -1) {
+    const end = balancedEnd(output, start);
+    if (end < 0) continue;
+    try {
+      const parsed = JSON.parse(output.slice(start, end + 1)) as unknown;
+      const error = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as { error?: unknown }).error : undefined;
+      if (error && typeof error === "object" && !Array.isArray(error)) return error as { code?: unknown; message?: unknown };
+    } catch { /* not an object */ }
   }
   return null;
+}
+
+/** Where the object opening at `start` closes, skipping braces inside JSON strings; -1 when it does not. */
+function balancedEnd(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < text.length; index++) {
+    const char = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === "\"") inString = false;
+    } else if (char === "\"") inString = true;
+    else if (char === "{") depth++;
+    else if (char === "}" && --depth === 0) return index;
+  }
+  return -1;
 }
 
 /**

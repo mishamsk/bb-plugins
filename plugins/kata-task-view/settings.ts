@@ -37,7 +37,7 @@ export const settingsDescriptors = {
   attentionMessageKey: text("Attention message key", "Metadata key with the attention reason."),
   somedayKey: text("Someday key", "Metadata key that parks an item; parked items are hidden unless you show them."),
   recentDays: { type: "number", label: "Recent window (days)", description: "How far back Recent and the closed toggle look.", default: 7, experimental_schema: int(1, 30) },
-  writeActor: { ...text("Write actor", "Kata actor that comments and resolves are posted as (--as). Empty keeps the page read-only."), experimental_schema: actorSchema },
+  writeActor: { ...text("Write actor", "Kata actor that comments and resolves are posted as (--as). When the Kata token carries an identity, Kata uses that instead: leave this empty or set it to the same actor. Empty, with a token without an identity, keeps the page read-only."), experimental_schema: actorSchema },
 } as const;
 
 export type RawSettings = { [Key in keyof typeof settingsDescriptors]?: string | number | boolean | undefined };
@@ -101,5 +101,8 @@ export function missingInitiativeSettings(config: Config): string[] {
     .filter(([, value]) => !value).map(([key]) => key);
 }
 
-/** Comment and Resolve need an actor and the attention keys they answer and clear. */
-export const writesEnabled = (config: Config) => Boolean(config.writeActor && config.attentionKey && config.attentionValues.length > 0);
+/**
+ * Comment and Resolve need the attention keys they answer and clear. The actor comes from the
+ * Kata token's identity or `writeActor`; the server works out which (see the detail's writer).
+ */
+export const writesEnabled = (config: Config) => Boolean(config.attentionKey && config.attentionValues.length > 0);

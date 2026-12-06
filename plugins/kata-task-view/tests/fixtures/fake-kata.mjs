@@ -32,6 +32,13 @@ if (args[0] === "comment" && env.FAKE_KATA_CONNECT_FILE && existsSync(env.FAKE_K
   fail(7, "daemon_unavailable", "kata timed out while connecting to the daemon");
 }
 
+// With plain-connect, a comment without the DNS fallback prints a plain-text connect diagnostic
+// with no envelope: kata's own wording, but not proof that nothing was sent.
+if (args[0] === "comment" && env.FAKE_KATA_PLAIN_CONNECT && !(env.GODEBUG ?? "").includes("netdns=go")) {
+  process.stderr.write("kata: timed out while connecting to the daemon\n");
+  process.exit(7);
+}
+
 const now = Date.now();
 const daysAgo = days => new Date(now - days * 86_400_000).toISOString();
 const issue = (ref, fields = {}) => {
@@ -42,6 +49,12 @@ const issue = (ref, fields = {}) => {
     created_at: daysAgo(20), updated_at: daysAgo(1), web_url: `https://kata.example/${ref}`, ...fields,
   };
 };
+/**
+ * Who Kata records a write as: like Kata, a token's identity wins over --as. With the author file,
+ * the token's identity changed on the Kata side after the plugin asked.
+ */
+const recordedActor = () => (env.FAKE_KATA_AUTHOR_FILE && existsSync(env.FAKE_KATA_AUTHOR_FILE) ? readFileSync(env.FAKE_KATA_AUTHOR_FILE, "utf8") : null)
+  ?? env.FAKE_KATA_TOKEN_ACTOR ?? args[args.indexOf("--as") + 1];
 const print = value => process.stdout.write(JSON.stringify({ kata_api_version: 1, ...value }));
 const flag = name => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : null; };
 const metas = args.flatMap((arg, index) => arg === "--meta" ? [args[index + 1]] : []);
@@ -79,6 +92,10 @@ if (words === "projects list") {
       { time: daysAgo(3), actor: "bo", issue: "c2", reason: "wontfix", message: null, evidence_types: [], event_id: 8 }]
     : [];
   print({ rows });
+} else if (args[0] === "status") {
+  // Like Kata's status: a token with an identity is reported with source "daemon".
+  const token = env.FAKE_KATA_TOKEN_ACTOR;
+  print({ issue: args[1], actor: token ?? "local-user", actor_source: token ? "daemon" : "env", auth: token ? "db_token" : "none" });
 } else if (words === "meta get") {
   const state = readState();
   print({ ref: args[2], revision: state.revision, metadata: state.metadata });
@@ -97,7 +114,7 @@ if (words === "projects list") {
   if (env.FAKE_KATA_LOST_FILE && existsSync(env.FAKE_KATA_LOST_FILE)) fail(7, "daemon_unavailable", "timed out awaiting response headers");
   // kata's wording when a connect-phase timeout may still have delivered the mutation.
   if (env.FAKE_KATA_MAYBE_FILE && existsSync(env.FAKE_KATA_MAYBE_FILE)) fail(7, "daemon_unavailable", "kata timed out while connecting to the daemon; mutation result may be unknown");
-  print({ revision: state.revision });
+  print({ issue: { revision: state.revision }, event: { actor: recordedActor() }, changed: true });
 } else if (args[0] === "comment") {
   // Like Kata, a comment leaves the issue's revision as it was. With the race file, another
   // writer replaces the attention message (and so bumps the revision) while the comment posts.
@@ -115,7 +132,7 @@ if (words === "projects list") {
   const receipts = state.receipts ?? {};
   if (key in receipts && receipts[key] !== body) fail(5, "idempotency_mismatch", "idempotency key was used with a different request");
   writeState({ ...state, receipts: { ...receipts, [key]: body } });
-  print({ comment: { author: flag("--as") } });
+  print({ comment: { author: recordedActor() }, event: { actor: recordedActor() }, changed: true });
 } else if (args[0] === "show") {
   const ref = args[1];
   const base = open().find(item => item.qualified_id === ref) ?? issue(ref);

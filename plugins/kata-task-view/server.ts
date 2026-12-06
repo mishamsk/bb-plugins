@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type Writer, type WriteResult } from "./contract.ts";
 import { inheritedKataEnv, WriteScopes } from "./scope.ts";
-import { certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
+import { ACTOR_PATTERN, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
 import { buildInitiatives, classifyThread, detailLinks, issueActivity, ItemBuilder, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
 import { missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
 
@@ -117,13 +117,41 @@ export default async function plugin(bb: BbPluginApi) {
   const invalidate = (list: string[]) => { if (!lifetime.signal.aborted) bb.rpc.experimental_invalidate(list); };
   /** The write scope (see scope.ts) and what a write under it does: the actor and the attention keys. */
   const scopes = new WriteScopes();
-  const writerFor = (config: Config): Writer | null => {
+  const scopeFor = (config: Config) => writesEnabled(config) ? scopes.scopeFor(writeSettings(config)).nonce : null;
+  /**
+   * The token's identity as Kata reported it for the current scope (null: the token has none, so
+   * Kata records `--as`). Asked once per scope; a write recorded as someone else forgets it.
+   */
+  let identity: { scope: string; tokenActor: string | null } | null = null;
+  type WriterState = Pick<TaskDetail, "writer" | "writesOff">;
+  /**
+   * Who a write would really be recorded as, and on what. When the Kata token carries an identity,
+   * Kata records writes as that actor whatever `--as` says, so that actor is the writer's; a
+   * different `writeActor` turns writes off rather than picking one. When Kata cannot tell, writes
+   * are off too: the page never claims an actor Kata may not use.
+   */
+  async function writerState(config: Config, kata: KataClient, ref: string, signal?: AbortSignal): Promise<WriterState> {
+    if (!writesEnabled(config)) return { writer: null, writesOff: null };
     const { nonce, issue } = scopes.scopeFor(writeSettings(config));
-    return writesEnabled(config)
-      ? { scope: nonce, actor: config.writeActor, attentionKey: config.attentionKey, attentionMessageKey: config.attentionMessageKey || null, issue }
-      : null;
-  };
-  const scopeFor = (config: Config) => writerFor(config)?.scope ?? null;
+    let tokenActor: string | null;
+    if (identity?.scope === nonce) tokenActor = identity.tokenActor;
+    else {
+      try { tokenActor = await kata.tokenActor(ref, signal); } catch (error) {
+        return { writer: null, writesOff: `Writes are off: Kata did not say which actor they would be recorded as (${failureOf(error).message}).` };
+      }
+      identity = { scope: nonce, tokenActor };
+    }
+    if (tokenActor && config.writeActor && tokenActor !== config.writeActor) {
+      return { writer: null, writesOff: `Writes are off: writeActor is ${config.writeActor}, but Kata records writes with this token as ${tokenActor}. Set writeActor to ${tokenActor} or leave it empty, or use a token for ${config.writeActor}.` };
+    }
+    if (tokenActor && !ACTOR_PATTERN.test(tokenActor)) return { writer: null, writesOff: `Writes are off: Kata records writes with this token as "${tokenActor}", which is not an actor name the plugin passes to kata.` };
+    const actor = tokenActor ?? config.writeActor;
+    if (!actor) return { writer: null, writesOff: null };
+    return {
+      writer: { scope: nonce, actor, actorFrom: tokenActor ? "token" : "setting", attentionKey: config.attentionKey, attentionMessageKey: config.attentionMessageKey || null, issue },
+      writesOff: null,
+    };
+  }
   /** Kata's idempotency key for a request id under a scope: a reused id under a new scope is a new comment. */
   const idempotencyKey = (nonce: string, requestId: string) => createHash("sha256").update(`${nonce}:${requestId}`).digest("hex").slice(0, 40);
 
@@ -303,7 +331,7 @@ export default async function plugin(bb: BbPluginApi) {
       attention: Boolean(config?.attentionKey && config.attentionValues.length > 0),
       someday: Boolean(config?.somedayKey),
       initiatives: config ? missingInitiativeSettings(config).length === 0 : false,
-      writeActor: config && writesEnabled(config) ? config.writeActor : null,
+      writeActor: config && writesEnabled(config) && config.writeActor ? config.writeActor : null,
       attentionKey: config?.attentionKey || null,
       attentionMessageKey: config?.attentionMessageKey || null,
       recentDays: config?.recentDays ?? 7,
@@ -420,8 +448,8 @@ export default async function plugin(bb: BbPluginApi) {
     const base: TaskDetail = {
       state: "ok", error: null, fetchedAt: null, item: null, body: null, comments: [], commentsTruncated: false,
       links: [], activity: [], activityDays: config.recentDays, activityError: null,
-      // Writes about this item send back the scope of the read they act on.
-      writer: writerFor(config),
+      // Set when the detail is served: who writes about this item would be recorded as, now.
+      writer: null, writesOff: null,
     };
     let show: KataShow;
     try {
@@ -460,13 +488,14 @@ export default async function plugin(bb: BbPluginApi) {
   async function detail(ref: string, refresh: boolean): Promise<TaskDetail> {
     return withRun(async run => {
       if (missingSettings(run.config).length > 0) {
-        return { state: "setup", error: null, fetchedAt: null, item: null, body: null, comments: [], commentsTruncated: false, links: [], activity: [], activityDays: run.config.recentDays, activityError: null, writer: null };
+        return { state: "setup", error: null, fetchedAt: null, item: null, body: null, comments: [], commentsTruncated: false, links: [], activity: [], activityDays: run.config.recentDays, activityError: null, writer: null, writesOff: null };
       }
-      let result = await detailLoader(ref).get(run, run.config.cacheMs, refresh);
-      // A copy read under a scope that has since been replaced is read again, so its scope is live.
-      if ((result.writer?.scope ?? null) !== scopeFor(run.config)) result = await detailLoader(ref).get(run, run.config.cacheMs, true);
+      const result = await detailLoader(ref).get(run, run.config.cacheMs, refresh);
       if (refresh) invalidate([detailTag(ref)]);
-      return result;
+      // The writer is worked out as the detail is served, so it is always the live one; only an
+      // item that needs attention can be answered, so only then is Kata asked about the actor.
+      if (!result.item?.attention || result.item.status === "closed") return result;
+      return { ...result, ...await writerState(run.config, run.kata, ref, deadline(run)) };
     });
   }
 
@@ -490,24 +519,32 @@ export default async function plugin(bb: BbPluginApi) {
     const { config } = run;
     const { ref } = request;
     if (!writesEnabled(config)) {
-      return { status: "error", step: null, posted: "no", message: "Writes are off: set writeActor, attentionKey and attentionValues.", fresh: null };
+      return { status: "error", step: null, posted: "no", message: "Writes are off: set attentionKey and attentionValues.", fresh: null };
     }
     // The write lands only under the scope of the read it acts on, as the actor and on the
     // attention key that read showed: one queued behind others, one from a read under other
     // settings, or one whose scope expired writes nothing.
-    const live = writerFor(config);
+    let state: WriterState;
+    try { state = await writerState(config, run.kata, ref); } catch (error) {
+      return { status: "error", step: "preflight", posted: "no", message: `Nothing was written: ${failureOf(error).message}`, fresh: null };
+    }
+    const live = state.writer;
     if (!live || request.scope !== live.scope || request.actor !== live.actor || request.attentionKey !== live.attentionKey) {
-      // The page reads the item again, so it picks up the live scope.
+      // The page reads the item again, so it picks up the live writer.
       details.get(ref)?.clear();
       invalidate([detailTag(ref)]);
-      return { status: "error", step: null, posted: "no", message: "Nothing was written: the Kata settings changed, or the page was read too long ago. Check the item and send again.", fresh: null };
+      const message = state.writesOff ? `Nothing was written. ${state.writesOff}`
+        : !live ? "Nothing was written: writes are off. Set writeActor, or use a Kata token with an identity."
+        : request.actor !== live.actor && request.scope === live.scope ? `Nothing was written: Kata would record it as ${live.actor}, not ${request.actor} as shown. Check the item and send again.`
+        : "Nothing was written: the Kata settings changed, or the page was read too long ago. Check the item and send again.";
+      return { status: "error", step: null, posted: "no", message, fresh: null };
     }
     /** Raised by the launch check below, before kata starts, so that step certainly did not run. */
     const settingsChanged = new KataError("refused", "the settings changed during the write");
     // Writes wait in kata's shared queue behind reads. Right before each kata process starts
     // (retries included), the scope must still be live; otherwise nothing more is sent. A change
     // of display settings alone keeps the scope, so it does not stop a write.
-    const kata = new KataClient(config, kataConnections, {
+    const kata = new KataClient({ ...config, writeActor: live.actor }, kataConnections, {
       beforeLaunch: async () => {
         if (lifetime.signal.aborted || scopeFor(await readConfig()) !== request.scope) throw settingsChanged;
       },
@@ -557,6 +594,27 @@ export default async function plugin(bb: BbPluginApi) {
       }
       return { status: "partial", step, posted: "yes", message: summary(step, false, reason), fresh };
     };
+    /** The actor Kata recorded the comment as, when it said. */
+    let recordedAs: string | null = null;
+    /**
+     * Kata recorded a step as someone other than the actor shown: that is the truth reported, the
+     * token's identity is asked again next time, and Resolve stops before its next step.
+     */
+    const otherActor = (step: Step, actor: string | null): WriteResult | null => {
+      if (step === "comment") recordedAs = actor;
+      if (actor === null || actor === request.actor) return null;
+      identity = null;
+      log(step, "recorded as another actor");
+      const rest = planned.slice(planned.indexOf(step) + 1);
+      const parts = [...done.map(each => each === step ? `${DONE[each]} as ${actor}, not as ${request.actor} as shown` : DONE[each]), ...rest.map(each => NOT_DONE[each])];
+      const text = parts.join("; ");
+      return {
+        status: rest.length > 0 ? "partial" : "ok", step: rest[0] ?? null, posted: "yes", wroteAs: actor, fresh,
+        message: `${text[0]!.toUpperCase()}${text.slice(1)}. Kata records writes with this token as ${actor}; check the Kata token and writeActor.`,
+      };
+    };
+    const asWhom = () => recordedAs ? ` as ${recordedAs}` : "";
+    const unreported = () => recordedAs ? "" : " Kata did not report as whom.";
     try {
       let meta;
       try { meta = await kata.meta(ref); } catch (error) {
@@ -579,10 +637,13 @@ export default async function plugin(bb: BbPluginApi) {
       // Whether there is a message to clear is decided on the raw value: one of only spaces is cleared too.
       if (request.kind === "resolve") planned = ["comment", "attention", ...rawMessage !== undefined && config.attentionMessageKey ? ["message" as const] : []];
 
-      try { await kata.comment(ref, request.body, idempotencyKey(request.scope, request.requestId)); } catch (error) { return stop("comment", error); }
+      let receipt;
+      try { receipt = await kata.comment(ref, request.body, idempotencyKey(request.scope, request.requestId)); } catch (error) { return stop("comment", error); }
       done.push("comment");
       log("comment", "posted");
-      if (request.kind === "comment") return { status: "ok", step: null, posted: "yes", message: `Comment posted as ${config.writeActor}.`, fresh };
+      const commentAs = otherActor("comment", receipt.actor);
+      if (commentAs) return commentAs;
+      if (request.kind === "comment") return { status: "ok", step: null, posted: "yes", message: `Comment posted${asWhom()}.${unreported()}`, fresh };
 
       // Kata keeps comments apart from the issue: posting one leaves the issue's revision as it
       // was (checked against kata 0.24). So the revision the user saw, confirmed by the preflight,
@@ -591,19 +652,25 @@ export default async function plugin(bb: BbPluginApi) {
       // version to bump the revision on a comment, this unset would fail as a conflict and the
       // result would be partial; a clear is never unguarded. Each unset also names the value it
       // clears, and the message unset runs only at the revision the first unset returned.
-      let revision: number | null;
-      try { revision = await kata.unset(ref, config.attentionKey, meta.revision, rawValue); } catch (error) { return stop("attention", error); }
+      let cleared;
+      try { cleared = await kata.unset(ref, config.attentionKey, meta.revision, rawValue); } catch (error) { return stop("attention", error); }
+      let revision = cleared.revision;
       done.push("attention");
       log("attention", "cleared");
       fresh = { revision: revision ?? fresh.revision, attention: null, attentionMessage: message };
+      const attentionAs = otherActor("attention", cleared.actor);
+      if (attentionAs) return attentionAs;
       if (planned.includes("message")) {
         if (revision === null) return stop("message", new KataError("refused", "Kata did not report the revision to guard the message with"));
-        try { revision = await kata.unset(ref, config.attentionMessageKey, revision, rawMessage!); } catch (error) { return stop("message", error); }
+        try { cleared = await kata.unset(ref, config.attentionMessageKey, revision, rawMessage!); } catch (error) { return stop("message", error); }
+        revision = cleared.revision;
         done.push("message");
         log("message", "cleared");
         fresh = { revision: revision ?? fresh.revision, attention: null, attentionMessage: null };
+        const messageAs = otherActor("message", cleared.actor);
+        if (messageAs) return messageAs;
       }
-      return { status: "ok", step: null, posted: "yes", message: `Resolved: comment posted as ${config.writeActor} and attention cleared.`, fresh };
+      return { status: "ok", step: null, posted: "yes", message: `Resolved: comment posted${asWhom()} and attention cleared.${unreported()}`, fresh };
     } finally {
       // Whatever happened, the item and the lists it appears in are read again.
       details.get(ref)?.clear();
@@ -619,6 +686,8 @@ export default async function plugin(bb: BbPluginApi) {
     for (const set of datasets) set.clear();
     for (const loader of details.values()) loader.clear();
     details.clear();
+    // Every change is seen by the scope, so settings switched away and back still issue a new one.
+    try { scopes.scopeFor(writeSettings(await readConfig())); } catch { /* the next read sees it */ }
     bb.rpc.experimental_invalidateAll();
   });
 

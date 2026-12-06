@@ -60,11 +60,18 @@ test("a draft keeps one request id across retries, until it is posted or must be
   writes.keep("acme#a3", "scope-b");
   await writes.send("acme#a3", "comment", "scope-b", record(async () => ok));
   assert.deepEqual([sent.length, sent[5]!.body, sent[5]!.scope, sent[5]!.requestId === sent[4]!.requestId], [6, "Soon!", "scope-b", false]);
+
+  // Regression: a box cleared before anything went out is bound to no scope, so it never asks to be kept.
+  writes.edit("acme#a4", "Maybe.", "scope-a");
+  writes.edit("acme#a4", "", "scope-a");
+  assert.equal(sendBlock(readWriteEntry("acme#a4").draft, "scope-b"), null);
+  writes.edit("acme#a4", "Later.", "scope-b");
+  assert.equal(readWriteEntry("acme#a4").draft.scope, "scope-b");
 });
 
 test("an open Resolve confirmation closes, saying why, when a newer read differs from what it shows", () => {
   const item = { revision: 7, attention: "stuck", attentionMessage: "Waiting on access" } as Item;
-  const staging: Writer = { scope: "scope-staging", actor: "tester", attentionKey: "attention", attentionMessageKey: "attention_msg", issue: "start" };
+  const staging: Writer = { scope: "scope-staging", actor: "tester", actorFrom: "setting", attentionKey: "attention", attentionMessageKey: "attention_msg", issue: "start" };
   const opened = targetOf(staging, item);
   assert.equal(targetChange(opened, targetOf(staging, item), "start"), null);
 

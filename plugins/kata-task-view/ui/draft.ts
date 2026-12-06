@@ -118,9 +118,13 @@ export function useWriteEntry(ref: string): WriteEntry {
 const restart = (body: string, scope: string): Draft => ({ ...newDraft(newRequestId(), body), scope });
 
 export const writes = {
-  /** The text changed; a draft started now is bound to `scope`, the scope of the detail shown. */
+  /**
+   * The text changed; a draft started now is bound to `scope`, the scope of the detail shown. A
+   * blank draft that never went out is bound to nothing, so an empty box never asks to be kept.
+   */
   edit: (ref: string, body: string, scope: string) => update(ref, entry => {
     const draft = editDraft(entry.draft, body);
+    if (draft.sent === "never" && draft.body.trim() === "") return { ...entry, draft: { ...draft, scope: null } };
     return { ...entry, draft: draft.scope === null ? { ...draft, scope } : draft };
   }),
   dismiss: (ref: string) => update(ref, entry => ({ ...entry, result: null })),

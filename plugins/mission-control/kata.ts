@@ -298,24 +298,39 @@ const secretsOf = (env: NodeJS.ProcessEnv, config: { kata: { authToken: string |
   [...effectiveSecrets(env, config.kata.env), config.kata.authToken].filter((value): value is string => Boolean(value));
 
 /**
- * kata's error envelope: the last line, or block of lines through the end, that parses as a JSON
- * object with an `error` object. Searched from the end, so a brace in a preamble never hides it.
+ * kata's error envelope: the last balanced JSON object in its output that has an `error` object.
+ * Searched from the end, so a brace in a preamble never hides it, and a prefix on the same line
+ * or text after it does not either.
  */
 function errorEnvelope(output: string): { code?: unknown; message?: unknown } | null {
-  const lines = output.split("\n");
-  for (let index = lines.length - 1; index >= 0; index--) {
-    if (!lines[index]!.trimStart().startsWith("{")) continue;
-    for (const candidate of [lines.slice(index).join("\n"), lines[index]!]) {
-      try {
-        const parsed = JSON.parse(candidate) as unknown;
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          const error = (parsed as { error?: unknown }).error;
-          if (error && typeof error === "object" && !Array.isArray(error)) return error as { code?: unknown; message?: unknown };
-        }
-      } catch { /* not this block */ }
-    }
+  for (let start = output.lastIndexOf("{"); start >= 0; start = start > 0 ? output.lastIndexOf("{", start - 1) : -1) {
+    const end = balancedEnd(output, start);
+    if (end < 0) continue;
+    try {
+      const parsed = JSON.parse(output.slice(start, end + 1)) as unknown;
+      const error = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as { error?: unknown }).error : undefined;
+      if (error && typeof error === "object" && !Array.isArray(error)) return error as { code?: unknown; message?: unknown };
+    } catch { /* not an object */ }
   }
   return null;
+}
+
+/** Where the object opening at `start` closes, skipping braces inside JSON strings; -1 when it does not. */
+function balancedEnd(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < text.length; index++) {
+    const char = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === "\"") inString = false;
+    } else if (char === "\"") inString = true;
+    else if (char === "{") depth++;
+    else if (char === "}" && --depth === 0) return index;
+  }
+  return -1;
 }
 
 /**

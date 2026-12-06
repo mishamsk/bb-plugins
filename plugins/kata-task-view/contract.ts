@@ -91,7 +91,7 @@ export const viewSchema = z.object({
     attention: z.boolean(),
     someday: z.boolean(),
     initiatives: z.boolean(),
-    /** The actor writes run as; null when the page is read-only. */
+    /** The configured write actor, if any. The detail's writer says who writes really run as. */
     writeActor: z.string().nullable(),
     /** The metadata keys Resolve clears, to show what it will write. */
     attentionKey: z.string().nullable(),
@@ -109,11 +109,13 @@ export type TaskView = z.infer<typeof viewSchema>;
  * A write's target as of one detail read. `scope` is an opaque nonce: a new one is issued on a
  * restart, when where, as whom or on what writes land changes, and after three days (or a clock
  * reset); a write under any other scope, actor or attention key writes nothing. `issue` says
- * why the current scope was issued.
+ * why the current scope was issued. `actor` is the one Kata will record: the token's identity
+ * (`actorFrom: token`), or `writeActor` when the token has none.
  */
 export const writerSchema = z.object({
   scope: z.string(),
   actor: z.string(),
+  actorFrom: z.enum(["token", "setting"]),
   attentionKey: z.string(),
   attentionMessageKey: z.string().nullable(),
   issue: z.enum(["start", "settings", "expired"]),
@@ -135,6 +137,8 @@ export const detailSchema = z.object({
   activityError: z.string().nullable(),
   /** What a write about this item does, as of this read; the composer shows these and sends them back. Null when writes are off. */
   writer: writerSchema.nullable(),
+  /** Why writes are off although the settings ask for them, such as a token acting as someone other than `writeActor`. */
+  writesOff: z.string().nullable(),
 }).strict();
 export type TaskDetail = z.infer<typeof detailSchema>;
 
@@ -156,6 +160,8 @@ export const writeResultSchema = z.object({
    * longer live (`scope`), whose key Kata would not match.
    */
   reconcile: z.enum(["mismatch", "scope"]).optional(),
+  /** The actor Kata recorded a write as, when it is not the one shown. */
+  wroteAs: z.string().optional(),
   /** The item's attention as last read from Kata, when it was read. */
   fresh: z.object({ revision: z.number(), attention: z.string().nullable(), attentionMessage: z.string().nullable() }).strict().nullable(),
 }).strict();

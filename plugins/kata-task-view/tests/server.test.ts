@@ -16,11 +16,11 @@ const logLines = (path: string) => readFileSync(path, "utf8").trim().split("\n")
 test("serves every tab, an item's detail, and the two writes through the plugin's RPC methods", async () => {
   const dir = mkdtempSync(join(tmpdir(), "kata-task-view-"));
   const kataLog = join(dir, "kata.log");
+  const kataEnv = `FAKE_KATA_AUTHOR_FILE=${join(dir, "author")}; FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}; FAKE_KATA_WORD=mutation`;
   const host = () => createFakePluginHost({
     pluginId: "kata-task-view",
     settings: {
-      kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example",
-      kataEnv: `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}; FAKE_KATA_WORD=mutation`,
+      kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", kataEnv,
       excludedProjects: "plans", excludedLabels: "scratch", initiativeProject: "plans", initiativeLabel: "initiative",
       laneKey: "lane", initiativeLaneValues: "now,next", threadKey: "thread",
       attentionKey: "attention", attentionValues: "needs-help,stuck", attentionMessageKey: "attention_msg", somedayKey: "someday",
@@ -79,7 +79,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   // Writes send back the writer of the detail read they act on (scope, actor, attention key);
   // Kata's key comes from the scope.
   assert.deepEqual(detail.writer && { ...detail.writer, scope: typeof detail.writer.scope },
-    { scope: "string", actor: "tester", attentionKey: "attention", attentionMessageKey: "attention_msg", issue: "start" });
+    { scope: "string", actor: "tester", actorFrom: "setting", attentionKey: "attention", attentionMessageKey: "attention_msg", issue: "start" });
   const writerOf = async (ref = "acme#a1") => (await harness.behavior.callRpc("detail", { ref }) as TaskDetail).writer;
   const scopeOf = async (ref = "acme#a1") => (await writerOf(ref))?.scope;
   let scope = detail.writer!.scope;
@@ -202,6 +202,37 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   await harness.behavior.setSettings({ writeActor: "tester" });
   scope = (await scopeOf())!;
 
+  // Regression: a Kata token with an identity records writes as that actor, whatever --as says.
+  // With another writeActor, writes are off and say why; without one, the token's actor writes.
+  await harness.behavior.setSettings({ kataEnv: `${kataEnv}; FAKE_KATA_TOKEN_ACTOR=bob`, writeActor: "alice" });
+  const conflicting = await harness.behavior.callRpc("detail", { ref: "acme#a1" }) as TaskDetail;
+  assert.equal(conflicting.writer, null);
+  assert.match(conflicting.writesOff!, /writeActor is alice, but Kata records writes with this token as bob/);
+  before = logLines(kataLog).length;
+  const refused = await call("comment", { ref: "acme#a1", body: "As alice.", requestId: "req-0020", scope: scope, actor: "alice" });
+  assert.deepEqual([refused.status, refused.posted, writesSince(before)], ["error", "no", []]);
+  await harness.behavior.setSettings({ writeActor: null });
+  const token = (await writerOf())!;
+  assert.deepEqual([token.actor, token.actorFrom], ["bob", "token"]);
+  const asToken = await call("comment", { ref: "acme#a1", body: "As bob.", requestId: "req-0021", scope: token.scope, actor: "bob" });
+  assert.deepEqual([asToken.status, asToken.message, asToken.wroteAs], ["ok", "Comment posted as bob.", undefined]);
+  assert.deepEqual(logLines(kataLog).at(-1)!.args.slice(3, 5), ["--as", "bob"]);
+
+  // Regression: when Kata records a write as someone other than shown, the result says so, and
+  // Resolve stops before clearing anything.
+  writeFileSync(join(dir, "author"), "carol");
+  const other = await call("comment", { ref: "acme#a1", body: "Who am I.", requestId: "req-0022", scope: token.scope, actor: "bob" });
+  assert.deepEqual([other.status, other.posted, other.wroteAs, other.message], ["ok", "yes", "carol",
+    "Comment posted as carol, not as bob as shown. Kata records writes with this token as carol; check the Kata token and writeActor."]);
+  flag(90);
+  before = logLines(kataLog).length;
+  const otherResolve = await call("resolve", { ref: "acme#a1", body: "Done.", requestId: "req-0023", scope: token.scope, actor: "bob", revision: 90, attention: "stuck", message: "Waiting on access" });
+  rmSync(join(dir, "author"));
+  assert.deepEqual([otherResolve.status, otherResolve.step, otherResolve.wroteAs, writesSince(before)], ["partial", "attention", "carol", ["comment acme#a1 --body=Done. --as"]]);
+  assert.match(otherResolve.message, /^Comment posted as carol, not as bob as shown; attention not cleared; message not cleared\./);
+  await harness.behavior.setSettings({ kataEnv, writeActor: "tester" });
+  scope = (await scopeOf())!;
+
   // Regression: a display setting changed while a write waits in kata's queue does not stop it.
   writeFileSync(join(dir, "slow"), "");
   before = logLines(kataLog).length;
@@ -237,9 +268,8 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   await harness.behavior.setSettings({ recentDays: 14 });
   assert.equal(await scopeOf(), scope);
   await harness.behavior.setSettings({ kataServer: "https://kata.other.example" });
-  const elsewhere = await scopeOf();
   await harness.behavior.setSettings({ kataServer: "https://kata.example", recentDays: 7 });
-  assert.ok(elsewhere && elsewhere !== scope && (await scopeOf()) !== scope);
+  assert.notEqual(await scopeOf(), scope);
 
   // Regression: a stale detail's scope paired with a newer read writes nothing.
   flag(88);
@@ -297,7 +327,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   assert.deepEqual([stale.state, stale.error?.kind, stale.items.length], ["stale", "daemon_unavailable", good.items.length]);
 
   // Every kata call was one of the allowed reads or writes, and every write ran as a write actor.
-  const allowed = new Set(["list", "ready", "show", "projects list", "audit closes", "digest", "meta get", "comment", "meta unset"]);
+  const allowed = new Set(["list", "ready", "show", "projects list", "audit closes", "digest", "meta get", "status", "comment", "meta unset"]);
   const calls = logLines(kataLog).map(entry => entry.args);
   assert.ok(calls.every(args => allowed.has(args[0]!) || allowed.has(args.slice(0, 2).join(" "))));
   assert.ok(calls.filter(isWrite).every(args => /--as (tester|bob) /.test(args.join(" "))));

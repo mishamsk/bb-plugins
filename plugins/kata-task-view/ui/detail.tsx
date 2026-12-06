@@ -55,7 +55,7 @@ function Composer({ item, writer }: { item: Item; writer: Writer }) {
 
   return <div className="mt-3 space-y-2">
     <label htmlFor={fieldId} className="flex items-center justify-between text-xs text-muted-foreground">
-      <span>Reply</span><span>Post as <code className="rounded bg-surface-recessed px-1 font-mono text-[11px] text-foreground">{writer.actor}</code></span>
+      <span>Reply</span><span>Post as <code className="rounded bg-surface-recessed px-1 font-mono text-[11px] text-foreground">{writer.actor}</code>{writer.actorFrom === "token" ? " (the Kata token's identity)" : null}</span>
     </label>
     <textarea id={fieldId} value={draft.body} onChange={event => { writes.edit(item.ref, event.target.value, writer.scope); setConfirming(null); }} rows={3} maxLength={20_000}
       placeholder="What should happen next?" disabled={busy !== null}
@@ -112,11 +112,11 @@ const OUTCOME_LABEL: Record<WriteResult["status"], string> = { ok: "Done", confl
 /** The last write's result for an item; shown outside the composer, so it outlives it. */
 function WriteOutcome({ itemRef }: { itemRef: string }) {
   const { result } = useWriteEntry(itemRef);
-  const tone = !result ? "" : result.status === "ok" ? "border-success/40 text-success" : result.status === "partial" || result.status === "unknown" ? "border-warning/40 text-warning-text" : "border-destructive/40 text-destructive-text";
+  const tone = !result ? "" : result.status === "ok" && !result.wroteAs ? "border-success/40 text-success" : result.status === "partial" || result.status === "unknown" || result.wroteAs ? "border-warning/40 text-warning-text" : "border-destructive/40 text-destructive-text";
   return <div aria-live="polite" role="status" className={result ? "mx-5 mb-4" : undefined}>
     {result ? <div className={cx("flex items-start gap-2 rounded-lg border px-3 py-2 text-xs", tone)}>
       <p className="min-w-0 flex-1">
-        <span className="font-medium">{OUTCOME_LABEL[result.status]}: </span>
+        <span className="font-medium">{result.wroteAs ? "Written as another actor" : OUTCOME_LABEL[result.status]}: </span>
         {result.message}
         {result.status === "conflict" && result.fresh ? <span className="block opacity-80">Kata now has revision {result.fresh.revision}{result.fresh.attention ? `, ${result.fresh.attention}` : ", no attention flag"}.</span> : null}
       </p>
@@ -171,7 +171,8 @@ export function DetailPane({ itemRef, onClose, onOpen, now }: {
           <div className="flex flex-wrap items-center gap-2"><AttentionBadge value={item.attention} /><span className="text-[11px] text-muted-foreground">revision {item.revision ?? "?"}</span></div>
           <p className="mt-2 text-sm font-medium leading-snug text-foreground">{item.attentionMessage ?? "Flagged without a message."}</p>
           {detail?.writer && item.status !== "closed" ? <Composer item={item} writer={detail.writer} />
-            : <p className="mt-2 text-xs text-muted-foreground">Read-only: set <code className="font-mono">writeActor</code> to answer from here.</p>}
+            : detail?.writesOff ? <p className="mt-2 text-xs text-warning-text">{detail.writesOff}</p>
+            : <p className="mt-2 text-xs text-muted-foreground">Read-only: set <code className="font-mono">writeActor</code>, or use a Kata token with an identity, to answer from here.</p>}
         </section> : null}
         {item.blockedBy.length > 0 ? <Section title="Blocked by">
           <ul className="space-y-1">{item.blockedBy.map(peer => <li key={peer.ref}><RefButton refText={peer.ref} title={peer.title} onOpen={onOpen} /></li>)}</ul>
