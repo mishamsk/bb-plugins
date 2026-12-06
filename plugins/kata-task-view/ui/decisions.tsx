@@ -204,7 +204,7 @@ function FinishBox({ item, decision, writer, target }: { item: Item; decision: D
   const left = item.attention !== null ? "its flag is still set" : "its question is still set";
   return <div className="mt-4 space-y-2 rounded-lg border border-border bg-card p-3">
     <p className="text-sm text-foreground">An answer for round {decision.round} is already on the card (see the comments), but {left}.</p>
-    <DraftBlock itemRef={item.ref} writer={writer} draft={draft} busy={busy} target={target} />
+    <DraftBlock itemRef={item.ref} writer={writer} draft={draft} busy={busy} target={target} field={false} />
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <button type="button" onClick={() => reply(true)} disabled={busy !== null || blocked}
         className="min-h-11 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 sm:min-h-0 sm:py-1.5 sm:text-xs">
@@ -221,7 +221,11 @@ const buttonClass = "rounded-md px-3 py-1.5 text-xs focus-visible:outline-none f
  * Why the draft cannot go out as it is, with what to do: keep it for new write settings, or
  * check the comments and start again when it may already be posted. Shared by Comment and Reply.
  */
-export function DraftBlock({ itemRef, writer, draft, busy, target = null }: { itemRef: string; writer: Writer; draft: Draft; busy: WriteKind | null; target?: DraftTarget | null }): ReactNode {
+export function DraftBlock({ itemRef, writer, draft, busy, target = null, field = true }: {
+  itemRef: string; writer: Writer; draft: Draft; busy: WriteKind | null; target?: DraftTarget | null;
+  /** Whether the draft's text is in a box above; without one (Finish), the text is shown here. */
+  field?: boolean;
+}): ReactNode {
   const block = sendBlock(draft, writer.scope, target);
   if (block === "retarget" && target && draft.target) {
     const was = draft.target;
@@ -229,7 +233,9 @@ export function DraftBlock({ itemRef, writer, draft, busy, target = null }: { it
       <p>This reply was written for {was.round !== target.round ? `round ${was.round}` : "an earlier question"}{was.question ? <>: <q className="wrap-anywhere">{was.question}</q></> : null}.
         {" "}The card is now on {was.round !== target.round ? `round ${target.round}` : "a new question"}{target.question ? <>: <q className="wrap-anywhere">{target.question}</q></> : null}.
         {draft.sent === "unknown" || draft.sent === "posted" ? ` It may already be on the card as the round ${was.round} answer; check the comments.` : null}
-        {" "}Review the text above, then use it for this card as it is now, or discard it.</p>
+        {field ? " Review the text above, then use it for this card as it is now, or discard it." : null}</p>
+      {!field && draft.body.trim() ? <blockquote className="mt-2 whitespace-pre-wrap border-l-2 border-warning/40 pl-2 text-foreground wrap-anywhere">{draft.body}</blockquote> : null}
+      {!field ? <p className="mt-2">Use it for this card as it is now, or discard it.</p> : null}
       <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" onClick={() => writes.retarget(itemRef, writer.scope, target)} disabled={busy !== null} className={cx(buttonClass, "min-h-11 border border-border bg-card font-medium text-foreground hover:bg-surface-raised sm:min-h-0")}>Use for {was.round !== target.round ? `round ${target.round}` : "this question"}</button>
         <button type="button" onClick={() => writes.discard(itemRef)} disabled={busy !== null} className={cx(buttonClass, "min-h-11 text-muted-foreground hover:bg-surface-raised hover:text-foreground sm:min-h-0")}>Discard</button>
@@ -248,9 +254,12 @@ export function DraftBlock({ itemRef, writer, draft, busy, target = null }: { it
   if (block) {
     return <div className="rounded-lg border border-warning/40 p-3 text-xs text-warning-text" role="group" aria-label="Check before sending">
       <p>{block === "mismatch"
-        ? "An earlier version of this reply was already posted under the same request, so Kata will not take this text under it."
-        : `This reply may already be posted, and since then ${scopeMoved(writer.issue)}, so sending it again would be a new request and could post it twice.`}
-      {" "}Reload and check the comments, then start a new reply to send this text, or discard it.</p>
+        ? "An earlier version of this reply was already posted under the same request, so Kata will not take this text under it. Reload and check the comments, then start a new reply to send this text, or discard it."
+        : draft.sent === "posted"
+          ? `Your answer is on the card, and since then ${scopeMoved(writer.issue)}. Start a new reply to finish it under the new settings: Reply finds the answer on the card and does not post it again.`
+          : target
+            ? `This reply may already be posted, and since then ${scopeMoved(writer.issue)}. Start a new reply to send it under the new settings: Reply first looks for its answer on the card, so it is not posted twice; or discard it.`
+            : `This reply may already be posted, and since then ${scopeMoved(writer.issue)}, so sending it again would be a new request and could post it twice. Reload and check the comments, then start a new reply to send this text, or discard it.`}</p>
       <div className="mt-2 flex gap-2">
         <button type="button" onClick={() => writes.startNew(itemRef, writer.scope)} disabled={busy !== null} className={cx(buttonClass, "border border-border bg-card font-medium text-foreground hover:bg-surface-raised")}>Start a new reply</button>
         <button type="button" onClick={() => writes.discard(itemRef)} disabled={busy !== null} className={cx(buttonClass, "text-muted-foreground hover:bg-surface-raised hover:text-foreground")}>Discard</button>

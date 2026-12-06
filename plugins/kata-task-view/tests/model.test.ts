@@ -53,7 +53,7 @@ test("a decision card reads with every field optional, and splits by state", () 
   // No options or links: only the question (none here) and a free-text recommendation; the body carries the rest.
   const [first] = groups.needsYou;
   assert.deepEqual(parseDecision(cards[0]!, first!, config), {
-    state: "needs-you", question: null, options: [], recommendedKey: null, recommendation: "Ship it, then measure", links: [], round: 1, answered: false, unreadable: [],
+    state: "needs-you", question: null, options: [], recommendedKey: null, recommendation: "Ship it, then measure", links: [], round: 1, answered: false, messageSet: false, unreadable: [],
   });
   assert.equal(answerComment("d1", 2, "B\n\nbut later  "), "answer r:d1.r2 · src button\n> B\n>\n> but later");
 

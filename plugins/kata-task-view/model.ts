@@ -360,6 +360,7 @@ export function parseDecision(issue: KataIssue, item: Item, config: Config, comm
   return {
     state: item.status === "closed" ? "closed" : item.attention ? "needs-you" : "answered",
     question: meta(issue, config.attentionMessageKey), options, recommendedKey, recommendation, links, round: round ?? 1,
+    messageSet: Boolean(config.attentionMessageKey) && Object.hasOwn(metadata, config.attentionMessageKey),
     answered: round !== null && answerOf(comments, issue.qualified_id.slice(issue.qualified_id.indexOf("#") + 1), round) !== null, unreadable,
   };
 }

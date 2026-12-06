@@ -109,6 +109,10 @@ test("a reply is bound to its round and question, and a partial one is finished,
   await send(partial);
   const kept = readWriteEntry("plans#d1").draft;
   assert.deepEqual([kept.body, kept.sent, kept.requestId], ["B", "posted", sent[0]!.requestId]);
+  // A clear that fails again never makes it forget the answer is on the card.
+  assert.equal(settleDraft(kept, { status: "conflict", posted: "no" }, undefined, "reply").sent, "posted");
+  // Under new write settings it goes through "start a new reply", never "keep" (which would post nothing new).
+  assert.equal(sendBlock(kept, "scope-b"), "scope");
   await send(ok);
   assert.deepEqual([sent.length, sent[1]!.requestId, readWriteEntry("plans#d1").draft.body], [2, sent[0]!.requestId, ""]);
 
@@ -136,12 +140,14 @@ test("a reply is bound to its round and question, and a partial one is finished,
 test("a decision card offers Reply, Finish, or nothing, from what the read shows", () => {
   const writer: Writer = { scope: "scope-a", actor: "tester", actorFrom: "setting", attentionKey: "attention", attentionMessageKey: "attention_msg", issue: "start" };
   const card = { status: "open", attention: "needs-help", attentionMessage: "Lean plan?" } as Item;
-  const decision: Decision = { state: "needs-you", question: "Lean plan?", options: [], recommendedKey: null, recommendation: null, links: [], round: 1, answered: false, unreadable: [] };
+  const decision: Decision = { state: "needs-you", question: "Lean plan?", options: [], recommendedKey: null, recommendation: null, links: [], round: 1, answered: false, messageSet: true, unreadable: [] };
   assert.equal(replyMode(card, decision, writer), "reply");
   assert.equal(replyMode(card, decision, null), "none");
   // An answer for the round is already on the card: Reply only finishes, with the flag set or only the question left.
   assert.equal(replyMode(card, { ...decision, answered: true }, writer), "finish");
   assert.equal(replyMode({ ...card, attention: null, attentionMessage: null }, { ...decision, state: "answered", answered: true }, writer), "finish");
-  assert.equal(replyMode({ ...card, attention: null, attentionMessage: null }, { ...decision, state: "answered", question: null, answered: true }, writer), "none");
+  assert.equal(replyMode({ ...card, attention: null, attentionMessage: null }, { ...decision, state: "answered", question: null, answered: true, messageSet: false }, writer), "none");
+  // A message of only spaces reads as no question, but its key is still there to clear: Finish stays.
+  assert.equal(replyMode({ ...card, attention: null, attentionMessage: null }, { ...decision, state: "answered", question: null, answered: true }, writer), "finish");
   assert.equal(replyMode(card, { ...decision, unreadable: ["decision.round"] }, writer), "round");
 });

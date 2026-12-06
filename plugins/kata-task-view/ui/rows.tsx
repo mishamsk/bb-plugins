@@ -47,7 +47,8 @@ function Context({ item, tab }: { item: Item; tab: Tab }) {
   }
   if (tab === "blocked" || item.attention || item.blockedBy.length > 0) {
     const parts: ReactNode[] = [];
-    if (item.attention && item.attentionMessage) parts.push(<span key="msg" className="min-w-0 truncate text-foreground/90" title={item.attentionMessage}>{item.attentionMessage}</span>);
+    // A decision card's question is the point of its row: shown whole, wrapped, never cut.
+    if (item.attention && item.attentionMessage) parts.push(<span key="msg" className={cx("min-w-0 text-foreground/90", tab === "decisions" ? "wrap-anywhere" : "truncate")} title={item.attentionMessage}>{item.attentionMessage}</span>);
     if (item.blockedBy.length > 0 && tab === "blocked") {
       parts.push(<span key="by" className="min-w-0 truncate">Blocked by {item.blockedBy.map((peer, index) =>
         <span key={peer.ref}>{index > 0 ? ", " : ""}<span className="font-mono text-[11px] text-foreground/80">{peer.ref}</span>{peer.title ? ` ${peer.title}` : ""}</span>)}</span>);
@@ -79,7 +80,7 @@ export function ItemRow({ item, tab, selected, compact, now, onOpen, depth = 0 }
       <span className="col-span-2 min-w-0 @min-[560px]/list:col-span-1">
         <span className="flex min-w-0 flex-wrap items-center gap-1.5">
           {item.status === "closed" ? <span className="sr-only">Closed: </span> : null}
-          <span className={cx("min-w-0 text-sm text-foreground", compact ? "truncate" : "line-clamp-2", item.status === "closed" && "line-through decoration-muted-foreground/40")}>{item.title}</span>
+          <span className={cx("min-w-0 text-sm text-foreground", tab === "decisions" ? "wrap-anywhere" : compact ? "truncate" : "line-clamp-2", item.status === "closed" && "line-through decoration-muted-foreground/40")}>{item.title}</span>
           {flagged ? <AttentionBadge value={item.attention!} /> : null}
           {item.blockedBy.length > 0 ? <Chip title={`Blocked by ${item.blockedBy.map(peer => peer.ref).join(", ")}`}><Glyph name="lock" className="size-2.5" />{item.blockedBy.length}</Chip> : null}
           {item.someday && tab !== "decisions" ? <Chip>someday</Chip> : null}
@@ -137,8 +138,9 @@ export function groupItems(items: Item[], grouping: Grouping): Group[] {
 
 export function GroupHeader({ label, hint, count }: { label: string; hint?: string | null; count: number }) {
   return <div className="sticky top-0 z-[1] flex items-baseline gap-2 border-b border-border bg-card/95 px-4 py-1.5 backdrop-blur-sm">
-    <h3 className="truncate text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">{label}</h3>
-    {hint ? <span className="truncate font-mono text-[10.5px] text-muted-foreground/60">{hint}</span> : null}
-    <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">{count}</span>
+    {/* On a narrow screen the hint gives way first, so the label stays whole. */}
+    <h3 className="max-w-full shrink-0 truncate text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">{label}</h3>
+    {hint ? <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-muted-foreground/60">{hint}</span> : <span className="flex-1" />}
+    <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">{count}</span>
   </div>;
 }

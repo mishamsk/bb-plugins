@@ -338,7 +338,8 @@ export default async function plugin(bb: BbPluginApi) {
   });
   // Decision cards, open and recently closed, read apart: the closed history failing never hides
   // the open cards that need you.
-  const decisions = dataset<Decisions>("decisions", async (run, signal) => {
+  // Its own cache key: a stored copy from the build that read open and closed cards together never shows here.
+  const decisions = dataset<Decisions>("decisions-open", async (run, signal) => {
     const { config } = run;
     const list = await run.kata.list({ project: config.initiativeProject, labels: [config.decisionLabel], status: "open", maxPages: DECISION_PAGES }, signal);
     return { value: { issues: lean(list.issues), truncated: list.truncated }, complete: !list.truncated };
@@ -565,7 +566,7 @@ export default async function plugin(bb: BbPluginApi) {
       // The writer is worked out as the detail is served, so it is always the live one; only an
       // item that needs attention can be answered, so only then is Kata asked about the actor.
       // A decision card whose answer is posted but whose message is left can be finished too.
-      const finishable = Boolean(result.decision?.answered && result.decision.question);
+      const finishable = Boolean(result.decision?.answered && result.decision.messageSet);
       if (!result.item || result.item.status === "closed" || (!result.item.attention && !finishable)) return result;
       return { ...result, ...await writerState(run.config, run.kata, ref, refresh, deadline(run)) };
     });
@@ -585,11 +586,11 @@ export default async function plugin(bb: BbPluginApi) {
    * What a reply's write found and used, for the notice afterwards: the card's title, and the
    * thread to tell as the settings named it when the write ran.
    */
-  type Facts = { title: string | null; notifyThread: string };
+  type Facts = { title: string | null; notifyThread: string; ownAnswer: boolean };
 
   let writeQueue: Promise<unknown> = Promise.resolve();
   function write(request: WriteRequest): Promise<WriteResult> {
-    const facts: Facts = { title: null, notifyThread: "" };
+    const facts: Facts = { title: null, notifyThread: "", ownAnswer: false };
     const job = writeQueue.then(() => runWrite(request, facts));
     writeQueue = job.catch(() => {});
     // The notice goes out after the write leaves the queue, so a slow bb never holds the next write.
@@ -610,7 +611,9 @@ export default async function plugin(bb: BbPluginApi) {
    * those settings still hold.
    */
   async function notifyReply(request: ReplyRequest, result: WriteResult, facts: Facts): Promise<WriteResult> {
-    if (result.posted !== "yes") return result;
+    // Only the button's own answer is announced as a button reply; clearing the flag under an
+    // answer from another source (the decision thread's chat) sends nothing.
+    if (result.posted !== "yes" || !facts.ownAnswer) return result;
     if (!facts.notifyThread) return { ...result, notified: "off" };
     const soft = (reason: string): WriteResult => {
       bb.log.warn(`kata reply ${request.ref}: the decision thread was not notified: ${reason}`);
@@ -691,10 +694,12 @@ export default async function plugin(bb: BbPluginApi) {
     let planned: Step[] = ["comment"];
     const done: Step[] = [];
     let fresh: WriteResult["fresh"] = null;
+    /** A reply's own answer (from the button) is already on the card: this send only clears. */
+    let ownOnCard = false;
     const log = (step: string, outcome: string) => bb.log.info(`kata ${request.kind} ${ref}: ${step} ${outcome}`);
     /** Every step named: what was done, what failed or is unknown, and what was not tried. */
     const summary = (failed: Step, unknown: boolean, reason: string | null) => {
-      const parts = [...done.map(step => DONE[step]), unknown ? UNKNOWN[failed] : NOT_DONE[failed],
+      const parts = [...ownOnCard ? ["answer already on the card"] : [], ...done.map(step => DONE[step]), unknown ? UNKNOWN[failed] : NOT_DONE[failed],
         ...planned.slice(planned.indexOf(failed) + 1).map(step => NOT_DONE[step])];
       const text = parts.join("; ");
       return `${text[0]!.toUpperCase()}${text.slice(1)}${reason ? ` (${reason})` : ""}.${unknown ? " Reload to check." : ""}`;
@@ -714,10 +719,11 @@ export default async function plugin(bb: BbPluginApi) {
       }
       // A write Kata may have received is never reported as not written.
       if (!certainlyNotWritten(error)) {
-        return { status: "unknown", step, posted: step === "comment" ? "unknown" : "yes", message: summary(step, true, null), fresh };
+        return { status: "unknown", step, posted: step === "comment" ? "unknown" : done.includes("comment") || ownOnCard || request.kind !== "reply" ? "yes" : "no", message: summary(step, true, null), fresh };
       }
       const reason = failure.kind === "conflict" ? "the item changed" : failure.message;
-      if (done.length === 0) {
+      // A clear that fails again under the reply's own answer: still posted, still to finish.
+      if (done.length === 0 && !ownOnCard) {
         return failure.kind === "conflict"
           ? { status: "conflict", step, posted: "no", message: "The item changed; nothing was written.", fresh }
           : { status: "error", step, posted: "no", message: `Nothing was written: ${failure.message}`, fresh };
@@ -784,6 +790,8 @@ export default async function plugin(bb: BbPluginApi) {
        * flag and message is left is cleared under the same guards, or the reply is refused.
        */
       let existing: { body: string } | null = null;
+      /** Where the answer on the card came from, from its ledger line (`src chat`). */
+      let source: string | null = null;
       if (request.kind === "reply") {
         const round = roundOf(meta.metadata);
         if (round === null) {
@@ -795,14 +803,20 @@ export default async function plugin(bb: BbPluginApi) {
           return { status: "conflict", step: "preflight", posted: "no", message: "The card is on another round of this decision now. Nothing was written; read the card again.", fresh };
         }
         existing = answerOf(comments, short, round);
+        // The button's own answer: one with this reply's text, or one the button posted (`src button`),
+        // such as the earlier send a Finish with no text completes. Another source's leaves it unposted.
+        const mine = answerComment(short, round, request.body).trim();
+        ownOnCard = comments.some(comment => answerOf([comment], short, round) !== null
+          && (comment.body.trim() === mine || /· src button\s*$/.test(comment.body.trimStart().split("\n")[0]!)));
+        source = existing ? /· src (\S+)/.exec(existing.body.trimStart().split("\n")[0]!)?.[1] ?? "another source" : null;
+        facts.ownAnswer = ownOnCard;
         if (!existing && commentsCut) {
           log("preflight", "comments cut off");
           return { status: "error", step: "preflight", posted: "no", message: `Kata cut this card's comments off, so whether an answer for round ${round} is already on it cannot be checked. Nothing was written; answer in the decision thread.`, fresh };
         }
         if (existing && !value && !hasMessage) {
           log("preflight", "already answered");
-          const ours = existing.body.trim() === answerComment(short, round, request.body).trim();
-          return { status: "conflict", step: "preflight", posted: ours ? "yes" : "no", message: `An answer for round ${round} is already on the card.`, fresh };
+          return { status: "conflict", step: "preflight", posted: ownOnCard ? "yes" : "no", message: `An answer for round ${round} is already on the card.`, fresh };
         }
         if (!existing && !request.body.trim()) {
           return { status: "error", step: "preflight", posted: "no", message: "Nothing was written: write an answer first.", fresh };
@@ -831,6 +845,7 @@ export default async function plugin(bb: BbPluginApi) {
         let receipt;
         try { receipt = await kata.comment(ref, body, key); } catch (error) { return stop("comment", error); }
         done.push("comment");
+        facts.ownAnswer = true;
         log("comment", "posted");
         const commentAs = otherActor("comment", receipt.actor);
         if (commentAs) return commentAs;
@@ -866,13 +881,13 @@ export default async function plugin(bb: BbPluginApi) {
         if (messageAs) return messageAs;
       }
       if (existing && request.kind === "reply") {
-        // The answer was already there: this send cleared what was left. Only an answer with this
-        // reply's own text counts as this reply posted; another one leaves the text unposted.
-        const ours = existing.body.trim() === body.trim() || !request.body.trim();
+        // The answer was already there: this send cleared what was left. The button's own answer
+        // counts as this reply posted; another source's leaves this text unposted.
         return {
-          status: "ok", step: null, posted: ours ? "yes" : "no", fresh,
-          message: ours ? `Replied: the answer for round ${request.round} was already on the card; the flag is now cleared.`
-            : `An answer for round ${request.round} was already on the card, so this text was not posted; the flag is now cleared.`,
+          status: "ok", step: null, posted: ownOnCard ? "yes" : "no", fresh,
+          message: ownOnCard ? `Replied: the answer for round ${request.round} was already on the card; the flag is now cleared.`
+            : request.body.trim() ? `An answer for round ${request.round} was already on the card (from ${source}), so this text was not posted; the flag is now cleared.`
+            : `Flag cleared: the answer for round ${request.round} on the card is from ${source}.`,
         };
       }
       return {

@@ -103,7 +103,10 @@ it is acted on.
 (`tasks/decisions/<ref>`), with its question, options, links and reply box;
 the task view posts the answer, clears the flag and tells the thread that
 routes your decisions. Reply shows only when the task view says it can reply
-now (its `replyStatus`: writes on, decision cards set up). Otherwise each card
+now (its `replyStatus`: writes on, decision cards set up). That check covers
+the task view's settings, not each card: a card it still cannot answer (an
+unreadable round, a token recorded as another actor) shows Reply, and the
+card it opens says why it has no reply box. Otherwise each card
 has **Open card**, which opens it in the task view read-only, or in Kata
 without a task view. An empty `decisionLabel` treats cards like any other
 flagged item.

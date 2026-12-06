@@ -109,6 +109,8 @@ export const decisionSchema = z.object({
   round: z.number().int().positive(),
   /** Whether the card's comments hold an answer for this round (`answer r:<short>.r<round>`). */
   answered: z.boolean(),
+  /** Whether the card still has `attentionMessageKey` at all, blank included: Reply's finish clears it. */
+  messageSet: z.boolean(),
   /** The metadata keys that were set but could not be read. */
   unreadable: z.array(z.string()),
 }).strict();

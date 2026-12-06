@@ -58,7 +58,9 @@ export function sendBlock(draft: Draft, scope: string, target: DraftTarget | nul
   // and it then goes out under a new request id for the card as it is now.
   if (target && draft.target && !sameTarget(draft.target, target)) return "retarget";
   if (draft.reconcile) return draft.reconcile;
-  if (draft.scope !== null && draft.scope !== scope) return draft.sent === "unknown" ? "scope" : "moved";
+  // A reply that may be, or is, on the card goes through "start a new reply": Finish then finds
+  // its answer on the card and posts nothing again. Only a draft that certainly posted nothing moves.
+  if (draft.scope !== null && draft.scope !== scope) return draft.sent === "unknown" || draft.sent === "posted" ? "scope" : "moved";
   return null;
 }
 
@@ -100,6 +102,8 @@ export function settleDraft(draft: Draft, result: Pick<WriteResult, "posted" | "
   if (result.reconcile) return { ...draft, sent: "unknown", reconcile: result.reconcile };
   const { posted } = result;
   if (kind === "reply" && posted === "yes" && (result.status === "partial" || result.status === "unknown")) return { ...draft, sent: "posted" };
+  // A reply known to be on the card stays so: a retry that fails again never forgets it.
+  if (draft.sent === "posted" && posted !== "yes") return draft;
   if (posted === "yes") return newDraft(nextId());
   if (posted === "unknown" || draft.sent === "unknown") return { ...draft, sent: "unknown" };
   return { ...draft, sent: "no" };
@@ -199,7 +203,7 @@ export type ReplyMode = "reply" | "finish" | "round" | "none";
 export function replyMode(item: Item, decision: Decision, writer: Writer | null): ReplyMode {
   if (item.status === "closed" || writer === null) return "none";
   if (decision.unreadable.includes("decision.round")) return decision.state === "needs-you" ? "round" : "none";
-  // The question is the raw message: an item shows its message only while flagged.
-  if (decision.answered && (item.attention !== null || decision.question !== null)) return "finish";
+  // Whether the message key is left, blank included: an item shows its message only while flagged.
+  if (decision.answered && (item.attention !== null || decision.messageSet)) return "finish";
   return decision.state === "needs-you" && item.attention !== null ? "reply" : "none";
 }

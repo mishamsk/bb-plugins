@@ -96,9 +96,12 @@ differences:
    already on the card (a comment whose first line starts
    `answer r:<short>.r<round>`, from Reply or from the decision thread's
    chat). With one there, no second answer is posted: Reply clears what is left
-   of the flag and message under the same guards, says whether the answer
-   there is your text, and refuses with "An answer for round N is already on
-   the card." when nothing is left. When Kata cuts the card's comments off and
+   of the flag and message (a message of only spaces included) under the same
+   guards, says whether the answer there is the button's own, and refuses with
+   "An answer for round N is already on the card." when nothing is left. Only
+   the button's own answer (one with your text, or one marked `src button`)
+   counts as your reply and gets the decision thread's notice; under another
+   source's answer the flag clears and nobody is told. When Kata cuts the card's comments off and
    none of those shown is an answer, Reply refuses rather than risk a second
    one.
 2. The comment is the answer line `answer r:<short>.r<round> · src button`
@@ -123,7 +126,9 @@ message again.
 
 When the answer posts but the flag or message is not cleared, the page keeps
 your reply and its request, says the answer is posted, and Reply finishes the
-remaining step without posting it again. A card whose answer for the round is
+remaining step without posting it again; a finish that fails again still says
+the answer is posted. After a restart or new write settings, such a reply
+offers **Start a new reply**, whose finish finds the answer on the card. A card whose answer for the round is
 on it while its flag or question is still set offers **Reply: finish**
 instead of the reply box.
 
@@ -247,6 +252,10 @@ daemon, and that clocks are roughly right. Outside BB, it can be fooled by:
   not atomic with its change notice, so that one step can complete on the
   previously configured server (the one whose item the confirmation showed).
   Later steps stop.
+- An answer the decision thread posts in chat after Reply's preflight reads the
+  card and before Reply posts its own: the round then has two answers, the
+  chat's and the button's. Kata has no per-round claim to stop it; the decision
+  thread's ledger takes both.
 
 Recent can miss a close for one refresh, and still say it is complete: a close
 Kata records only through provider sync (which logs no close event), or an item

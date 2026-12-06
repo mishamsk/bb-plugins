@@ -486,6 +486,8 @@ test("decision cards: the Decisions tab, the card detail, and Reply with its not
   assert.deepEqual([noHistory.state, noHistory.unavailable, refs(noHistory.decisions!.needsYou), refs(noHistory.decisions!.closed)],
     ["ok", ["decisions-closed"], ["plans#d1", "plans#d3"], []]);
   await harness.behavior.callRpc("view", { tab: "decisions", refresh: true });
+  // The open cards keep their last good copy under their own key, never the combined copy of an earlier build.
+  assert.deepEqual([Boolean(await bb.storage.kv.get("last:decisions-open:v4")), (await bb.storage.kv.get("last:decisions:v4")) ?? null], [true, null]);
 
   // Mission control asks whether a reply can go out before it offers Reply.
   assert.deepEqual(await harness.behavior.callRpc("replyStatus", null), { reply: true });
@@ -495,7 +497,7 @@ test("decision cards: the Decisions tab, the card detail, and Reply with its not
   const card = await detailOf("plans#d1");
   assert.equal(currentDetail(card), card);
   assert.deepEqual(card.decision, {
-    state: "needs-you", question: "Approve the lean plan (B)?", round: 1, answered: false, unreadable: [],
+    state: "needs-you", question: "Approve the lean plan (B)?", round: 1, answered: false, messageSet: true, unreadable: [],
     options: [{ key: "A", label: "Keep it as is" }, { key: "B", label: "Lean plan" }, { key: "C", label: "Full plan" }],
     recommendedKey: "B", recommendation: null,
     links: [
@@ -571,6 +573,11 @@ test("decision cards: the Decisions tab, the card detail, and Reply with its not
   assert.deepEqual([stopped.status, stopped.posted, /press Reply again to finish/.test(stopped.message), answers() - answered], ["partial", "yes", true, 1]);
   const halfway = await detailOf("plans#d1");
   assert.deepEqual([halfway.decision?.answered, halfway.item?.attention], [true, "needs-help"]);
+  // A clear that fails again: still posted, still to finish, never "nothing was written".
+  writeFileSync(join(dir, "unset-fail"), "attention");
+  const again1 = await reply({ requestId: "req-part1", revision: 30, scope: await live() });
+  rmSync(join(dir, "unset-fail"));
+  assert.deepEqual([again1.status, again1.posted, answers() - answered], ["partial", "yes", 1]);
   const finished = await reply({ requestId: "req-part1", revision: 30, scope: await live() });
   assert.deepEqual([finished.status, finished.posted, finished.message, answers() - answered],
     ["ok", "yes", "Replied: the answer for round 1 was already on the card; the flag is now cleared. The decision thread was told.", 1]);
@@ -596,7 +603,17 @@ test("decision cards: the Decisions tab, the card detail, and Reply with its not
   before = writes().length;
   const raced = await reply({ requestId: "req-race1", revision: 50, body: "B", scope: await live() });
   assert.deepEqual([raced.status, raced.posted, raced.message, writes().slice(before).map(args => args[0] + " " + args[1]), sent.length - sentBefore],
-    ["ok", "no", "An answer for round 1 was already on the card, so this text was not posted; the flag is now cleared.", ["meta unset", "meta unset"], 0]);
+    ["ok", "no", "An answer for round 1 was already on the card (from chat), so this text was not posted; the flag is now cleared.", ["meta unset", "meta unset"], 0]);
+  // Finishing under the chat's answer with no text: the flag clears, and nobody is told it was a button reply.
+  reflag(55, "1", { comments: [{ author: "cos", body: "answer r:d1.r1 · src chat\n> A", created_at: new Date().toISOString() }] });
+  const chatFinish = await reply({ requestId: "req-race2", revision: 55, body: "", scope: await live() });
+  assert.deepEqual([chatFinish.status, chatFinish.posted, chatFinish.message, sent.length - sentBefore],
+    ["ok", "no", "Flag cleared: the answer for round 1 on the card is from chat.", 0]);
+  // A message of only spaces left after the flag cleared still offers the finish.
+  reflag(57, "1", { comments: [{ author: "tester", body: "answer r:d1.r1 · src button\n> B", created_at: new Date().toISOString() }] });
+  writeFileSync(join(dir, "decision.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "decision.json"), "utf8")), metadata: { attention_msg: "  ", "decision.round": "1" } }));
+  const blank = await detailOf("plans#d1");
+  assert.deepEqual([blank.decision?.question, blank.decision?.messageSet, blank.decision?.answered, blank.writer !== null], [null, true, true, true]);
   // Comments Kata cut off could hide an answer: refused rather than risk a second one.
   reflag(60, "1", { truncated: true });
   before = writes().length;
