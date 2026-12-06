@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { KataErrorKind } from "./contract.ts";
-import { effectiveSecrets, ExecutableMissingError, holdsShortSecret, redact, resolveExecutable, runProcess } from "./exec.ts";
+import { effectiveSecrets, ExecutableMissingError, holdsShortSecret, redact, redactEvery, resolveExecutable, runProcess } from "./exec.ts";
 import type { Config } from "./settings.ts";
 
 const peerSchema = z.object({
@@ -220,14 +220,14 @@ export class KataClient {
       }, signal);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
-      const secrets = effectiveSecrets(this.env(config, false), config.kata.env);
+      const secrets = secretsOf(this.env(config, false), config);
       let failure: KataError;
       // A KataError's text is the plugin's own, or kata's output already redacted or withheld.
       if (error instanceof KataError) failure = error;
       else if (signal?.aborted && (signal.reason as Error | undefined)?.name === "TimeoutError") {
         failure = new KataError("daemon_unavailable", "Kata did not finish reading the board in time");
       } else if (error.name === "AbortError" || signal?.aborted) throw error;
-      else failure = new KataError("failed", redact(error.message, secrets));
+      else failure = new KataError("failed", redactEvery(error.message, secrets));
       // Once Kata is unavailable, the rest of the run does not wait for it again.
       if (failure.kind === "daemon_unavailable") this.down = failure;
       throw failure;
@@ -262,8 +262,8 @@ export class KataClient {
       result = await runProcess(executable, args, { env, timeoutMs: config.kata.timeoutMs, signal });
     } catch (error) {
       if (error instanceof ExecutableMissingError) {
-        // The plugin's own message is never withheld, but a configured secret in the path is still redacted.
-        throw new KataError("executable_missing", redact(`kata was not found at "${config.kata.executable}". Set kataExecutable to its absolute path.`, effectiveSecrets(env, config.kata.env)));
+        // The plugin's own message is never withheld; every secret in the path is redacted, however short.
+        throw new KataError("executable_missing", redactEvery(`kata was not found at "${config.kata.executable}". Set kataExecutable to its absolute path.`, secretsOf(env, config)));
       }
       throw error;
     }
@@ -271,7 +271,7 @@ export class KataClient {
     if (result.timedOut) throw new KataError("daemon_unavailable", `kata did not answer within ${Math.round(config.kata.timeoutMs / 1000)}s`);
     if (result.truncated) throw new KataError("failed", `kata ${args[0]} output was too large or incomplete`);
     // Only diagnostics are redacted, before anything shortens them; parsed output stays as printed.
-    if (result.code !== 0) throw kataFailure(result.code, result.stderr || result.stdout, { command: commandOf(args), secrets: effectiveSecrets(env, config.kata.env) });
+    if (result.code !== 0) throw kataFailure(result.code, result.stderr || result.stdout, { command: commandOf(args), secrets: secretsOf(env, config) });
     try {
       return JSON.parse(result.stdout);
     } catch {
@@ -293,6 +293,31 @@ export function connectSeconds(timeoutMs: number): number {
 
 /** The kata command, without its values. */
 const commandOf = (args: readonly string[]) => (["meta", "audit", "projects"].includes(args[0]!) ? args.slice(0, 2) : args.slice(0, 1)).join(" ");
+/** The secrets a kata process may hold: kataAuthToken (even when kataEnv overrides it), every kataEnv value and credential-like variables. */
+const secretsOf = (env: NodeJS.ProcessEnv, config: { kata: { authToken: string | null; env: Record<string, string> } }) =>
+  [...effectiveSecrets(env, config.kata.env), config.kata.authToken].filter((value): value is string => Boolean(value));
+
+/**
+ * kata's error envelope: the last line, or block of lines through the end, that parses as a JSON
+ * object with an `error` object. Searched from the end, so a brace in a preamble never hides it.
+ */
+function errorEnvelope(output: string): { code?: unknown; message?: unknown } | null {
+  const lines = output.split("\n");
+  for (let index = lines.length - 1; index >= 0; index--) {
+    if (!lines[index]!.trimStart().startsWith("{")) continue;
+    for (const candidate of [lines.slice(index).join("\n"), lines[index]!]) {
+      try {
+        const parsed = JSON.parse(candidate) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const error = (parsed as { error?: unknown }).error;
+          if (error && typeof error === "object" && !Array.isArray(error)) return error as { code?: unknown; message?: unknown };
+        }
+      } catch { /* not this block */ }
+    }
+  }
+  return null;
+}
+
 /**
  * Map kata's error envelope (`{"error":{code,message,exit_code}}` on stderr) to a KataError. The
  * connect timeout that earns the DNS retry is read before any redaction: when kata printed its
@@ -304,16 +329,12 @@ export function kataFailure(code: number | null, output: string, shown: { comman
   let kind: KataErrorKind = code === 7 ? "daemon_unavailable" : "failed";
   let envelopeMessage: string | null = null;
   let envelopeCode = "";
-  let structured = false;
-  const start = output.indexOf("{");
-  if (start >= 0) {
-    try {
-      const envelope = JSON.parse(output.slice(start)) as { error?: { code?: string; message?: string } };
-      structured = typeof envelope.error === "object" && envelope.error !== null;
-      if (typeof envelope.error?.code === "string") envelopeCode = envelope.error.code;
-      if (envelope.error?.message) envelopeMessage = envelope.error.message;
-      if (envelope.error?.code === "daemon_unavailable") kind = "daemon_unavailable";
-    } catch { /* keep the text */ }
+  const envelope = errorEnvelope(output);
+  const structured = envelope !== null;
+  if (envelope) {
+    if (typeof envelope.code === "string") envelopeCode = envelope.code;
+    if (typeof envelope.message === "string" && envelope.message) envelopeMessage = envelope.message;
+    if (envelope.code === "daemon_unavailable") kind = "daemon_unavailable";
   }
   const error = structured ? `${envelopeCode} ${envelopeMessage ?? ""}` : output.trim().split("\n").slice(-3).join(" ");
   const connectTimeout = /timed out while connecting/i.test(error);

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { KataClient, KataConnections, KataError } from "../kata.ts";
+import { kataFailure, KataClient, KataConnections, KataError } from "../kata.ts";
 import { parseConfig } from "../settings.ts";
 
 const fakeKata = fileURLToPath(new URL("./fixtures/fake-kata.mjs", import.meta.url));
@@ -49,11 +49,19 @@ test("a diagnostic holding a secret too short to redact is dropped, keeping kata
   }
 });
 
-test("the plugin's own errors are never withheld, but configured secrets in them are redacted", async () => {
-  const config = parseConfig({ kataExecutable: "/nonexistent/hidden-dir/kata", kataServer: "https://kata.example", kataEnv: "FAKE_KATA_FLAG=at; FAKE_KATA_SECRET=hidden-dir" });
+test("the plugin's own errors are never withheld, but every configured secret in them is redacted", async () => {
+  // Regression: a 3-character kataEnv value, and kataAuthToken even when kataEnv overrides it.
+  const config = parseConfig({ kataExecutable: "/nonexistent/q7z/cfg-token/env-token/kata", kataServer: "https://kata.example",
+    kataAuthToken: "cfg-token", kataEnv: "FAKE_KATA_SECRET=q7z; KATA_AUTH_TOKEN=env-token" });
   const error = await new KataClient(config, new KataConnections()).list({ project: "acme" }).catch((caught: unknown) => caught);
   assert.ok(error instanceof KataError && error.kind === "executable_missing");
-  assert.equal(error.message, 'kata was not found at "/nonexistent/[redacted]/kata". Set kataExecutable to its absolute path.');
+  assert.equal(error.message, 'kata was not found at "/nonexistent/[redacted]/[redacted]/[redacted]/kata". Set kataExecutable to its absolute path.');
+});
+
+test("kata's error envelope is the last JSON object it printed, so a brace in a preamble does not hide it", () => {
+  const envelope = JSON.stringify({ error: { code: "daemon_unavailable", message: "timed out awaiting response headers", exit_code: 7 } });
+  const failure = kataFailure(7, `retry {1}: timed out while connecting\n${envelope}`);
+  assert.deepEqual([failure.kind, failure.connectTimeout, failure.message], ["daemon_unavailable", false, "timed out awaiting response headers"]);
 });
 
 test("a plain-text connect timeout followed by a help line still gets the DNS retry", async () => {

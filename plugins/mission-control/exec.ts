@@ -185,6 +185,18 @@ export function redact(text: string, secrets: Iterable<string | null | undefined
 }
 
 /**
+ * Replace every secret value in `text`, however short. For the plugin's own messages (such as a
+ * path that was not found), where replacing part of an ordinary word is harmless.
+ */
+export function redactEvery(text: string, secrets: Iterable<string | null | undefined>): string {
+  let out = text;
+  const values = [...secrets].filter((value): value is string => typeof value === "string" && value.length > 0)
+    .sort((a, b) => b.length - a.length);
+  for (const value of values) out = out.split(value).join(REDACTED);
+  return out;
+}
+
+/**
  * Whether `text` holds a secret too short for `redact` to replace. Such text cannot be shown
  * safely at all, so callers drop it and keep only what failed.
  */

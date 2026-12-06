@@ -45,18 +45,22 @@ test("only the allowed kata commands run, and writes only as the write actor", a
   assert.deepEqual(calls.at(-1), ["comment", "acme#a1", "--body=--looks like a flag", "--as", "tester", "--idempotency-key", "bb-ktv-12345678", "--json"]);
 });
 
-test("a failed write counts as not written only when kata's raw output says it never reached Kata", () => {
+test("a failed write counts as not written only when kata's error envelope says it never reached Kata", () => {
   const envelope = (code: number, kind: string, message: string) => JSON.stringify({ error: { code: kind, message, exit_code: code } });
   const notSent = [
     new KataError("refused", "not allowed"),
     kataFailure(5, envelope(5, "conflict", "revision mismatch")),
-    kataFailure(2, "invalid flag"),
+    kataFailure(2, envelope(2, "validation", "invalid flag")),
     kataFailure(7, envelope(7, "daemon_unavailable", "kata timed out while connecting to the daemon")),
     kataFailure(7, envelope(7, "daemon_unavailable", "selected daemon refused the connection")),
-    // Without an envelope, kata's last three lines count, so a help line after the error does not hide it.
-    kataFailure(7, "kata: timed out while connecting to the daemon\nhint: check KATA_SERVER"),
+    // Regression: the envelope is the last JSON object, so a brace in a preamble does not hide it.
+    kataFailure(7, `loading {profile} from config\n${envelope(7, "daemon_unavailable", "kata timed out while connecting to the daemon")}`),
+    kataFailure(7, `warning: {x}\n${JSON.stringify({ error: { code: "daemon_unavailable", message: "selected daemon refused the connection", exit_code: 7 } }, null, 2)}`),
   ];
   const mayHaveLanded = [
+    // Regression: plain text without kata's envelope is never proof that nothing was written.
+    kataFailure(2, "invalid flag"),
+    kataFailure(7, "kata: timed out while connecting to the daemon\nhint: check KATA_SERVER"),
     kataFailure(7, envelope(7, "daemon_unavailable", "timed out awaiting response headers")),
     new KataError("daemon_unavailable", "kata did not answer within 20s"),
     kataFailure(1, "internal error"),
@@ -72,12 +76,14 @@ test("a failed write counts as not written only when kata's raw output says it n
   assert.deepEqual(mayHaveLanded.map(certainlyNotWritten), mayHaveLanded.map(() => false));
 });
 
-test("the plugin's own errors are never withheld, but configured secrets in them are redacted", async () => {
-  const base = settings({ FAKE_KATA_FLAG: "at", FAKE_KATA_SECRET: "hidden-dir" });
-  const client = new KataClient({ ...base, kata: { ...base.kata, executable: "/nonexistent/hidden-dir/kata" } }, new KataConnections());
+test("the plugin's own errors are never withheld, but every configured secret in them is redacted", async () => {
+  // Regression: a 3-character kataEnv value, and kataAuthToken even when kataEnv overrides it.
+  const base = settings({ FAKE_KATA_SECRET: "q7z", KATA_AUTH_TOKEN: "env-token" });
+  const kata = { ...base.kata, authToken: "cfg-token", executable: "/nonexistent/q7z/cfg-token/env-token/kata" };
+  const client = new KataClient({ ...base, kata }, new KataConnections());
   const error = await client.run(["show", "acme#a1", "--json"]).catch((caught: unknown) => caught);
   assert.ok(error instanceof KataError && error.kind === "executable_missing");
-  assert.equal(error.message, 'kata was not found at "/nonexistent/[redacted]/kata". Set kataExecutable to its absolute path.');
+  assert.equal(error.message, 'kata was not found at "/nonexistent/[redacted]/[redacted]/[redacted]/kata". Set kataExecutable to its absolute path.');
 });
 
 test("kata diagnostics from a write never keep any part of an inherited token", async () => {
