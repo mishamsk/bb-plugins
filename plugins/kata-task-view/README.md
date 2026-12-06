@@ -150,7 +150,9 @@ connecting", the call is retried once with `GODEBUG=netdns=go`, and that
 fallback is kept for the connection until the plugin reloads; a `GODEBUG` in
 `kataEnv` always wins. The retry is safe for writes: kata had not reached the
 daemon. `kataAuthToken`, `kataEnv` and other credentials in kata's environment
-are removed from any error text the page shows or the plugin logs.
+are removed from any error text the page shows or the plugin logs. A value
+shorter than 4 characters cannot be removed safely, so when one appears in an
+error the text is dropped and only the kind of error and the command remain.
 
 When Kata is unreachable, each list keeps its last complete copy and the page
 says how old it is. Copies are tied to the settings they were read with.

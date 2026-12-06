@@ -3,7 +3,7 @@
 // builders are this plugin's own.
 import { z } from "zod";
 import type { KataErrorKind } from "./contract.ts";
-import { effectiveSecrets, ExecutableMissingError, redact, resolveExecutable, runProcess } from "./exec.ts";
+import { effectiveSecrets, ExecutableMissingError, holdsShortSecret, redact, resolveExecutable, runProcess } from "./exec.ts";
 
 /** What the kata layer needs from the settings. */
 export type KataSettings = {
@@ -472,11 +472,11 @@ export class KataClient {
       if (!(error instanceof Error)) throw error;
       const secrets = effectiveSecrets(this.env(config, false), config.kata.env);
       let failure: KataError;
-      if (error instanceof KataError) failure = new KataError(error.kind, redact(error.message, secrets), error.exitCode);
+      if (error instanceof KataError) failure = new KataError(error.kind, scrub(error.message, secrets, args), error.exitCode);
       else if (signal?.aborted && (signal.reason as Error | undefined)?.name === "TimeoutError") {
         failure = new KataError("daemon_unavailable", "Kata did not finish reading in time");
       } else if (error.name === "AbortError" || signal?.aborted) throw error;
-      else failure = new KataError("failed", redact(error.message, secrets));
+      else failure = new KataError("failed", scrub(error.message, secrets, args));
       // Once Kata is unavailable, the rest of the run does not wait for it again.
       if (failure.kind === "daemon_unavailable") this.down = failure;
       throw failure;
@@ -522,7 +522,15 @@ export class KataClient {
     if (result.timedOut) throw new KataError("daemon_unavailable", `kata did not answer within ${Math.round(config.kata.timeoutMs / 1000)}s`);
     if (result.truncated) throw new KataError("failed", `kata ${args[0]} output was too large or incomplete`);
     // Only diagnostics are redacted, before anything shortens them; parsed output stays as printed.
-    if (result.code !== 0) throw kataFailure(result.code, redact(result.stderr || result.stdout, effectiveSecrets(env, config.kata.env)));
+    if (result.code !== 0) {
+      const diagnostic = result.stderr || result.stdout;
+      const secrets = effectiveSecrets(env, config.kata.env);
+      if (holdsShortSecret(diagnostic, secrets)) {
+        const failure = kataFailure(result.code, diagnostic);
+        throw new KataError(failure.kind, withheld(args), result.code);
+      }
+      throw kataFailure(result.code, redact(diagnostic, secrets));
+    }
     try {
       return JSON.parse(result.stdout);
     } catch {
@@ -530,6 +538,12 @@ export class KataClient {
     }
   }
 }
+
+/** The kata command, without its values: those may be the user's text. */
+const commandOf = (args: readonly string[]) => (["meta", "audit", "projects"].includes(args[0]!) ? args.slice(0, 2) : args.slice(0, 1)).join(" ");
+const withheld = (args: readonly string[]) => `kata ${commandOf(args)} failed; its diagnostic was withheld because it may contain a credential too short to redact`;
+/** Redact a diagnostic, or drop it when it holds a secret too short to redact. */
+const scrub = (text: string, secrets: string[], args: readonly string[]) => holdsShortSecret(text, secrets) ? withheld(args) : redact(text, secrets);
 
 function parseOutput<T>(schema: z.ZodType<T>, raw: unknown, command: string): T {
   const parsed = schema.safeParse(raw);

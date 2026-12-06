@@ -72,6 +72,11 @@ test("kata diagnostics from a write never keep any part of an inherited token", 
     const error = await client.comment("acme#a1", "Friday", "12345678").catch((caught: unknown) => caught);
     assert.ok(error instanceof KataError && error.kind === "failed");
     assert.ok(!error.message.includes(token.slice(0, 6)), error.message);
+    // A secret too short to redact drops the diagnostic; the kind and the command stay.
+    process.env.KATA_AUTH_TOKEN = "q7z";
+    const short = await client.comment("acme#a1", "Friday", "12345678").catch((caught: unknown) => caught);
+    assert.ok(short instanceof KataError && short.kind === "failed" && short.exitCode === 1);
+    assert.equal(short.message, "kata comment failed; its diagnostic was withheld because it may contain a credential too short to redact");
   } finally {
     delete process.env.KATA_AUTH_TOKEN;
   }

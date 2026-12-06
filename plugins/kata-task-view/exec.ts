@@ -172,6 +172,14 @@ export function redact(text: string, secrets: Iterable<string | null | undefined
   return out;
 }
 
+/**
+ * Whether `text` holds a secret too short for `redact` to replace. Such text cannot be shown
+ * safely at all, so callers drop it and keep only what failed.
+ */
+export function holdsShortSecret(text: string, secrets: Iterable<string | null | undefined>): boolean {
+  return [...secrets].some(value => typeof value === "string" && value.length > 0 && value.length < 4 && text.includes(value));
+}
+
 /** Run `fn` over `items` with at most `limit` in flight, keeping order. */
 export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);
