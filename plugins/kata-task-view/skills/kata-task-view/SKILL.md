@@ -53,14 +53,15 @@ once it is resolved another way.
 
 ## What the page writes
 
-Only on items flagged with one of `attentionValues`, and only when
-`writeActor` is set, as that actor:
+Only on items flagged with one of `attentionValues`, and only when the plugin
+knows the actor Kata records: the Kata token's identity when it has one,
+otherwise `writeActor`. Writes run as that actor:
 
 - **Comment**: `kata comment <ref>` with the user's text.
 - **Resolve**: the comment, then `kata meta unset` of `attentionKey` and
   `attentionMessageKey`, each with `--if-match` and `--if-value`, only if the
   item has not changed since the user opened it.
 
-It never closes, relabels, reassigns or moves items. A comment from the
-`writeActor` on your flagged item is the user's answer; read it with
+It never closes, relabels, reassigns or moves items. A comment from that actor
+on your flagged item is the user's answer; read it with
 `kata show <ref>`. If the flag is gone, the user resolved it.

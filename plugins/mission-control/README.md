@@ -41,8 +41,8 @@ error, the command and kata's fixed connection phrases remain. The plugin's
 own messages, such as where kata was not found, always show, with every
 configured secret removed however short: `kataAuthToken` (even when `kataEnv`
 overrides it) and every `kataEnv` value. kata's error envelope is the last
-line, or block through the end, that parses as a JSON object with an `error`
-object, so a brace in an earlier line cannot hide it.
+balanced JSON object in its output with an `error` object, so neither a brace
+in an earlier line, a prefix on its line nor text after it hides it.
 
 ## Data contract
 
