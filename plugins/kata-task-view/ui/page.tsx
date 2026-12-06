@@ -1,5 +1,5 @@
 import { experimental_useRpcQuery as useRpcQuery, useBbNavigate, useRpc, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { rpcContract, TABS, type Item, type Tab, type TaskView } from "../contract.ts";
 import { DetailPane } from "./detail.tsx";
 import { ago, cx, useNow } from "./format.ts";
@@ -43,7 +43,11 @@ export function HeaderActions({ subPath }: PluginNavPanelProps) {
   </div>;
 }
 
-function TabStrip({ active, counts, onSelect }: { active: Tab; counts: Partial<Record<Tab, number | null>>; onSelect: (tab: Tab) => void }) {
+/** Ids that tie each tab to the panel it controls. */
+const tabId = (base: string, tab: Tab) => `${base}-tab-${tab}`;
+const panelId = (base: string) => `${base}-panel`;
+
+function TabStrip({ idBase, active, counts, onSelect }: { idBase: string; active: Tab; counts: Partial<Record<Tab, number | null>>; onSelect: (tab: Tab) => void }) {
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const onKeyDown = (event: KeyboardEvent, index: number) => {
     const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
@@ -57,7 +61,7 @@ function TabStrip({ active, counts, onSelect }: { active: Tab; counts: Partial<R
     {TABS.map((tab, index) => {
       const selected = tab === active;
       const count = counts[tab];
-      return <button key={tab} ref={element => { refs.current[index] = element; }} type="button" role="tab" aria-selected={selected} tabIndex={selected ? 0 : -1}
+      return <button key={tab} ref={element => { refs.current[index] = element; }} type="button" role="tab" id={tabId(idBase, tab)} aria-controls={panelId(idBase)} aria-selected={selected} tabIndex={selected ? 0 : -1}
         onClick={() => onSelect(tab)} onKeyDown={event => onKeyDown(event, index)}
         className={cx("relative flex shrink-0 items-baseline gap-1.5 px-2.5 pb-2.5 pt-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           selected ? "font-medium text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full after:bg-foreground" : "text-muted-foreground hover:text-foreground")}>
@@ -171,6 +175,14 @@ export function TaskViewPage({ subPath }: PluginNavPanelProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [route.open, close]);
 
+  // On a narrow page the detail replaces the list, so focus moves into it.
+  const idBase = useId();
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const detailRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (route.open && listRef.current && getComputedStyle(listRef.current).display === "none") detailRef.current?.focus();
+  }, [route.open]);
+
   const data = view.data?.tab === route.tab ? view.data : undefined;
   const hideSomeday = Boolean(data?.features.someday) && !prefs.someday;
   const items = useMemo(() => (data?.items ?? []).filter(item => !(hideSomeday && item.someday)), [data, hideSomeday]);
@@ -213,9 +225,9 @@ export function TaskViewPage({ subPath }: PluginNavPanelProps) {
   }
 
   return <div className="@container/page flex h-full min-h-0 flex-col">
-    <TabStrip active={route.tab} counts={counts} onSelect={tab => go({ tab, filter: null, open: null })} />
+    <TabStrip idBase={idBase} active={route.tab} counts={counts} onSelect={tab => go({ tab, filter: null, open: null })} />
     <div className="flex min-h-0 flex-1">
-      <div className={cx("@container/list flex min-w-0 flex-1 flex-col", route.open && "hidden @min-[900px]/page:flex")}>
+      <div ref={listRef} role="tabpanel" id={panelId(idBase)} aria-labelledby={tabId(idBase, route.tab)} className={cx("@container/list flex min-w-0 flex-1 flex-col", route.open && "hidden @min-[900px]/page:flex")}>
         {!setup ? <Toolbar tab={route.tab} prefs={prefs} setPrefs={setPrefs} features={data?.features ?? null} /> : null}
         {route.tab === "initiatives" && route.filter ? <div className="flex items-center gap-2 border-b border-border bg-surface-recessed/40 px-4 py-1.5 text-xs text-muted-foreground">
           <Glyph name="tree" className="size-3.5" />Showing <span className="truncate font-medium text-foreground">{filterTitle}</span>
@@ -231,7 +243,7 @@ export function TaskViewPage({ subPath }: PluginNavPanelProps) {
           </p>
         </div>
       </div>
-      {route.open ? <aside className="flex min-h-0 w-full flex-col border-border bg-card @min-[900px]/page:w-[28rem] @min-[900px]/page:shrink-0 @min-[900px]/page:border-l">
+      {route.open ? <aside ref={detailRef} tabIndex={-1} aria-label="Item detail" className="flex min-h-0 w-full flex-col outline-none border-border bg-card @min-[900px]/page:w-[28rem] @min-[900px]/page:shrink-0 @min-[900px]/page:border-l">
         <DetailPane key={route.open} itemRef={route.open} features={data?.features ?? null} onClose={close} onOpen={open} now={now} />
       </aside> : null}
     </div>

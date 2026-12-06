@@ -162,7 +162,7 @@ export function MissionControlPage() {
             </div>
             <div>
               <SectionLabel aside={data ? <span className="font-mono tabular-nums">{data.next.length}</span> : null}>Next</SectionLabel>
-              {data ? <NextStrip items={data.next} unavailable={data.state === "error"} /> : <SkeletonRows rows={1} />}
+              {data ? <NextStrip items={data.next} unavailable={data.state === "error"} tasksHref={tasksHref} /> : <SkeletonRows rows={1} />}
             </div>
           </section>
           <section className="order-1 min-w-0 @min-[900px]:order-2" aria-label="Blocked">

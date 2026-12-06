@@ -119,7 +119,7 @@ export function InitiativeRow({ item, position, now, tasksHref = null }: { item:
   </li>;
 }
 
-export function NextStrip({ items, unavailable }: { items: NextItem[]; unavailable?: boolean }) {
+export function NextStrip({ items, unavailable, tasksHref = null }: { items: NextItem[]; unavailable?: boolean; tasksHref?: TasksLink }) {
   if (items.length === 0) return <p className="px-1 text-xs text-muted-foreground">{unavailable ? "Unavailable: Kata could not be read." : "Nothing queued in Next."}</p>;
   return <ul className="flex flex-wrap gap-2">
     {items.map(item => <li key={item.ref} className={cx("flex max-w-full items-center gap-2 rounded-lg border bg-card px-2.5 py-1.5",
@@ -129,6 +129,7 @@ export function NextStrip({ items, unavailable }: { items: NextItem[]; unavailab
       <span className="min-w-0 max-w-[18rem] truncate text-xs text-foreground" title={item.title}>{item.title}</span>
       {item.stage ? <span className="text-[11px] text-muted-foreground">{item.stage}</span> : null}
       {item.appetite ? <span className="font-mono text-[11px] text-muted-foreground">{item.appetite}</span> : null}
+      {tasksHref ? <a href={tasksHref(item.ref)} className="text-[11px] text-muted-foreground hover:text-foreground hover:underline">Tasks →</a> : null}
     </li>)}
   </ul>;
 }

@@ -25,8 +25,8 @@ One page in BB's navigation for what is in flight and what needs you:
 - **Disk**: free space on each of your machines, collected through Rex and dysk.
 
 When the [Kata task view](../kata-task-view) plugin is installed, each Now
-initiative's child-task bar and its **Tasks →** link open that initiative's
-tasks there.
+initiative's child-task bar and its **Tasks →** link, and the **Tasks →** link
+on each Next card, open that initiative's tasks there.
 
 Each widget loads on its own, so a slow Kata or Rex call never holds up the
 rest. The refresh button in the header reloads everything; each disk card also
