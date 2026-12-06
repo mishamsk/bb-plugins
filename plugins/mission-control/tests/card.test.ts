@@ -158,3 +158,44 @@ test("Reply needs the task view's yes and a writer from a read that is still goo
   // A task view that went away shows the board's copy instead.
   assert.equal(nextView(shown, { kind: "unavailable", reason: "no-task-view", message: "gone" }).kind, "unavailable");
 });
+
+test("the modal yields keys only to bb overlays that are open, and focus falls back to Needs you", async () => {
+  const { overlayOpen, focusLost, focusBoard } = await import("../ui/focus.ts");
+  type Fake = { name: string; attrs: string[]; ancestors: string[]; shown: boolean; focused?: boolean };
+  /** A fake element: `attrs` are selectors it matches itself, `ancestors` ones an ancestor matches. */
+  const el = (name: string, attrs: string[], ancestors: string[] = [], shown = true): Fake & { closest(s: string): unknown; matches(s: string): boolean; contains(o: unknown): boolean; getClientRects(): { length: number }; focus(): void } => ({
+    name, attrs, ancestors, shown,
+    matches(selector) { return selector.split(", ").some(each => attrs.includes(each)); },
+    closest(selector) { return selector.split(", ").some(each => attrs.includes(each) || ancestors.includes(each)) ? this : null; },
+    contains(other) { return other === this; },
+    getClientRects() { return { length: shown ? 1 : 0 }; },
+    focus() { this.focused = true; },
+  });
+  type El = ReturnType<typeof el>;
+  const page = (elements: El[]) => ({ querySelectorAll: () => elements, querySelector: () => null, activeElement: null, body: null });
+  const dialog = el("modal", ["[role='dialog']"]);
+
+  // Always-present parts of bb that are not open overlays: the phone sidebar (a closed, inert sheet),
+  // a hidden menu, the queued-messages list (a plain listbox).
+  const sidebar = el("sidebar", ["[role='dialog']", "[data-state='closed']", "[inert]"]);
+  const hiddenMenu = el("menu", ["[role='menu']"], ["[aria-hidden='true']"]);
+  const queued = el("queued", ["[role='listbox']"]);
+  const offscreen = el("popover", ["[data-radix-popper-content-wrapper]"], [], false);
+  assert.equal(overlayOpen(page([dialog, sidebar, hiddenMenu, queued, offscreen]), dialog), false);
+  // Open ones own Esc and focus: a menu, ⌘K's dialog, a listbox in a popover.
+  assert.equal(overlayOpen(page([dialog, el("menu", ["[role='menu']"])]), dialog), true);
+  assert.equal(overlayOpen(page([dialog, el("palette", ["[role='dialog']", "[data-state='open']"])]), dialog), true);
+  assert.equal(overlayOpen(page([dialog, el("picker", ["[role='listbox']"], ["[data-radix-popper-content-wrapper]"])]), dialog), true);
+
+  // Focus on the body (its button was disabled or removed) is lost; it goes to the card's button,
+  // else the Needs you section, else the tile.
+  const body = {};
+  assert.equal(focusLost({ activeElement: body, body }), true);
+  assert.equal(focusLost({ activeElement: dialog, body }), false);
+  const list = el("list", []), tile = el("tile", []);
+  const board = (found: Record<string, El>) => ({ querySelector: (selector: string) => found[selector] ?? null });
+  assert.equal(focusBoard(board({ "[data-focus='needs-you-list']": list, "[data-focus='needs-you-tile']": tile }), "acme#gone"), true);
+  assert.deepEqual([list.focused, tile.focused], [true, undefined]);
+  focusBoard(board({ "[data-focus='needs-you-tile']": tile }), null);
+  assert.equal(tile.focused, true);
+});

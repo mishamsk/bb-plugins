@@ -1,5 +1,5 @@
 import { experimental_useRpcQuery as useRpcQuery, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { missionSnapshotSchema, rpcContract, type DecisionEntry, type MissionSnapshot } from "../contract.ts";
 import { BlockedList } from "./blocked.tsx";
@@ -7,6 +7,7 @@ import { CardModal } from "./card-modal.tsx";
 import { NeedsYouList, needsYouByInitiative } from "./decisions.tsx";
 import { InitiativeRow, NextStrip } from "./board.tsx";
 import { DiskPanel } from "./disk.tsx";
+import { focusBoard, focusLost } from "./focus.ts";
 import { ago, cx, tasksLinks, useNow, type TaskViewLinks } from "./format.ts";
 import { EmptyState, ErrorBanner, IconButton, Panel, SectionLabel, SetupCard, SkeletonRows, StatTile, StatusMark } from "./primitives.tsx";
 import { UsagePanel } from "./usage.tsx";
@@ -174,9 +175,21 @@ export function MissionControlPage() {
   // Called once a reply settled: Kata is read again by a read that starts now, never one already
   // running from before the reply (`fresh`), then the board shows that read.
   const refetchBoard = snapshot.refetch;
+  // Once that board shows, focus that the modal gave back to a card the read then removed (closed
+  // while the read ran) lands on Needs you instead of the page body.
+  const [boardRead, setBoardRead] = useState(0);
   const boardAfterReply = useCallback(() => {
-    void rpc.call("missionSnapshot", { refresh: true, fresh: true }).catch(() => {}).finally(() => { void refetchBoard(); });
+    void rpc.call("missionSnapshot", { refresh: true, fresh: true }).catch(() => {})
+      .then(() => refetchBoard()).catch(() => {}).finally(() => { setBoardRead(count => count + 1); });
   }, [rpc, refetchBoard]);
+  const reviewingNow = useRef(reviewing);
+  reviewingNow.current = reviewing;
+  useEffect(() => {
+    if (boardRead === 0) return;
+    // After this commit, and after the modal's own focus return (one frame after it closed).
+    const frame = requestAnimationFrame(() => { if (!reviewingNow.current && focusLost(document)) focusBoard(document, null); });
+    return () => cancelAnimationFrame(frame);
+  }, [boardRead]);
   const [refreshingMachines, setRefreshingMachines] = useState<ReadonlySet<string>>(new Set());
   const refreshMachine = useCallback(async (label: string) => {
     setRefreshingMachines(current => new Set(current).add(label));

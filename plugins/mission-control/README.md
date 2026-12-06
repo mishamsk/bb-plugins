@@ -132,8 +132,10 @@ modal is read-only, saying why. When reading the card again fails, the modal
 keeps the copy it shows, says so with Retry, and turns Reply off until a read
 succeeds. After a reply the board's read of Kata starts afresh rather than
 joining one already running, so the answered card reliably leaves Needs you.
-Focus and Esc stay with the modal only while you are in it: bb's own overlays
-(⌘K, a file link's menu) keep theirs, and the rest of bb stays reachable. Without
+Focus and Esc stay with the modal only while you are in it: bb's own open
+overlays (⌘K, a file link's menu) keep theirs, and the rest of bb stays
+reachable. After a reply that took the card off the board, focus lands on
+Needs you. Without
 the task view the modal shows the board's own copy of the question and says
 how to get the whole card. Its footer has **Open in Tasks** (the card's page
 in the task view) and a small **Open in Kata web UI ↗**, which opens Kata's

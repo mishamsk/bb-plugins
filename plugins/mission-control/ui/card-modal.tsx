@@ -9,21 +9,18 @@ import type { DecisionEntry } from "../contract.ts";
 import { loadCard, nextView, replyGate, replyVia, TASK_VIEW, type CallTaskView, type CardView } from "./card.ts";
 import { ago, cx, type TaskViewLinks } from "./format.ts";
 import { Glyph } from "./icons.tsx";
+import { focusBoard, focusLost, overlayOpen } from "./focus.ts";
 import { ErrorBanner, SkeletonRows } from "./primitives.tsx";
 
 const FOCUSABLE = "a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex='-1'])";
-/** bb's own overlays (⌘K, a file link's menu, its dialogs and popovers). */
-const OVERLAY = "[role='menu'], [role='listbox'], [role='dialog'], [role='alertdialog'], [data-radix-popper-content-wrapper]";
-
 /**
  * Whether a key belongs to this dialog: pressed inside it (not in a menu bb portals elsewhere,
  * whose React events still bubble here), while no other overlay of bb's is open. Those overlays
- * own their focus and Esc until they close.
+ * own their focus and Esc until they close; shut ones (the phone sidebar, closed sheets) and
+ * plain lists do not count.
  */
-export function ownsKey(target: EventTarget | null, dialog: HTMLElement, root: ParentNode = document): boolean {
-  if (!(target instanceof Node) || !dialog.contains(target)) return false;
-  return !Array.from(root.querySelectorAll<HTMLElement>(OVERLAY))
-    .some(element => element !== dialog && !dialog.contains(element) && !element.contains(dialog) && element.getClientRects().length > 0);
+export function ownsKey(target: EventTarget | null, dialog: HTMLElement, root: Document = document): boolean {
+  return target instanceof Node && dialog.contains(target) && !overlayOpen(root, dialog);
 }
 
 /**
@@ -113,14 +110,14 @@ export function CardModal({ entry, links, onClose, onReplied }: {
   useEffect(() => {
     dialogRef.current?.focus();
     return () => {
-      requestAnimationFrame(() => {
-        const back = document.querySelector<HTMLElement>(`[data-card="${CSS.escape(entry.ref)}"]`)
-          ?? document.querySelector<HTMLElement>("[data-focus='needs-you-list']")
-          ?? document.querySelector<HTMLElement>("[data-focus='needs-you-tile']");
-        back?.focus();
-      });
+      requestAnimationFrame(() => { focusBoard(document, entry.ref); });
     };
   }, [entry.ref]);
+  // A control that held focus and went away (Retry once a read succeeds) leaves focus on the
+  // page body, where Esc and Tab no longer reach the dialog: take it back to the dialog.
+  useEffect(() => {
+    if (focusLost(document)) dialogRef.current?.focus();
+  });
   // Esc on the dialog closes it, unless an input method composes text or bb's overlay has it.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const dialog = dialogRef.current;
@@ -170,8 +167,8 @@ export function CardModal({ entry, links, onClose, onReplied }: {
           <h2 id={titleId} className="mt-1 text-base font-semibold leading-snug text-foreground wrap-anywhere">{item?.title ?? entry.title}</h2>
           {entry.initiativeTitle ? <p className="mt-0.5 text-xs text-muted-foreground wrap-anywhere">{entry.initiativeTitle}</p> : null}
         </div>
-        {links.read ? <button type="button" onClick={() => { void load(true); }} disabled={refreshing} aria-label="Read the card again"
-          className="inline-flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 sm:size-8">
+        {links.read ? <button type="button" onClick={() => { if (!refreshing) void load(true); }} aria-disabled={refreshing} aria-label="Read the card again"
+          className="inline-flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:opacity-60 sm:size-8">
           <Glyph name="refresh" className={cx("size-4", refreshing && "motion-safe:animate-spin")} />
         </button> : null}
         <button type="button" onClick={onClose} aria-label="Close (Esc)"
@@ -188,7 +185,7 @@ export function CardModal({ entry, links, onClose, onReplied }: {
             : <div className="pt-4">
               {view.failure ? <div className="mx-5 mb-4"><ErrorBanner tone="warning" title="The card could not be read again · showing the last copy, read-only">
                 {view.failure}
-                <button type="button" onClick={() => { void load(true); }} disabled={refreshing} className="mt-2 block rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-raised disabled:opacity-60">{refreshing ? "Reading…" : "Retry"}</button>
+                <button type="button" onClick={() => { if (!refreshing) void load(true); }} aria-disabled={refreshing} className="mt-2 block rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-raised aria-disabled:opacity-60">{refreshing ? "Reading…" : "Retry"}</button>
               </ErrorBanner></div> : null}
               {view.detail.state === "error" && view.detail.error ? <div className="mx-5 mb-4"><ErrorBanner tone="warning" title={`Kata could not be read · showing the card from ${ago(view.detail.fetchedAt, now)}`}>{view.detail.error.message}</ErrorBanner></div> : null}
               <div ref={outcomeRef} className="scroll-mt-4"><WriteOutcome itemRef={view.detail.item.ref} /></div>
