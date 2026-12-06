@@ -11,6 +11,11 @@ const PROJECTS_TTL_MS = 10 * 60_000;
 const DETAIL_LIMIT = 50;
 /** Rows read per project for Recent; Kata returns the most recently updated first. */
 const RECENT_LIMIT = 200;
+/**
+ * The shape of the stored last good copies. Bump it whenever a dataset's value changes shape:
+ * copies stored under another version are never read, so an outage cannot surface an old shape.
+ */
+const SNAPSHOT_VERSION = 2;
 
 type Failure = { kind: KataError["kind"]; message: string };
 /** A dataset as a view sees it: the value, or the last good one marked stale, or only the error. */
@@ -144,7 +149,7 @@ export default async function plugin(bb: BbPluginApi) {
    * complete copy kept in storage. A failed read returns that copy marked stale, never nothing.
    */
   function dataset<T>(name: string, read: (run: Run, signal: AbortSignal, force: boolean) => Promise<{ value: T; complete: boolean }>) {
-    const key = `last:${name}`;
+    const key = `last:${name}:v${SNAPSHOT_VERSION}`;
     let lastGood: Stored<T> | null | undefined;
     async function readLastGood(scope: string): Promise<Stored<T> | null> {
       if (lastGood === undefined) {
@@ -274,7 +279,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   const empty = (tab: Tab, config: Config | null, extra: Partial<TaskView> = {}): TaskView => ({
-    tab, state: "ok", missingSettings: [], error: null, fetchedAt: null, truncated: false, incomplete: [], unavailable: [], warnings: [],
+    tab, state: "ok", missingSettings: [], error: null, fetchedAt: null, truncated: false, incomplete: [], complete: true, unavailable: [], warnings: [],
     features: {
       attention: Boolean(config?.attentionKey && config.attentionValues.length > 0),
       someday: Boolean(config?.somedayKey),
@@ -334,8 +339,10 @@ export default async function plugin(bb: BbPluginApi) {
       // A Recent read from a stale project list is as stale as that list.
       const states: Pick<Loaded<unknown>, "state" | "error" | "fetchedAt">[] = [...loaded.values()];
       if (recentValue?.projects.error) states.push({ state: "stale", error: recentValue.projects.error, fetchedAt: recentValue.projects.fetchedAt });
-      const incomplete = needs.map(need => need.part).filter(part => (value<{ truncated: boolean }>(part))?.truncated);
-      const truncated = incomplete.length > 0;
+      const cut = needs.map(need => need.part).filter(part => (value<{ truncated: boolean }>(part))?.truncated);
+      // Parts that may miss items: cut off by Kata, or Recent with closes it could not date.
+      const incomplete = recentValue && recentValue.undated > 0 && !cut.includes("recent") ? [...cut, "recent" as const] : cut;
+      const truncated = cut.length > 0;
       if (truncated) warnings.push("Kata cut a list off at its row limit; some items may be missing.");
       const stale = states.find(part => part.state === "stale");
       const fetched = states.map(part => part.fetchedAt).filter((at): at is number => at !== null);
@@ -344,6 +351,7 @@ export default async function plugin(bb: BbPluginApi) {
         error: !primary.value ? primary.error : stale?.error ?? null,
         fetchedAt: fetched.length > 0 ? Math.min(...fetched) : null,
         truncated, incomplete, unavailable, warnings,
+        complete: !incomplete.includes(needs[0]!.part),
         counts: tabCounts(config, cachedData(config)),
       });
       if (tab === "initiatives") return { ...base, initiatives: data.lanes ? buildInitiatives(config, data) : [] };

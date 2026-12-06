@@ -81,8 +81,10 @@ export const viewSchema = z.object({
   /** When the oldest data shown was read from Kata (ms since epoch). */
   fetchedAt: z.number().nullable(),
   truncated: z.boolean(),
-  /** Parts Kata cut off at a row limit; they may miss items. */
+  /** Parts that may miss items: Kata cut them off at a row limit, or (Recent) some closes could not be dated. */
   incomplete: z.array(unavailablePartSchema),
+  /** Whether the reads establish this tab's whole list: false when its own part is incomplete. */
+  complete: z.boolean(),
   unavailable: z.array(unavailablePartSchema),
   warnings: z.array(z.string()),
   features: z.object({

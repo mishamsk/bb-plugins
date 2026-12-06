@@ -34,20 +34,26 @@ function Progress({ open, closed }: { open: number; closed: number }) {
 
 /** Why the listed children may be incomplete: the read failed, or Kata cut the list off. */
 export type ChildGap = "unavailable" | "incomplete" | null;
-export type ChildGaps = { open: ChildGap; closed: ChildGap };
+export type ChildGaps = { open: ChildGap; closed: ChildGap; closedShown: boolean; stale: boolean };
 
+const gapParts = (gaps: ChildGaps) => [
+  gaps.open === "unavailable" ? "open tasks could not be read" : gaps.open === "incomplete" ? "Kata cut the open list off" : null,
+  gaps.closed === "unavailable" ? "recently closed tasks could not be read" : gaps.closed === "incomplete" ? "the list of recently closed tasks is incomplete" : null,
+].filter((part): part is string => part !== null);
+
+/** An initiative with no listed children: say only what the reads establish. */
 function emptyNote(node: InitiativeNode, gaps: ChildGaps) {
-  if (gaps.open === "unavailable") return "Open tasks could not be read, so none are listed.";
-  if (gaps.open === "incomplete") return "No open tasks found, but Kata cut the open list off; some may be missing.";
-  if (node.counts.open > 0) return `Kata counts ${node.counts.open} open, but none are listed: they are hidden by your exclusions or Someday.`;
-  return "No open tasks under this initiative.";
+  const parts = gapParts(gaps);
+  if (parts.length > 0) return `No tasks listed, but ${parts.join(" and ")}, so some may be missing.`;
+  if (node.counts.open > 0) {
+    return gaps.stale ? `Kata counts ${node.counts.open} open, but none are listed in this older copy of the tasks.`
+      : `Kata counts ${node.counts.open} open, but none are listed: they are hidden by your exclusions or Someday.`;
+  }
+  return gaps.closedShown ? "No open or recently closed tasks under this initiative." : "No open tasks under this initiative.";
 }
 
 function gapNote(gaps: ChildGaps) {
-  const parts = [
-    gaps.open === "unavailable" ? "open tasks could not be read" : gaps.open === "incomplete" ? "Kata cut the open list off" : null,
-    gaps.closed === "unavailable" ? "recently closed tasks could not be read" : gaps.closed === "incomplete" ? "Kata cut the closed list off" : null,
-  ].filter(Boolean);
+  const parts = gapParts(gaps);
   return parts.length > 0 ? `Some tasks may be missing: ${parts.join("; ")}.` : null;
 }
 
@@ -75,7 +81,7 @@ export function InitiativeTree({ nodes, gaps, selected, compact, now, onOpen, on
             Mission control<Glyph name="chevron" className="size-3" /></a> : null}
         </span>
       </header>
-      {node.children.length === 0 ? <p className={cx("px-4 py-3 pl-9 text-xs", gaps.open ? "text-warning-text" : "text-muted-foreground")}>{emptyNote(node, gaps)}</p>
+      {node.children.length === 0 ? <p className={cx("px-4 py-3 pl-9 text-xs", gaps.open || gaps.closed ? "text-warning-text" : "text-muted-foreground")}>{emptyNote(node, gaps)}</p>
         : <>{gapNote(gaps) ? <p className="px-4 pb-1 pt-2 pl-9 text-[11px] text-warning-text">{gapNote(gaps)}</p> : null}<ul className="divide-y divide-border/60">{node.children.flatMap(child => [
           <ItemRow key={child.item.ref} item={child.item} tab="initiatives" selected={selected === child.item.ref} compact={compact} now={now} onOpen={onOpen} depth={1} />,
           ...child.children.map(grandchild => <ItemRow key={`${child.item.ref}/${grandchild.ref}`} item={grandchild} tab="initiatives" selected={selected === grandchild.ref} compact={compact} now={now} onOpen={onOpen} depth={2} />),

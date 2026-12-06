@@ -64,6 +64,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   assert.deepEqual(recent.items.map(item => item.ref), ["acme#c2", "acme#c1"]);
   assert.deepEqual(recent.items[1]!.close, { reason: "done", message: "Shipped behind a flag.", evidence: ["commit", "test"], actor: "ana", at: recent.items[1]!.close!.at });
   assert.deepEqual(recent.warnings, ["1 closed item has no close time in Kata, so Recent leaves it out."]);
+  assert.deepEqual([recent.complete, recent.incomplete], [false, ["recent"]]);
 
   const detail = await harness.behavior.callRpc("detail", { ref: "acme#a1" }) as TaskDetail;
   assert.deepEqual([detail.item?.parent, detail.body, detail.comments.map(comment => comment.body)],

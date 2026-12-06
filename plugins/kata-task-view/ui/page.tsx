@@ -129,10 +129,19 @@ const EMPTY: Record<Tab, { title: string; hint: string }> = {
   recent: { title: "Nothing closed recently", hint: "No items closed in the recent window." },
 };
 
+/** Empty, but the reads could not establish the whole list: say only what they found. */
+const EMPTY_INCOMPLETE: Record<Tab, { title: string; hint: string }> = {
+  ready: { title: "No ready work found", hint: "Kata cut the list off, so some may be missing; see the warning above." },
+  "in-progress": { title: "No claimed work found", hint: "Kata cut the list off, so some may be missing; see the warning above." },
+  blocked: { title: "No blocked work found", hint: "Kata cut the list off, so some may be missing; see the warning above." },
+  initiatives: { title: "No initiatives found", hint: "Kata cut the lane list off, so some may be missing." },
+  recent: { title: "No dated closes found", hint: "Some closed items could not be dated or the list was cut off, so this may not be complete; see the warning above." },
+};
+
 /** Whether the open and (when shown) recently closed reads behind the initiative children are whole. */
 function childGaps(view: TaskView, closed: boolean): ChildGaps {
   const gap = (part: "open" | "recent"): ChildGap => view.unavailable.includes(part) ? "unavailable" : view.incomplete.includes(part) ? "incomplete" : null;
-  return { open: gap("open"), closed: closed ? gap("recent") : null };
+  return { open: gap("open"), closed: closed ? gap("recent") : null, closedShown: closed, stale: view.state === "stale" };
 }
 
 function ItemList({ items, tab, grouping, selected, compact, now, onOpen }: {
@@ -213,13 +222,17 @@ export function TaskViewPage({ subPath }: PluginNavPanelProps) {
       {route.tab === "initiatives" ? "By initiative needs the project, lane key and lanes of your initiatives. The other tabs work without them." : "Every tab needs an explicit Kata server."}
     </SetupCard></div>;
   } else if (route.tab === "initiatives") {
+    const lanesCut = !data.complete;
+    const [title, hint] = data.state === "error" ? ["Initiatives are unavailable", "Kata could not be read."]
+      : route.filter ? (lanesCut ? ["This initiative was not found", "Kata cut the lane list off, so it may still be in a lane."] : ["This initiative is not in the lanes", "It may have moved lanes or closed."])
+      : [(lanesCut ? EMPTY_INCOMPLETE : EMPTY).initiatives.title, (lanesCut ? EMPTY_INCOMPLETE : EMPTY).initiatives.hint];
     body = nodes.length === 0
-      ? <EmptyState icon={data.state === "error" ? "warning" : "inbox"} title={data.state === "error" ? "Initiatives are unavailable" : route.filter ? "This initiative is not in the lanes" : EMPTY.initiatives.title}>{data.state === "error" ? "Kata could not be read." : route.filter ? "It may have moved lanes or closed." : EMPTY.initiatives.hint}</EmptyState>
+      ? <EmptyState icon={data.state === "error" ? "warning" : "inbox"} title={title}>{hint}</EmptyState>
       : <InitiativeTree nodes={nodes} gaps={childGaps(data, prefs.closed)} selected={route.open} compact={compact} now={now} onOpen={open} onFilter={ref => go({ tab: "initiatives", filter: ref, open: null })} missionControlHref={missionControlHref} />;
   } else {
     body = items.length === 0
-      ? <EmptyState icon={data.state === "error" ? "warning" : route.tab === "blocked" ? "shield" : "inbox"} title={data.state === "error" ? "Unavailable" : EMPTY[route.tab].title}>
-        {data.state === "error" ? "Kata could not be read, so this list is not known." : hideSomeday && (data.items.length > 0) ? "Only someday items match; turn on Someday to see them." : EMPTY[route.tab].hint}
+      ? <EmptyState icon={data.state === "error" ? "warning" : route.tab === "blocked" && data.complete ? "shield" : "inbox"} title={data.state === "error" ? "Unavailable" : (data.complete ? EMPTY : EMPTY_INCOMPLETE)[route.tab].title}>
+        {data.state === "error" ? "Kata could not be read, so this list is not known." : hideSomeday && (data.items.length > 0) ? "Only someday items match; turn on Someday to see them." : (data.complete ? EMPTY : EMPTY_INCOMPLETE)[route.tab].hint}
       </EmptyState>
       : <ItemList items={items} tab={route.tab} grouping={groupingFor(prefs, route.tab)} selected={route.open} compact={compact} now={now} onOpen={open} />;
   }

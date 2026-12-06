@@ -49,7 +49,9 @@ in.
 | Detail | `kata show <ref>`, plus `kata digest --project-id <id> --since <recentDays>d` filtered to the item for Activity. The kata CLI cannot list one item's events, so Activity covers only the recent window. |
 
 Each tab reads only what it needs when you open it. When part of a tab cannot
-be read, the page says so instead of showing it as empty.
+be read, the page says so instead of showing it as empty, and an empty list
+from a read that was cut off or incomplete says what was found, not that
+nothing exists.
 
 ## Writes
 
@@ -173,7 +175,8 @@ error the text is dropped and only the kind of error, the command and kata's
 fixed phrases about whether anything was sent remain.
 
 When Kata is unreachable, each list keeps its last complete copy and the page
-says how old it is. Copies are tied to the settings they were read with.
+says how old it is. Copies are tied to the settings they were read with and to the version of
+their stored shape; a copy from an older version is never shown.
 
 ## Agents
 
