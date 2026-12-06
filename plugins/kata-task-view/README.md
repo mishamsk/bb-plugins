@@ -45,6 +45,7 @@ in.
 | By initiative | Open items in `initiativeProject` (with `initiativeLabel`, when set) whose `laneKey` is one of `initiativeLaneValues`, in that order. Children and grandchildren come from parent links in the open list; counts from Kata's child counts. `threadKey` names the coordinating bb thread. |
 | Initiative of an item | Its nearest ancestor in `initiativeProject`; without that setting, its topmost known ancestor. |
 | Recent | Per shown project, `kata list --status closed` (newest updated first, 200 rows) cut at `recentDays`, joined with `kata audit closes` for the reason, message, evidence kinds and actor. Kata reports evidence kinds (commit, pr, test), not their values. |
+| Exclusions | `excludedProjects` and `excludedLabels` filter what the lists show; they are not access control. A direct link to an excluded item still opens its detail, as do links from rows to their parents and initiatives. Writes stay limited to items flagged for attention. |
 | Detail | `kata show <ref>`, plus `kata digest --project-id <id> --since <recentDays>d` filtered to the item for Activity. The kata CLI cannot list one item's events, so Activity covers only the recent window. |
 
 Each tab reads only what it needs when you open it. When part of a tab cannot
