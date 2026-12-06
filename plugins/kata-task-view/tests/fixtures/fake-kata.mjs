@@ -177,11 +177,22 @@ if (words === "projects list") {
         issue("acme#c0", { title: "Old work", status: "closed", closed_reason: "done", closed_at: daysAgo(40), updated_at: daysAgo(40) }),
         // No close time on the item: c2 is dated by its close event, c3 by nothing.
         issue("acme#c2", { title: "Dropped idea", status: "closed", updated_at: daysAgo(1) }),
-        issue("acme#c3", { title: "Undated close", status: "closed", updated_at: daysAgo(1) })]
+        issue("acme#c3", { title: "Undated close", status: "closed", updated_at: daysAgo(1) }),
+        // A close time that does not parse proves nothing, even on an item last updated long ago.
+        issue("acme#c4", { title: "Garbled close", status: "closed", closed_at: "not a time", updated_at: daysAgo(40) })]
       : [];
-    // Kata marks a list with more rows than --limit as truncated; this cut ends before the window.
-    if (project === "tools") print({ issues: [issue("tools#c9", { title: "Older work", status: "closed", closed_reason: "done", closed_at: daysAgo(30), updated_at: daysAgo(30) })], truncated: true, complete: false });
-    else print({ issues: closed, complete: true });
+    if (project === "tools") {
+      // More old closes than one page (250, or the closed file's count), read with kata's cursor.
+      // Row 230 is an import closed yesterday but last updated a month ago.
+      const count = env.FAKE_KATA_CLOSED_FILE && existsSync(env.FAKE_KATA_CLOSED_FILE) ? Number(readFileSync(env.FAKE_KATA_CLOSED_FILE, "utf8")) : 250;
+      const row = index => index === 230
+        ? issue("tools#imp", { title: "Imported close", status: "closed", closed_reason: "done", closed_at: daysAgo(1), updated_at: daysAgo(30) })
+        : issue(`tools#o${index}`, { title: "Old work", status: "closed", closed_reason: "done", closed_at: daysAgo(30), updated_at: daysAgo(30) });
+      const start = Number(flag("--cursor") ?? 0);
+      const end = Math.min(count, start + Number(flag("--limit")));
+      const more = end < count;
+      print({ issues: Array.from({ length: end - start }, (_, offset) => row(start + offset)), truncated: more, complete: !more, next_cursor: more ? String(end) : null });
+    } else print({ issues: closed, complete: true });
   } else if (project === "plans") {
     print({ issues: initiatives.filter(item => metas.every(meta => { const [key, value] = meta.split("="); return item.metadata[key] === value; })), complete: true });
   } else {

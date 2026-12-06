@@ -4,7 +4,7 @@
 
 Author: @mishamsk
 
-- Stop Recent, and By initiative with closed children, from always warning that Kata cut a list off once a project has more than 200 closed items. Kata marks every list longer than the row limit as cut off; Recent now reports a cut only when its last row was updated inside the `recentDays` window, the only case where closes in the window can be missing.
+- Stop Recent, and By initiative with closed children, from always warning that Kata cut a list off once a project has more than 200 closed items. Recent now reads each project's closed items page by page with Kata's cursor, up to 2,000, and dates each by its close, so a close imported with an older last update is no longer missed; only a project past 2,000 closed items counts as cut off. A close time that is missing or does not parse is counted in the warning, never taken as outside the window.
 
 ## 0.1.1
 

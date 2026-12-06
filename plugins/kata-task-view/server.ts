@@ -10,8 +10,12 @@ import { missingInitiativeSettings, missingSettings, parseConfig, settingsDescri
 const RUN_DEADLINE_MS = 30_000;
 const PROJECTS_TTL_MS = 10 * 60_000;
 const DETAIL_LIMIT = 50;
-/** Rows read per project for Recent; Kata returns the most recently updated first. */
-const RECENT_LIMIT = 200;
+/**
+ * Pages of closed items read per project for Recent (2,000 rows). Kata cannot filter or sort by
+ * close time, so Recent reads every closed item and dates each by its close; past this cap the
+ * list counts as cut off.
+ */
+const RECENT_PAGES = 10;
 /**
  * The shape of the stored last good copies. Bump it whenever a dataset's value changes shape:
  * copies stored under another version are never read, so an outage cannot surface an old shape.
@@ -28,7 +32,7 @@ type Ready = { issues: KataIssue[]; truncated: boolean };
 type Lanes = { lanes: { value: string; issues: KataIssue[] }[]; truncated: boolean };
 type Recent = {
   issues: KataIssue[]; closes: [string, KataCloseRow][]; truncated: boolean; auditFailed: string[];
-  /** Closed items with no close time in Kata or its audit, possibly in the window; left out. */
+  /** Closed items with no usable close time in Kata or its audit, possibly in the window; left out. */
   undated: number;
   /** The project list Recent read from: when it was read, and the error when it was a stale copy. */
   projects: { fetchedAt: number | null; error: Failure | null };
@@ -267,13 +271,14 @@ export default async function plugin(bb: BbPluginApi) {
     ensureCurrent(run);
     if (!known.value) throw new KataError(known.error?.kind ?? "failed", known.error?.message ?? "Kata projects could not be read");
     const since = Date.now() - config.recentDays * 86_400_000;
-    const inWindow = (at: string | null | undefined) => typeof at === "string" && Date.parse(at) >= since;
+    /** A time in ms, or null when missing or unparseable: such a time proves nothing. */
+    const timeOf = (at: string | null | undefined) => { const ms = typeof at === "string" ? Date.parse(at) : NaN; return Number.isFinite(ms) ? ms : null; };
     const out: Recent = {
       issues: [], closes: [], truncated: false, auditFailed: [], undated: 0,
       projects: { fetchedAt: known.fetchedAt, error: known.state === "stale" ? known.error : null },
     };
     for (const project of known.value.filter(item => !config.excludedProjects.includes(item.name))) {
-      const list = await run.kata.list({ project: project.name, status: "closed", limit: RECENT_LIMIT }, signal);
+      const list = await run.kata.list({ project: project.name, status: "closed", maxPages: RECENT_PAGES }, signal);
       // The newest close event per item, which dates the close when the item itself does not.
       const latest = new Map<string, KataCloseRow>();
       try {
@@ -287,19 +292,15 @@ export default async function plugin(bb: BbPluginApi) {
         else throw error;
       }
       out.closes.push(...latest);
-      // An item is in the window by when it was closed, never by when it was last updated.
+      // An item is in the window by when it was closed, never by when it was last updated: an
+      // imported close can be later than the item's last update. With no usable close time, from
+      // the item or its close event, the item may be in the window, so it is counted as undated.
       for (const issue of list.issues) {
-        const closedAt = issue.closed_at ?? latest.get(issue.qualified_id)?.time ?? null;
-        if (closedAt !== null) { if (inWindow(closedAt)) out.issues.push(...lean([issue])); }
-        // An item last updated before the window was closed before it; a later one is unknown.
-        else if (issue.updated_at === null || inWindow(issue.updated_at)) out.undated += 1;
+        const closedAt = timeOf(issue.closed_at) ?? timeOf(latest.get(issue.qualified_id)?.time);
+        if (closedAt === null) out.undated += 1;
+        else if (closedAt >= since) out.issues.push(...lean([issue]));
       }
-      // Rows come newest updated first, and an item is closed no later than its last update: a
-      // list cut off (by Kata, or full at the limit) whose last row was updated in the window may
-      // leave closes in the window out. Kata marks every list with more rows than the limit as
-      // truncated, so a cut whose last row is older than the window misses nothing.
-      const last = list.issues.at(-1);
-      if ((list.truncated || list.issues.length >= RECENT_LIMIT) && (!last || last.updated_at === null || inWindow(last.updated_at))) out.truncated = true;
+      if (list.truncated) out.truncated = true;
     }
     const complete = !out.truncated && out.auditFailed.length === 0 && out.undated === 0 && out.projects.error === null;
     return { value: out, complete };
@@ -381,7 +382,7 @@ export default async function plugin(bb: BbPluginApi) {
         else { data.threadsUnavailable = true; unavailable.push("coordinators"); }
       }
       if (recentValue && recentValue.undated > 0) {
-        warnings.push(`${recentValue.undated} closed ${recentValue.undated === 1 ? "item has" : "items have"} no close time in Kata, so Recent leaves ${recentValue.undated === 1 ? "it" : "them"} out.`);
+        warnings.push(`${recentValue.undated} closed ${recentValue.undated === 1 ? "item has" : "items have"} no usable close time in Kata, so Recent leaves ${recentValue.undated === 1 ? "it" : "them"} out.`);
       }
       // A Recent read from a stale project list is as stale as that list.
       const states: Pick<Loaded<unknown>, "state" | "error" | "fetchedAt">[] = [...loaded.values()];

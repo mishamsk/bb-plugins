@@ -229,8 +229,8 @@ export type ListFilters = {
   status?: "open" | "closed" | "all";
   meta?: string[];
   includeTotal?: boolean;
-  /** Rows to read in kata's default order (newest updated first); without it every row is read in creation order, following kata's cursor. */
-  limit?: number;
+  /** Pages of PAGE_SIZE rows to read, in creation order following kata's cursor, before the list counts as cut off. */
+  maxPages?: number;
 };
 
 export function listArgs(filters: ListFilters, cursor: string | null = null): string[] {
@@ -242,8 +242,7 @@ export function listArgs(filters: ListFilters, cursor: string | null = null): st
   if (filters.status) args.push("--status", filters.status);
   for (const meta of filters.meta ?? []) args.push("--meta", meta);
   if (filters.includeTotal) args.push("--include-total");
-  if (filters.limit !== undefined) args.push("--limit", String(filters.limit));
-  else args.push("--sort", "created", "--limit", String(PAGE_SIZE));
+  args.push("--sort", "created", "--limit", String(PAGE_SIZE));
   if (cursor) args.push("--cursor", cursor);
   args.push("--json");
   return args;
@@ -452,17 +451,17 @@ export class KataClient {
     this.beforeLaunch = options.beforeLaunch ?? null;
   }
 
-  /** List issues. Without a limit, every page is read before returning, so callers can sort the whole set. */
+  /** List issues. Every page is read before returning, up to `maxPages`, so callers can sort the whole set. */
   async list(filters: ListFilters, signal?: AbortSignal): Promise<KataList> {
     const issues: KataIssue[] = [];
     let cursor: string | null = null;
-    for (let pages = 0; ; pages++) {
+    for (let pages = 1; ; pages++) {
       const page: z.infer<typeof listPageSchema> = parseOutput(listPageSchema, await this.run(listArgs(filters, cursor), signal), "list");
       issues.push(...page.issues);
-      cursor = filters.limit === undefined ? page.next_cursor : null;
+      cursor = page.next_cursor;
       // A last page that says it is not complete, yet gives no cursor, leaves rows unread.
-      if (!cursor) return { issues, truncated: page.truncated || (filters.limit === undefined && page.complete === false), total: page.total };
-      if (pages >= MAX_PAGES) return { issues, truncated: true, total: page.total };
+      if (!cursor) return { issues, truncated: page.truncated || page.complete === false, total: page.total };
+      if (pages >= (filters.maxPages ?? MAX_PAGES)) return { issues, truncated: true, total: page.total };
     }
   }
 
