@@ -62,7 +62,8 @@ if (words === "projects list") {
   print({ projects: [{ id: 1, name: "acme" }, { id: 2, name: "tools" }, { id: 3, name: "plans" }] });
 } else if (words === "audit closes") {
   const rows = flag("--project") === "acme"
-    ? [{ time: daysAgo(2), actor: "ana", issue: "c1", reason: "done", message: "Shipped behind a flag.", evidence_types: ["commit", "test"], event_id: 9 }]
+    ? [{ time: daysAgo(2), actor: "ana", issue: "c1", reason: "done", message: "Shipped behind a flag.", evidence_types: ["commit", "test"], event_id: 9 },
+      { time: daysAgo(3), actor: "bo", issue: "c2", reason: "wontfix", message: null, evidence_types: [], event_id: 8 }]
     : [];
   print({ rows });
 } else if (words === "meta get") {
@@ -114,7 +115,10 @@ if (words === "projects list") {
   if (status === "closed") {
     const closed = project === "acme"
       ? [issue("acme#c1", { title: "Add the flag", status: "closed", closed_reason: "done", closed_at: daysAgo(2), updated_at: daysAgo(2), parent: { qualified_id: "plans#one", status: "open" } }),
-        issue("acme#c0", { title: "Old work", status: "closed", closed_reason: "done", closed_at: daysAgo(40), updated_at: daysAgo(40) })]
+        issue("acme#c0", { title: "Old work", status: "closed", closed_reason: "done", closed_at: daysAgo(40), updated_at: daysAgo(40) }),
+        // No close time on the item: c2 is dated by its close event, c3 by nothing.
+        issue("acme#c2", { title: "Dropped idea", status: "closed", updated_at: daysAgo(1) }),
+        issue("acme#c3", { title: "Undated close", status: "closed", updated_at: daysAgo(1) })]
       : [];
     print({ issues: closed, complete: true });
   } else if (project === "plans") {

@@ -81,6 +81,8 @@ export const viewSchema = z.object({
   /** When the oldest data shown was read from Kata (ms since epoch). */
   fetchedAt: z.number().nullable(),
   truncated: z.boolean(),
+  /** Parts Kata cut off at a row limit; they may miss items. */
+  incomplete: z.array(unavailablePartSchema),
   unavailable: z.array(unavailablePartSchema),
   warnings: z.array(z.string()),
   features: z.object({

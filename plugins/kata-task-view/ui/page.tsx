@@ -4,7 +4,7 @@ import { rpcContract, TABS, type Item, type Tab, type TaskView } from "../contra
 import { DetailPane } from "./detail.tsx";
 import { ago, cx, useNow } from "./format.ts";
 import { Glyph } from "./icons.tsx";
-import { InitiativeTree } from "./initiatives.tsx";
+import { InitiativeTree, type ChildGap, type ChildGaps } from "./initiatives.tsx";
 import { EmptyState, ErrorBanner, IconButton, Panel, SetupCard, SkeletonRows } from "./primitives.tsx";
 import { GroupHeader, groupItems, ItemRow, useRowKeys } from "./rows.tsx";
 import { MISSION_CONTROL, pluginPanelHref } from "./links.ts";
@@ -125,6 +125,12 @@ const EMPTY: Record<Tab, { title: string; hint: string }> = {
   recent: { title: "Nothing closed recently", hint: "No items closed in the recent window." },
 };
 
+/** Whether the open and (when shown) recently closed reads behind the initiative children are whole. */
+function childGaps(view: TaskView, closed: boolean): ChildGaps {
+  const gap = (part: "open" | "recent"): ChildGap => view.unavailable.includes(part) ? "unavailable" : view.incomplete.includes(part) ? "incomplete" : null;
+  return { open: gap("open"), closed: closed ? gap("recent") : null };
+}
+
 function ItemList({ items, tab, grouping, selected, compact, now, onOpen }: {
   items: Item[]; tab: Tab; grouping: Grouping; selected: string | null; compact: boolean; now: number; onOpen: (ref: string) => void;
 }) {
@@ -197,7 +203,7 @@ export function TaskViewPage({ subPath }: PluginNavPanelProps) {
   } else if (route.tab === "initiatives") {
     body = nodes.length === 0
       ? <EmptyState icon={data.state === "error" ? "warning" : "inbox"} title={data.state === "error" ? "Initiatives are unavailable" : route.filter ? "This initiative is not in the lanes" : EMPTY.initiatives.title}>{data.state === "error" ? "Kata could not be read." : route.filter ? "It may have moved lanes or closed." : EMPTY.initiatives.hint}</EmptyState>
-      : <InitiativeTree nodes={nodes} selected={route.open} compact={compact} now={now} onOpen={open} onFilter={ref => go({ tab: "initiatives", filter: ref, open: null })} missionControlHref={missionControlHref} />;
+      : <InitiativeTree nodes={nodes} gaps={childGaps(data, prefs.closed)} selected={route.open} compact={compact} now={now} onOpen={open} onFilter={ref => go({ tab: "initiatives", filter: ref, open: null })} missionControlHref={missionControlHref} />;
   } else {
     body = items.length === 0
       ? <EmptyState icon={data.state === "error" ? "warning" : route.tab === "blocked" ? "shield" : "inbox"} title={data.state === "error" ? "Unavailable" : EMPTY[route.tab].title}>

@@ -20,20 +20,40 @@ export function CoordinatorCard({ coordinator }: { coordinator: Coordinator }) {
   </button>;
 }
 
+/** Kata's own child counts, which include tasks this page hides (excluded, someday), so they are labelled as Kata's. */
 function Progress({ open, closed }: { open: number; closed: number }) {
   const total = open + closed;
-  if (total === 0) return <span className="font-mono text-[11px] text-muted-foreground/70">no tasks</span>;
-  return <span className="flex items-center gap-2" title={`${closed} of ${total} tasks closed`}>
+  if (total === 0) return <span className="font-mono text-[11px] text-muted-foreground/70">no tasks in Kata</span>;
+  return <span className="flex items-center gap-2" title={`Kata counts ${closed} of ${total} child tasks closed, including any this page hides`}>
     <span className="h-1.5 w-20 overflow-hidden rounded-full bg-surface-recessed">
       <span className="block h-full rounded-full bg-primary" style={{ width: `${Math.round((closed / total) * 100)}%` }} />
     </span>
-    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{open} open · {closed} closed</span>
+    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">Kata: {open} open · {closed} closed</span>
   </span>;
 }
 
+/** Why the listed children may be incomplete: the read failed, or Kata cut the list off. */
+export type ChildGap = "unavailable" | "incomplete" | null;
+export type ChildGaps = { open: ChildGap; closed: ChildGap };
+
+function emptyNote(node: InitiativeNode, gaps: ChildGaps) {
+  if (gaps.open === "unavailable") return "Open tasks could not be read, so none are listed.";
+  if (gaps.open === "incomplete") return "No open tasks found, but Kata cut the open list off; some may be missing.";
+  if (node.counts.open > 0) return `Kata counts ${node.counts.open} open, but none are listed: they are hidden by your exclusions or Someday.`;
+  return "No open tasks under this initiative.";
+}
+
+function gapNote(gaps: ChildGaps) {
+  const parts = [
+    gaps.open === "unavailable" ? "open tasks could not be read" : gaps.open === "incomplete" ? "Kata cut the open list off" : null,
+    gaps.closed === "unavailable" ? "recently closed tasks could not be read" : gaps.closed === "incomplete" ? "Kata cut the closed list off" : null,
+  ].filter(Boolean);
+  return parts.length > 0 ? `Some tasks may be missing: ${parts.join("; ")}.` : null;
+}
+
 /** Each initiative with its children and grandchildren, in lane order. */
-export function InitiativeTree({ nodes, selected, compact, now, onOpen, onFilter, missionControlHref }: {
-  nodes: InitiativeNode[]; selected: string | null; compact: boolean; now: number;
+export function InitiativeTree({ nodes, gaps, selected, compact, now, onOpen, onFilter, missionControlHref }: {
+  nodes: InitiativeNode[]; gaps: ChildGaps; selected: string | null; compact: boolean; now: number;
   onOpen: (ref: string) => void; onFilter: (ref: string) => void;
   /** Builds the link back to Mission control; null when it is not installed. */
   missionControlHref: (() => string) | null;
@@ -55,11 +75,11 @@ export function InitiativeTree({ nodes, selected, compact, now, onOpen, onFilter
             Mission control<Glyph name="chevron" className="size-3" /></a> : null}
         </span>
       </header>
-      {node.children.length === 0 ? <p className="px-4 py-3 pl-9 text-xs text-muted-foreground">No open tasks under this initiative.</p>
-        : <ul className="divide-y divide-border/60">{node.children.flatMap(child => [
+      {node.children.length === 0 ? <p className={cx("px-4 py-3 pl-9 text-xs", gaps.open ? "text-warning-text" : "text-muted-foreground")}>{emptyNote(node, gaps)}</p>
+        : <>{gapNote(gaps) ? <p className="px-4 pb-1 pt-2 pl-9 text-[11px] text-warning-text">{gapNote(gaps)}</p> : null}<ul className="divide-y divide-border/60">{node.children.flatMap(child => [
           <ItemRow key={child.item.ref} item={child.item} tab="initiatives" selected={selected === child.item.ref} compact={compact} now={now} onOpen={onOpen} depth={1} />,
           ...child.children.map(grandchild => <ItemRow key={`${child.item.ref}/${grandchild.ref}`} item={grandchild} tab="initiatives" selected={selected === grandchild.ref} compact={compact} now={now} onOpen={onOpen} depth={2} />),
-        ])}</ul>}
+        ])}</ul></>}
     </section>)}
   </div>;
 }

@@ -20,7 +20,13 @@ type Stored<T> = { scope: string; value: T; fetchedAt: number };
 type Open = { issues: KataIssue[]; truncated: boolean };
 type Ready = { issues: KataIssue[]; truncated: boolean };
 type Lanes = { lanes: { value: string; issues: KataIssue[] }[]; truncated: boolean };
-type Recent = { issues: KataIssue[]; closes: [string, KataCloseRow][]; truncated: boolean; auditFailed: string[] };
+type Recent = {
+  issues: KataIssue[]; closes: [string, KataCloseRow][]; truncated: boolean; auditFailed: string[];
+  /** Closed items with no close time in Kata or its audit, possibly in the window; left out. */
+  undated: number;
+  /** The project list Recent read from: when it was read, and the error when it was a stale copy. */
+  projects: { fetchedAt: number | null; error: Failure | null };
+};
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
 /** Everything that changes what Kata returns or how it is filtered. Hashed, as it includes the token. */
@@ -137,7 +143,7 @@ export default async function plugin(bb: BbPluginApi) {
    * A dataset: one Kata read, cached for the TTL under the settings scope, with its last
    * complete copy kept in storage. A failed read returns that copy marked stale, never nothing.
    */
-  function dataset<T>(name: string, read: (run: Run, signal: AbortSignal) => Promise<{ value: T; complete: boolean }>) {
+  function dataset<T>(name: string, read: (run: Run, signal: AbortSignal, force: boolean) => Promise<{ value: T; complete: boolean }>) {
     const key = `last:${name}`;
     let lastGood: Stored<T> | null | undefined;
     async function readLastGood(scope: string): Promise<Stored<T> | null> {
@@ -148,10 +154,10 @@ export default async function plugin(bb: BbPluginApi) {
       return lastGood?.scope === scope ? lastGood : null;
     }
     const loader = cachedLoader<Loaded<T>>({
-      load: async (_force, run) => {
+      load: async (force, run) => {
         const scope = kataScope(run.config);
         try {
-          const { value, complete } = await read(run, deadline(run));
+          const { value, complete } = await read(run, deadline(run), force);
           ensureCurrent(run);
           const fetchedAt = Date.now();
           if (complete) {
@@ -204,33 +210,47 @@ export default async function plugin(bb: BbPluginApi) {
     }
     return { value: out, complete: !out.truncated };
   });
-  const recent = dataset<Recent>("recent", async (run, signal) => {
+  const recent = dataset<Recent>("recent", async (run, signal, force) => {
     const { config } = run;
-    const known = await projects.get(run, false, PROJECTS_TTL_MS);
+    // A forced refresh reads the project list again too, so a new project shows up.
+    const known = await projects.get(run, force, PROJECTS_TTL_MS);
     ensureCurrent(run);
     if (!known.value) throw new KataError(known.error?.kind ?? "failed", known.error?.message ?? "Kata projects could not be read");
-    const since = new Date(Date.now() - config.recentDays * 86_400_000);
-    const out: Recent = { issues: [], closes: [], truncated: false, auditFailed: [] };
+    const since = Date.now() - config.recentDays * 86_400_000;
+    const inWindow = (at: string | null | undefined) => typeof at === "string" && Date.parse(at) >= since;
+    const out: Recent = {
+      issues: [], closes: [], truncated: false, auditFailed: [], undated: 0,
+      projects: { fetchedAt: known.fetchedAt, error: known.state === "stale" ? known.error : null },
+    };
     for (const project of known.value.filter(item => !config.excludedProjects.includes(item.name))) {
       const list = await run.kata.list({ project: project.name, status: "closed", limit: RECENT_LIMIT }, signal);
-      const inWindow = (at: string | null) => at !== null && Date.parse(at) >= since.getTime();
-      out.issues.push(...lean(list.issues.filter(issue => inWindow(issue.closed_at ?? issue.updated_at))));
-      // Rows come newest updated first: a full page whose last row is still in the window may leave some out.
-      const last = list.issues.at(-1);
-      if (list.issues.length >= RECENT_LIMIT && last && inWindow(last.updated_at)) out.truncated = true;
+      // The newest close event per item, which dates the close when the item itself does not.
+      const latest = new Map<string, KataCloseRow>();
       try {
-        for (const row of await run.kata.closes(project.name, since.toISOString(), signal)) {
+        for (const row of await run.kata.closes(project.name, new Date(since).toISOString(), signal)) {
           const ref = `${project.name}#${row.issue}`;
-          const seen = out.closes.find(([key]) => key === ref);
-          if (!seen) out.closes.push([ref, row]);
-          else if (Date.parse(row.time) >= Date.parse(seen[1].time)) seen[1] = row;
+          const seen = latest.get(ref);
+          if (!seen || Date.parse(row.time) >= Date.parse(seen.time)) latest.set(ref, row);
         }
       } catch (error) {
         if (error instanceof KataError && error.kind !== "daemon_unavailable") out.auditFailed.push(project.name);
         else throw error;
       }
+      out.closes.push(...latest);
+      // An item is in the window by when it was closed, never by when it was last updated.
+      for (const issue of list.issues) {
+        const closedAt = issue.closed_at ?? latest.get(issue.qualified_id)?.time ?? null;
+        if (closedAt !== null) { if (inWindow(closedAt)) out.issues.push(...lean([issue])); }
+        // An item last updated before the window was closed before it; a later one is unknown.
+        else if (issue.updated_at === null || inWindow(issue.updated_at)) out.undated += 1;
+      }
+      // Rows come newest updated first, and an item is closed no later than its last update: a
+      // full page whose last row was updated in the window may leave closes in the window out.
+      const last = list.issues.at(-1);
+      if (list.truncated || (list.issues.length >= RECENT_LIMIT && last && (last.updated_at === null || inWindow(last.updated_at)))) out.truncated = true;
     }
-    return { value: out, complete: !out.truncated && out.auditFailed.length === 0 };
+    const complete = !out.truncated && out.auditFailed.length === 0 && out.undated === 0 && out.projects.error === null;
+    return { value: out, complete };
   });
   const datasets = [projects, open, ready, lanes, recent];
 
@@ -254,7 +274,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   const empty = (tab: Tab, config: Config | null, extra: Partial<TaskView> = {}): TaskView => ({
-    tab, state: "ok", missingSettings: [], error: null, fetchedAt: null, truncated: false, unavailable: [], warnings: [],
+    tab, state: "ok", missingSettings: [], error: null, fetchedAt: null, truncated: false, incomplete: [], unavailable: [], warnings: [],
     features: {
       attention: Boolean(config?.attentionKey && config.attentionValues.length > 0),
       someday: Boolean(config?.somedayKey),
@@ -308,8 +328,14 @@ export default async function plugin(bb: BbPluginApi) {
         if (threads) data.threads = threads;
         else { data.threadsUnavailable = true; unavailable.push("coordinators"); }
       }
-      const states = [...loaded.values()];
-      const truncated = [value<Open>("open"), value<Ready>("ready"), value<Lanes>("initiatives"), recentValue].some(part => part?.truncated);
+      if (recentValue && recentValue.undated > 0) {
+        warnings.push(`${recentValue.undated} closed ${recentValue.undated === 1 ? "item has" : "items have"} no close time in Kata, so Recent leaves ${recentValue.undated === 1 ? "it" : "them"} out.`);
+      }
+      // A Recent read from a stale project list is as stale as that list.
+      const states: Pick<Loaded<unknown>, "state" | "error" | "fetchedAt">[] = [...loaded.values()];
+      if (recentValue?.projects.error) states.push({ state: "stale", error: recentValue.projects.error, fetchedAt: recentValue.projects.fetchedAt });
+      const incomplete = needs.map(need => need.part).filter(part => (value<{ truncated: boolean }>(part))?.truncated);
+      const truncated = incomplete.length > 0;
       if (truncated) warnings.push("Kata cut a list off at its row limit; some items may be missing.");
       const stale = states.find(part => part.state === "stale");
       const fetched = states.map(part => part.fetchedAt).filter((at): at is number => at !== null);
@@ -317,7 +343,7 @@ export default async function plugin(bb: BbPluginApi) {
         state: !primary.value ? "error" : stale ? "stale" : "ok",
         error: !primary.value ? primary.error : stale?.error ?? null,
         fetchedAt: fetched.length > 0 ? Math.min(...fetched) : null,
-        truncated, unavailable, warnings,
+        truncated, incomplete, unavailable, warnings,
         counts: tabCounts(config, cachedData(config)),
       });
       if (tab === "initiatives") return { ...base, initiatives: data.lanes ? buildInitiatives(config, data) : [] };
