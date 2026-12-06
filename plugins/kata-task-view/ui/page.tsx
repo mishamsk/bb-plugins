@@ -159,8 +159,14 @@ function ItemList({ items, tab, grouping, selected, compact, now, onOpen }: {
 
 /** The detail inside its boundary, whose Retry reads the item again (the read the pane shares). */
 function DetailPart({ itemRef, onClose, onOpen, now }: { itemRef: string; onClose: () => void; onOpen: (ref: string) => void; now: number }) {
+  const rpc = useRpc<typeof rpcContract>();
   const query = useRpcQuery({ contract: rpcContract, method: "detail", input: { ref: itemRef, refresh: false } });
-  return <PartBoundary title={`${itemRef} could not be shown`} resetKey={itemRef} onRetry={query.refetch} onClose={onClose}>
+  // Kata is read again, not the server's cached copy, then the pane's read takes that copy.
+  const retry = useCallback(async () => {
+    await rpc.call("detail", { ref: itemRef, refresh: true }).catch(() => {});
+    await query.refetch();
+  }, [rpc, itemRef, query.refetch]);
+  return <PartBoundary title={`${itemRef} could not be shown`} resetKey={itemRef} onRetry={retry} onClose={onClose}>
     <DetailPane itemRef={itemRef} onClose={onClose} onOpen={onOpen} now={now} />
   </PartBoundary>;
 }
@@ -171,9 +177,13 @@ function DetailPart({ itemRef, onClose, onOpen, now }: { itemRef: string; onClos
  */
 export function TaskViewPage(props: PluginNavPanelProps) {
   const route = parseRoute(props.subPath);
+  const navigate = useBbNavigate();
   const [prefs] = usePrefs();
   const view = useView(route.tab, prefs);
-  return <PartBoundary title={`${TAB_LABEL[route.tab]} could not be shown`} resetKey={`${route.tab}/${route.filter ?? ""}`} onRetry={view.refetch}>
+  // Any move, Back and Forward between items included, shows the page again; Back to Ready always leads out.
+  const toReady = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ tab: "ready", filter: null, open: null }) });
+  return <PartBoundary title={`${TAB_LABEL[route.tab]} could not be shown`} resetKey={`${route.tab}/${route.filter ?? ""}/${route.open ?? ""}`}
+    onRetry={view.refetch} onClose={toReady} closeLabel="Back to Ready">
     <TaskViewContent {...props} />
   </PartBoundary>;
 }

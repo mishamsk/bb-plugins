@@ -5,7 +5,7 @@
 Author: @mishamsk
 
 - Stop Recent, and By initiative with closed children, from always warning that Kata cut a list off once a project has more than 200 closed items. Recent now reads each project's closed items page by page with Kata's cursor, up to 2,000, and dates each by its close, so a close imported with an older last update is no longer missed; only a project past 2,000 closed items counts as cut off. A close time that is missing or does not parse is counted in the warning, never taken as outside the window. An item that closes while the pages are read, and so is on none of them, is found through its close event and read on its own; an item listed on two pages shows once. Recent reads the project list again once it is a cache period old, not every ten minutes, so a new project's closes show up without a refresh. A close found that way keeps its parent, so By initiative shows it under its initiative; an item Kata no longer finds was deleted and is left out. A missing close log, or a parent Kata does not say, marks the closed lists as possibly incomplete.
-- Read an outdated copy again on every tab or toggle change, not only the first; make the detail's Retry read the item again; show one banner at a time in the detail; and catch failures in what the page works out from a view (counts, initiative trees, banners), not only in the tab body.
+- Read an outdated copy again on every tab or toggle change, not only the first; make the detail's Retry read the item from Kata again; show one banner at a time in the detail; and catch failures in what the page works out from a view (counts, initiative trees, banners), not only in the tab body, with Back to Ready and a reset on any move, Back and Forward between items included.
 
 ## 0.1.1
 

@@ -8,8 +8,10 @@ type Props = {
   resetKey: string;
   /** Read the part's data again before Retry shows it again. */
   onRetry?: () => unknown;
-  /** Leave the part, such as closing the detail sheet that replaced the list. */
+  /** Leave the part, such as closing the detail sheet that replaced the list; the part shows again. */
   onClose?: () => void;
+  /** The leave button's label. */
+  closeLabel?: string;
   children: ReactNode;
 };
 type State = { error: Error | null; resetKey: string };
@@ -33,6 +35,11 @@ export class PartBoundary extends Component<Props, State> {
     console.warn(`[kata-task-view] ${this.props.title}: ${error.message}`, info.componentStack);
   }
 
+  close = () => {
+    this.props.onClose?.();
+    this.setState({ error: null });
+  };
+
   retry = async () => {
     try { await this.props.onRetry?.(); } finally { this.setState({ error: null }); }
   };
@@ -46,7 +53,7 @@ export class PartBoundary extends Component<Props, State> {
         <p className="break-words">{error.message}</p>
         <div className="mt-2 flex gap-2">
           <button type="button" onClick={() => { void this.retry(); }} className={button}>Retry</button>
-          {this.props.onClose ? <button type="button" onClick={this.props.onClose} className={button}>Close</button> : null}
+          {this.props.onClose ? <button type="button" onClick={this.close} className={button}>{this.props.closeLabel ?? "Close"}</button> : null}
         </div>
       </ErrorBanner>
     </div>;
