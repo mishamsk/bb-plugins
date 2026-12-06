@@ -252,12 +252,12 @@ export function listArgs(filters: ListFilters, cursor: string | null = null): st
 /** A Kata ref such as `project#abc4`. Never starts with a dash, so it cannot pass for a flag. */
 export const REF_PATTERN = /^[A-Za-z0-9][\w.-]*#[A-Za-z0-9]+$/;
 export const isRef = (value: string) => REF_PATTERN.test(value);
-/** An actor name; never starts with a dash. */
 /**
- * Kata 0.24's actor rule (internal/tokenactor): not blank and not the reserved `bootstrap` in any
- * case (compared like Go's EqualFold: NFKC folds ſ and the Kelvin sign), so "Alice Smith" and
- * "-alice" are actors. It is passed to kata only as one `--as=<actor>` argv element, never
- * through a shell. One with surrounding spaces is not passed at all.
+ * Kata 0.24's actor rule (internal/tokenactor), slightly stricter: not blank and not the reserved
+ * `bootstrap` in any case, compared after NFKC (which folds ſ and the Kelvin sign like Go's
+ * EqualFold, and also full-width letters, which Kata would accept), and no surrounding spaces. So
+ * "Alice Smith" and "-alice" are actors. It is passed to kata only as one `--as=<actor>` argv
+ * element, never through a shell.
  */
 export const isValidActor = (actor: string) =>
   actor !== "" && actor === actor.trim() && actor.normalize("NFKC").toLowerCase() !== "bootstrap" && !actor.includes("\0");

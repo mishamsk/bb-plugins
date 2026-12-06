@@ -62,9 +62,10 @@ table before it starts: the reads above, `meta get`, `status`, and these
 writes. Nothing else can run.
 
 **The actor.** Replies post as `writeActor`, passed to kata as one argument
-(`--as=<actor>`). Kata's own actor rule applies: anything but blank or
-`bootstrap` in any case, so `Alice Smith` and `-alice` work; an actor with
-spaces around it is refused. When the Kata token
+(`--as=<actor>`). The plugin follows Kata's actor rule (anything but blank or
+`bootstrap` in any case), so `Alice Smith` and `-alice` work, but is slightly
+stricter: it normalises full-width letters before comparing, so `ＢＯＯＴＳＴＲＡＰ`
+is refused, and it refuses an actor with leading or trailing whitespace. When the Kata token
 carries an identity, Kata records every write as the token's actor and ignores
 `--as`, so writes are on only when that identity is `writeActor`; otherwise the
 page says writes are off and names both. `kata status <ref> --json` reports the
@@ -158,10 +159,15 @@ daemon, and that clocks are roughly right. Outside BB, it can be fooled by:
 - A jump of Kata's own clock: Kata may forget a key early, with the same effect.
 - Another daemon behind the same address (a restored or cloned one): writes
   under a live scope go to it.
-- A token file replaced in the moment between the `kata status` check and the
-  write it guards: Kata records that step as the new token's actor. The check
-  after each step reads the actor from Kata's answer and reports it truthfully,
-  and Resolve stops there.
+- A token file replaced after `kata status` loads its credential and before the
+  write it guards loads its own: Kata records that step as the new token's
+  actor. When Kata's write receipt names that actor, the result reports it and
+  Resolve stops there. If the receipt is lost, the outcome is unknown. A
+  replacement token without an identity records the `--as` actor.
+- A settings save that lands while a step is starting: BB's settings read is
+  not atomic with its change notice, so that one step can complete on the
+  previously configured server (the one whose item the confirmation showed).
+  Later steps stop.
 
 ## Settings
 
