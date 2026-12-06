@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1
+
+Author: @mishamsk
+
+- Fix the Tasks page crashing after a plugin update in a page that stayed open, such as the iPhone home-screen app. bb kept reads from the older build, and By initiative failed on a cached view that had no `incomplete` field. The page now uses only reads with its own shape and reads the rest again.
+- Show an inline error with Retry when the tab body or the item detail fails, instead of losing the whole panel.
+
 ## 0.1.0
 
 Author: @mishamsk

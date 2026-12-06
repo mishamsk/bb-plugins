@@ -1,6 +1,8 @@
 import { experimental_useRpcQuery as useRpcQuery, useBbNavigate, useRpc, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { rpcContract, TABS, type Item, type Tab, type TaskView } from "../contract.ts";
+import { PartBoundary } from "./boundary.tsx";
+import { currentView } from "./current.ts";
 import { DetailPane } from "./detail.tsx";
 import { ago, cx, useNow } from "./format.ts";
 import { Glyph } from "./icons.tsx";
@@ -192,7 +194,11 @@ export function TaskViewPage({ subPath }: PluginNavPanelProps) {
     if (route.open && listRef.current && getComputedStyle(listRef.current).display === "none") detailRef.current?.focus();
   }, [route.open]);
 
-  const data = view.data?.tab === route.tab ? view.data : undefined;
+  const fetched = view.data?.tab === route.tab ? view.data : undefined;
+  const data = useMemo(() => currentView(fetched), [fetched]);
+  // A copy an older build of the plugin read: read it again rather than render it.
+  const outdated = fetched !== undefined && data === undefined;
+  useEffect(() => { if (outdated) void view.refetch(); }, [outdated]);
   const hideSomeday = Boolean(data?.features.someday) && !prefs.someday;
   const items = useMemo(() => (data?.items ?? []).filter(item => !(hideSomeday && item.someday)), [data, hideSomeday]);
   const nodes = useMemo(() => {
@@ -216,7 +222,12 @@ export function TaskViewPage({ subPath }: PluginNavPanelProps) {
 
   let body: ReactNode;
   if (view.error && !data) body = <div className="p-4"><ErrorBanner title="The tasks could not be loaded">{view.error.message}</ErrorBanner></div>;
-  else if (!data) body = <SkeletonRows rows={8} />;
+  else if (!data && outdated && !view.isFetching) {
+    body = <div className="p-4"><ErrorBanner title="This tab's data does not match this version of the page">
+      Retry, or reload bb if it stays like this.
+      <button type="button" onClick={() => { void view.refetch(); }} className="mt-2 block rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-raised">Retry</button>
+    </ErrorBanner></div>;
+  } else if (!data) body = <SkeletonRows rows={8} />;
   else if (setup) {
     body = <div className="p-4"><SetupCard title={route.tab === "initiatives" && data.missingSettings[0] !== "kataServer" ? "Tell By initiative where your initiatives live" : "Connect the task view to Kata"} settings={data.missingSettings}>
       {route.tab === "initiatives" ? "By initiative needs the project, lane key and lanes of your initiatives. The other tabs work without them." : "Every tab needs an explicit Kata server."}
@@ -249,7 +260,9 @@ export function TaskViewPage({ subPath }: PluginNavPanelProps) {
         <div ref={keys.ref} onKeyDown={keys.onKeyDown} className="min-h-0 flex-1 overflow-y-auto">
           {data && !setup ? <Banners view={data} now={now} /> : null}
           <div className={cx(data && !setup && (data.warnings.length || data.error || data.unavailable.length) ? "pt-3" : "")}>
-            <Panel className="m-3 overflow-hidden md:m-4">{body}</Panel>
+            <Panel className="m-3 overflow-hidden md:m-4">
+              <PartBoundary title={`${TAB_LABEL[route.tab]} could not be shown`} resetKey={`${route.tab}/${route.filter ?? ""}`} onRetry={view.refetch}>{body}</PartBoundary>
+            </Panel>
           </div>
           <p className="px-5 pb-4 text-[11px] text-muted-foreground/70">
             <kbd className="font-mono">j</kbd>/<kbd className="font-mono">k</kbd> move · <kbd className="font-mono">Enter</kbd> opens · <kbd className="font-mono">Esc</kbd> closes
@@ -257,7 +270,9 @@ export function TaskViewPage({ subPath }: PluginNavPanelProps) {
         </div>
       </div>
       {route.open ? <aside ref={detailRef} tabIndex={-1} aria-label="Item detail" className="flex min-h-0 w-full flex-col outline-none border-border bg-card @min-[900px]/page:w-[28rem] @min-[900px]/page:shrink-0 @min-[900px]/page:border-l">
-        <DetailPane key={route.open} itemRef={route.open} onClose={close} onOpen={open} now={now} />
+        <PartBoundary title={`${route.open} could not be shown`} resetKey={route.open} onClose={close}>
+          <DetailPane key={route.open} itemRef={route.open} onClose={close} onOpen={open} now={now} />
+        </PartBoundary>
       </aside> : null}
     </div>
   </div>;

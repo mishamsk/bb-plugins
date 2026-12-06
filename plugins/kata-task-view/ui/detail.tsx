@@ -1,6 +1,7 @@
 import { experimental_useRpcQuery as useRpcQuery, Markdown, UrlLink, useRpc } from "@get-bb/plugin-sdk/app";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { rpcContract, type Item, type Writer, type WriteResult } from "../contract.ts";
+import { currentDetail } from "./current.ts";
 import { ago, cx } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { ErrorBanner, IconButton, SkeletonRows } from "./primitives.tsx";
@@ -132,7 +133,10 @@ export function DetailPane({ itemRef, onClose, onOpen, now }: {
   itemRef: string; onClose: () => void; onOpen: (ref: string) => void; now: number;
 }) {
   const query = useRpcQuery({ contract: rpcContract, method: "detail", input: { ref: itemRef, refresh: false } });
-  const detail = query.data;
+  const detail = useMemo(() => currentDetail(query.data), [query.data]);
+  // A copy an older build of the plugin read: read it again rather than render it.
+  const outdated = query.data !== undefined && detail === undefined;
+  useEffect(() => { if (outdated) void query.refetch(); }, [outdated]);
   const item = detail?.item ?? null;
   return <article className="flex h-full min-h-0 flex-col" aria-label={`Item ${itemRef}`}>
     <header className="flex items-start gap-2 border-b border-border px-5 py-3">
@@ -153,7 +157,11 @@ export function DetailPane({ itemRef, onClose, onOpen, now }: {
     </header>
     <div className="min-h-0 flex-1 overflow-y-auto">
       {query.error && !detail ? <div className="p-5"><ErrorBanner title="The item could not be loaded">{query.error.message}</ErrorBanner></div> : null}
-      {!detail && !query.error ? <SkeletonRows rows={6} /> : null}
+      {!detail && outdated && !query.isFetching ? <div className="p-5"><ErrorBanner title="This item's data does not match this version of the page">
+        Retry, or reload bb if it stays like this.
+        <button type="button" onClick={() => { void query.refetch(); }} className="mt-2 block rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-raised">Retry</button>
+      </ErrorBanner></div>
+        : !detail && !query.error ? <SkeletonRows rows={6} /> : null}
       {detail?.state === "error" ? <div className="p-5"><ErrorBanner title="Kata could not be read">{detail.error?.message}</ErrorBanner></div> : null}
       {item ? <>
         <dl className="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-5 py-4 text-xs">

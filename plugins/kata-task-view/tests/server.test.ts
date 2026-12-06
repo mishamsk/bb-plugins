@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type { TaskDetail, TaskView, WriteResult } from "../contract.ts";
 import plugin from "../server.ts";
+import { currentDetail, currentView } from "../ui/current.ts";
 
 const fixtures = fileURLToPath(new URL("./fixtures/", import.meta.url));
 const logLines = (path: string) => readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line) as { args: string[] });
@@ -73,6 +74,15 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
     [{ ref: "plans#one", title: "Faster onboarding" }, "Decide **when** to roll out.", ["Friday works for me."]]);
   assert.deepEqual(detail.links.map(link => [link.type, link.direction, link.ref]), [["parent", "out", "plans#one"], ["parent", "in", "acme#a2"]]);
   assert.deepEqual(detail.activity, [{ actor: "ana", actions: ["commented", "assigned:ana"] }]);
+
+  // The page renders a read only when it has this build's shape. bb caches reads across plugin
+  // updates, and By initiative crashed on a cached view from before `incomplete` existed.
+  assert.equal(currentView(initiatives), initiatives);
+  assert.equal(currentDetail(detail), detail);
+  const { incomplete: _incomplete, complete: _complete, ...olderView } = initiatives;
+  assert.equal(currentView(olderView as TaskView), undefined);
+  const { writer: _writer, writesOff: _writesOff, ...olderDetail } = detail;
+  assert.equal(currentDetail(olderDetail as TaskDetail), undefined);
 
   // Comment, then Resolve with what the page showed. A comment leaves the revision as it was, so
   // the revision shown guards the first clear and the revision that clear returns guards the second.
