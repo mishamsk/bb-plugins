@@ -156,12 +156,12 @@ export function DetailPane({ itemRef, onClose, onOpen, now }: {
       <span className="hidden @min-[900px]/page:inline-flex"><IconButton icon="close" label="Close (Esc)" onClick={onClose} /></span>
     </header>
     <div className="min-h-0 flex-1 overflow-y-auto">
-      {query.error && !detail ? <div className="p-5"><ErrorBanner title="The item could not be loaded">{query.error.message}</ErrorBanner></div> : null}
-      {!detail && outdated && !query.isFetching ? <div className="p-5"><ErrorBanner title="This item's data does not match this version of the page">
-        Retry, or reload bb if it stays like this.
-        <button type="button" onClick={() => { void query.refetch(); }} className="mt-2 block rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-raised">Retry</button>
-      </ErrorBanner></div>
-        : !detail && !query.error ? <SkeletonRows rows={6} /> : null}
+      {query.error && !detail ? <div className="p-5"><ErrorBanner title="The item could not be loaded">{query.error.message}</ErrorBanner></div>
+        : !detail && outdated && !query.isFetching ? <div className="p-5"><ErrorBanner title="This item's data does not match this version of the page">
+          Retry, or reload bb if it stays like this.
+          <button type="button" onClick={() => { void query.refetch(); }} className="mt-2 block rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-raised">Retry</button>
+        </ErrorBanner></div>
+        : !detail ? <SkeletonRows rows={6} /> : null}
       {detail?.state === "error" ? <div className="p-5"><ErrorBanner title="Kata could not be read">{detail.error?.message}</ErrorBanner></div> : null}
       {item ? <>
         <dl className="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-5 py-4 text-xs">

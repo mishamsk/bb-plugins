@@ -157,7 +157,28 @@ function ItemList({ items, tab, grouping, selected, compact, now, onOpen }: {
   </section>)}</>;
 }
 
-export function TaskViewPage({ subPath }: PluginNavPanelProps) {
+/** The detail inside its boundary, whose Retry reads the item again (the read the pane shares). */
+function DetailPart({ itemRef, onClose, onOpen, now }: { itemRef: string; onClose: () => void; onOpen: (ref: string) => void; now: number }) {
+  const query = useRpcQuery({ contract: rpcContract, method: "detail", input: { ref: itemRef, refresh: false } });
+  return <PartBoundary title={`${itemRef} could not be shown`} resetKey={itemRef} onRetry={query.refetch} onClose={onClose}>
+    <DetailPane itemRef={itemRef} onClose={onClose} onOpen={onOpen} now={now} />
+  </PartBoundary>;
+}
+
+/**
+ * The page inside a boundary that also covers what the page works out from the view (counts,
+ * initiative trees, banners), so a failure there shows Retry rather than losing the panel.
+ */
+export function TaskViewPage(props: PluginNavPanelProps) {
+  const route = parseRoute(props.subPath);
+  const [prefs] = usePrefs();
+  const view = useView(route.tab, prefs);
+  return <PartBoundary title={`${TAB_LABEL[route.tab]} could not be shown`} resetKey={`${route.tab}/${route.filter ?? ""}`} onRetry={view.refetch}>
+    <TaskViewContent {...props} />
+  </PartBoundary>;
+}
+
+function TaskViewContent({ subPath }: PluginNavPanelProps) {
   const route = parseRoute(subPath);
   const navigate = useBbNavigate();
   const [prefs, setPrefs] = usePrefs();
@@ -196,9 +217,11 @@ export function TaskViewPage({ subPath }: PluginNavPanelProps) {
 
   const fetched = view.data?.tab === route.tab ? view.data : undefined;
   const data = useMemo(() => currentView(fetched), [fetched]);
-  // A copy an older build of the plugin read: read it again rather than render it.
+  // A copy an older build of the plugin read: read it again rather than render it, once for each
+  // read (tab and input), so moving from one outdated copy to another reads that one too.
   const outdated = fetched !== undefined && data === undefined;
-  useEffect(() => { if (outdated) void view.refetch(); }, [outdated]);
+  const viewKey = JSON.stringify(viewInput(route.tab, prefs));
+  useEffect(() => { if (outdated) void view.refetch(); }, [outdated, viewKey]);
   const hideSomeday = Boolean(data?.features.someday) && !prefs.someday;
   const items = useMemo(() => (data?.items ?? []).filter(item => !(hideSomeday && item.someday)), [data, hideSomeday]);
   const nodes = useMemo(() => {
@@ -270,9 +293,7 @@ export function TaskViewPage({ subPath }: PluginNavPanelProps) {
         </div>
       </div>
       {route.open ? <aside ref={detailRef} tabIndex={-1} aria-label="Item detail" className="flex min-h-0 w-full flex-col outline-none border-border bg-card @min-[900px]/page:w-[28rem] @min-[900px]/page:shrink-0 @min-[900px]/page:border-l">
-        <PartBoundary title={`${route.open} could not be shown`} resetKey={route.open} onClose={close}>
-          <DetailPane key={route.open} itemRef={route.open} onClose={close} onOpen={open} now={now} />
-        </PartBoundary>
+        <DetailPart key={route.open} itemRef={route.open} onClose={close} onOpen={open} now={now} />
       </aside> : null}
     </div>
   </div>;

@@ -114,7 +114,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
 
   // The page renders a read only when it has this build's shape. bb caches reads across plugin
   // updates, and By initiative crashed on a cached view from before `incomplete` existed.
-  assert.equal(currentView(initiatives), initiatives);
+  for (const read of [initiatives, recent, noLog, unplaced]) assert.equal(currentView(read), read);
   assert.equal(currentDetail(detail), detail);
   const { incomplete: _incomplete, complete: _complete, ...olderView } = initiatives;
   assert.equal(currentView(olderView as TaskView), undefined);
