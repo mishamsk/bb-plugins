@@ -240,21 +240,15 @@ export default async function plugin(bb: BbPluginApi) {
         : [];
       const lastKnown = new Map<string, Coordinator>((last?.now ?? []).flatMap(item => item.coordinator ? [[item.coordinator.threadId, item.coordinator] as const] : []));
       let threadsUnavailable = false;
+      // Gaps in the workers alone do not keep the rest of the board from becoming the last good one.
+      let workerGapsOnly = false;
       const threads = await readCoordinators(bb.sdk, threadIds, signal).then(read => {
-        // A thread read only partly keeps its last known state when there is one.
-        if (read.partial.size === 0) return read.coordinators;
+        // A thread read only partly shows what its own row proves and is otherwise unknown; an old
+        // state is never carried over, so it cannot freeze while reads keep failing.
+        if (read.partial.size === 0 && read.workersUnread.size === 0) return read.coordinators;
         unavailable.push("coordinators");
-        warnings.push(`Some coordinator threads could not be read completely${last ? "; showing their last known state" : ""}.`);
-        for (const id of read.partial) {
-          const fresh = read.coordinators.get(id);
-          const known = lastKnown.get(id);
-          if (!known) continue;
-          // A pending question is confirmed by the thread itself. Its text is not reused: the thread
-          // carries no question id, so the last known text may belong to an earlier question.
-          // A thread or worker seen running is confirmed too; only an unread worker's question could outrank it.
-          if (fresh?.status === "waiting" || fresh?.status === "running") read.coordinators.set(id, fresh);
-          else read.coordinators.set(id, known);
-        }
+        workerGapsOnly = read.partial.size === 0;
+        warnings.push("Some coordinator threads or their workers could not be read completely; they show only what is certain.");
         return read.coordinators;
       }, error => {
         threadsUnavailable = true;
@@ -268,8 +262,9 @@ export default async function plugin(bb: BbPluginApi) {
         counters: { triage, decay }, fetchedAt: Date.now(),
       });
       const snapshot: MissionSnapshot = { state: "ok", missingSettings: [], error: null, ...board, warnings: [...board.warnings, ...warnings] };
-      // Only a complete board becomes the last good one.
-      if (isCurrent(run) && snapshot.unavailable.length === 0 && !snapshot.truncated) {
+      // Only a complete board, or one missing only some workers, becomes the last good one.
+      const missingParts = snapshot.unavailable.filter(part => !(part === "coordinators" && workerGapsOnly));
+      if (isCurrent(run) && missingParts.length === 0 && !snapshot.truncated) {
         const record = { scope, value: snapshot };
         lastGood = record;
         await persist(LAST_SNAPSHOT_KEY, () => isCurrent(run) ? record : undefined);

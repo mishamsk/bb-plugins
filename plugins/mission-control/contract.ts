@@ -16,6 +16,8 @@ export const coordinatorSchema = z.object({
   status: coordinatorStatusSchema,
   /** Pending question, last question text, a waiting worker or how many workers run, when there is one. */
   detail: z.string().nullable(),
+  /** The worker thread waiting for the user's input, when that, not the coordinator, makes it waiting. */
+  waitingThreadId: z.string().optional(),
 }).strict();
 export type Coordinator = z.infer<typeof coordinatorSchema>;
 

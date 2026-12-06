@@ -4,7 +4,8 @@
 
 Author: @mishamsk
 
-- Count a coordinator as running while its worker threads (down to three levels, archived ones left out) or its own background agents, commands and workflows run, instead of idle between its turns. A worker waiting for input shows the coordinator as waiting, naming the worker; the coordinator's own pending question and failure still come first, and its own question comes before background work. The tooltip says how many workers and background tasks run. When the workers cannot be read, the coordinator is partial and an idle one shows its last known state or unknown, never idle; one seen running stays running.
+- Count a coordinator as running while its worker threads (hidden ones included, down to three levels, archived ones left out) or its own background agents, commands and workflows run, instead of idle between its turns. Running workers also outrank a coordinator that is only offline or queued. A worker waiting for input shows the coordinator as waiting, naming the worker, and its Blocked entry opens the worker's thread; the coordinator's own pending question and failure still come first, and its own question comes before work that only runs elsewhere. The tooltip says how many workers and background tasks run.
+- A coordinator read only partly shows only what its own thread proves and is otherwise unknown, never idle and never an older state carried over, so its state cannot freeze while reads keep failing. Unread workers alone no longer keep the rest of the board from becoming the last good one.
 
 ## 0.2.1
 

@@ -17,10 +17,12 @@ function fakeSdk(threads: Row[], options: { descendantsFail?: boolean } = {}) {
   const sdk = {
     threads: {
       list: async ({ threadIds }: { threadIds: string[] }) => { calls.push("list"); return threads.filter(t => threadIds.includes(t.id)); },
-      experimental_listDescendants: async ({ threadIds }: { threadIds: readonly string[] }) => {
+      // Like bb, hidden descendants are left out unless asked for.
+      experimental_listDescendants: async ({ threadIds, includeHidden }: { threadIds: readonly string[]; includeHidden?: boolean }) => {
         calls.push("descendants");
         if (options.descendantsFail) throw new Error("bb is busy");
-        return { threads: threadIds.map(threadId => ({ threadId, descendantIds: below(threadId) })) };
+        const shown = (id: string) => includeHidden || threads.find(t => t.id === id)?.visibility !== "hidden";
+        return { threads: threadIds.map(threadId => ({ threadId, descendantIds: below(threadId).filter(shown) })) };
       },
       interactions: { list: async () => [{ payload: { questions: [{ question: "Ship it?" }] } }] },
       output: async () => ({ output: "Done." }),
@@ -41,22 +43,34 @@ test("an idle coordinator counts as running while one of its workers runs, and a
     row("thr_asks", { hasPendingInteraction: true }), row("thr_a1", { parentThreadId: "thr_asks", ...running }),
     // A worker waiting for input makes its coordinator wait.
     row("thr_lead"), row("thr_l1", { parentThreadId: "thr_lead", hasPendingInteraction: true, title: "Fix login" }),
+    // A hidden worker counts.
+    row("thr_shy"), row("thr_s1", { parentThreadId: "thr_shy", visibility: "hidden", ...running }),
+    // Running workers outrank a coordinator that is only offline or queued.
+    row("thr_away", { status: "pending", runtime: { displayStatus: "waiting-for-host" } }), row("thr_aw1", { parentThreadId: "thr_away", ...running }),
+    row("thr_wait", { status: "pending", runtime: { displayStatus: "pending" } }), row("thr_wt1", { parentThreadId: "thr_wait", ...running }),
   ]);
-  const read = await readCoordinators(sdk, ["thr_busy", "thr_quiet", "thr_asks", "thr_lead"], new AbortController().signal);
+  const read = await readCoordinators(sdk, ["thr_busy", "thr_quiet", "thr_asks", "thr_lead", "thr_shy", "thr_away", "thr_wait"], new AbortController().signal);
   const state = (id: string) => [read.coordinators.get(id)?.status, read.coordinators.get(id)?.detail];
   assert.deepEqual(state("thr_busy"), ["running", "2 workers running"]);
   assert.deepEqual(state("thr_quiet"), ["idle", null]);
   assert.deepEqual(state("thr_asks"), ["waiting", "Ship it?"]);
   assert.deepEqual(state("thr_lead"), ["waiting", "Worker “Fix login” is waiting for your input."]);
-  assert.equal(read.partial.size, 0);
+  assert.equal(read.coordinators.get("thr_lead")?.waitingThreadId, "thr_l1");
+  assert.deepEqual(state("thr_shy"), ["running", "1 worker running"]);
+  assert.deepEqual(state("thr_away"), ["running", "coordinator offline · 1 worker running"]);
+  assert.deepEqual(state("thr_wait"), ["running", "coordinator queued · 1 worker running"]);
+  assert.deepEqual([read.partial.size, read.workersUnread.size], [0, 0]);
   // Bounded: the coordinators, their descendants in one call, and the descendants' rows.
   assert.deepEqual(calls, ["list", "descendants", "list"]);
 });
 
-test("unread workers leave an idle coordinator unknown and partial, never idle", async () => {
-  const { sdk } = fakeSdk([row("thr_quiet"), row("thr_asks", { hasPendingInteraction: true }), row("thr_busy", running)], { descendantsFail: true });
-  const read = await readCoordinators(sdk, ["thr_quiet", "thr_asks", "thr_busy"], new AbortController().signal);
-  assert.deepEqual([...read.coordinators.values()].map(c => c.status), ["unknown", "waiting", "running"]);
+test("with its workers unread, a coordinator shows only what its own row proves", async () => {
+  const { sdk } = fakeSdk([
+    row("thr_quiet"), row("thr_asks", { hasPendingInteraction: true }), row("thr_busy", running),
+    row("thr_away", { status: "pending", runtime: { displayStatus: "waiting-for-host" } }),
+  ], { descendantsFail: true });
+  const read = await readCoordinators(sdk, ["thr_quiet", "thr_asks", "thr_busy", "thr_away"], new AbortController().signal);
+  assert.deepEqual([...read.coordinators.values()].map(c => c.status), ["unknown", "waiting", "running", "unknown"]);
   // Its own question decides the waiting coordinator; a running one could still hide a waiting worker.
-  assert.deepEqual([...read.partial], ["thr_quiet", "thr_busy"]);
+  assert.deepEqual([[...read.partial], [...read.workersUnread]], [[], ["thr_quiet", "thr_busy", "thr_away"]]);
 });

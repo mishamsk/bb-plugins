@@ -83,22 +83,35 @@ flight tile splits the total into running, waiting, failed, idle, unstaffed and
 other (queued, offline, archived, broken or unknown).
 
 A coordinator is often idle between turns while its workers do the work, so
-its descendant threads count too, down to three levels (children, their
-children and theirs), leaving out archived threads and anything below one.
-An idle coordinator is **running** while one of its workers runs a turn or
-background work, or it runs background work itself (a subagent, a command
-such as a thread wait, or a workflow); the tooltip says e.g. "2 workers
-running". A worker waiting for input makes its coordinator **waiting**, named
-in the reason. The coordinator's own pending question and failure come first,
-and its own question comes before work that only runs in the background. When
-the workers cannot be read, an idle coordinator is unknown, never idle. bb is
-asked twice for all coordinators together: once for their descendants and
-once for those threads' state, at most 200 descendants per coordinator.
+its descendant threads count too, hidden ones included, down to three levels
+(children, their children and theirs), leaving out archived threads and
+anything below one. A coordinator is **running** while one of its workers runs
+a turn or background work, or it runs background work itself (a subagent, a
+command such as a thread wait, or a workflow); the tooltip says e.g. "2
+workers running". Running workers also outrank a coordinator that is only
+offline or queued ("coordinator offline · 2 workers running"). A worker
+waiting for input makes its coordinator **waiting**: the reason names the
+worker and Blocked opens the worker's thread, unless that worker coordinates
+another Now initiative, which then has the only entry. The coordinator's own
+pending question and failure come first, and its own question comes before
+work that only runs elsewhere.
+
+A refresh reads bb with a fixed number of calls for all coordinators
+together: one list call per 200 coordinators (and one more when some are archived), one descendant listing per 200
+coordinators, and one list call per 200 distinct descendants, plus a call per
+coordinator with a pending question or an unread last reply. bb returns each
+coordinator's whole tree, so the depth limit and the cap of 200 descendants
+per coordinator apply after the listing; a large tree costs more list calls,
+not more listings.
 
 When part of the board cannot be read, the page says so instead of showing it
 as empty. Failed attention reads keep that value's entries from the last good
-board, and when bb cannot be read the coordinators keep their last known state
-or show as unknown. Such a partial board never replaces the last good one, and
+board, and when bb cannot be read at all the coordinators keep their last known
+state or show as unknown. A coordinator read only partly, such as one whose
+workers could not be read, shows only what its own thread proves (its pending
+question, failure, running turn or background work, or question) and is
+otherwise unknown; an old state is never carried over. Such a partial board
+never replaces the last good one, except when only workers were unread, and
 the page never shows "All clear" or "Nothing is blocked" for it.
 
 ## Settings

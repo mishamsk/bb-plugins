@@ -23,6 +23,9 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   const usageCalls: { method: string; input: unknown }[] = [];
   let interactionsFail = false;
   let alphaPending = true;
+  let alphaFields: Record<string, unknown> = { status: "active", runtime: { displayStatus: "active", failure: null } };
+  let workerFields: Record<string, unknown> | null = null;
+  let descendantsFail = false;
   let usageGate: Promise<void> | null = null;
   let usageDown = false;
   const rexLog = join(dir, "rex.log");
@@ -43,8 +46,15 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
     },
     sdk: {
       threads: {
-        list: async () => [threadRow("thr_alpha", { hasPendingInteraction: alphaPending, status: "active", runtime: { displayStatus: "active", failure: null } })],
-        experimental_listDescendants: async ({ threadIds }: { threadIds: readonly string[] }) => ({ threads: threadIds.map(threadId => ({ threadId, descendantIds: [] })) }),
+        list: async ({ threadIds }: { threadIds?: readonly string[] }) => [
+          threadRow("thr_alpha", { hasPendingInteraction: alphaPending, ...alphaFields }),
+          ...workerFields ? [threadRow("thr_worker", { title: "Alpha worker", parentThreadId: "thr_alpha", ...workerFields })] : [],
+        ].filter(row => threadIds?.includes(row.id) ?? true),
+        experimental_listDescendants: async ({ threadIds }: { threadIds: readonly string[] }) => {
+          if (descendantsFail) throw new Error("bb is busy");
+          return { threads: threadIds.map(threadId => ({ threadId, descendantIds: threadId === "thr_alpha" && workerFields ? ["thr_worker"] : [] })) };
+        },
+        output: async () => ({ output: "Ready to ship?" }),
         interactions: { list: async () => {
           if (interactionsFail) throw new Error("bb is busy");
           return [{ id: "int_1", payload: { kind: "question", questions: [{ question: "Ship on Friday?" }] } }];
@@ -127,6 +137,37 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   const asked = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
   interactionsFail = false;
   assert.deepEqual([asked.now[0]!.coordinator?.status, asked.now[0]!.coordinator?.detail], ["waiting", null]);
+
+  // An idle coordinator runs while its worker does, and a worker waiting for input is the thread Blocked opens.
+  const lastSaved = async () => (await bb.storage.kv.get<{ value: MissionSnapshot }>("last-snapshot"))?.value.fetchedAt;
+  const coordinatorOf = (board: MissionSnapshot) => [board.now[0]!.coordinator?.status, board.now[0]!.coordinator?.detail];
+  alphaPending = false;
+  alphaFields = {};
+  workerFields = { status: "active", runtime: { displayStatus: "active", failure: null } };
+  const busy = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
+  assert.deepEqual([coordinatorOf(busy), busy.summary.running, busy.summary.idle], [["running", "1 worker running"], 1, 0]);
+  workerFields = { hasPendingInteraction: true };
+  const stuck = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
+  assert.deepEqual(stuck.blocked.filter(entry => entry.source === "bb").map(entry => [entry.reason, entry.threadId]),
+    [["Worker “Alpha worker” is waiting for your input.", "thr_worker"]]);
+  // After a running board, failing worker reads show unknown, never the old state, and do not keep
+  // the rest of the board from becoming the last good one.
+  workerFields = { status: "active", runtime: { displayStatus: "active", failure: null } };
+  await harness.behavior.callRpc("missionSnapshot", { refresh: true });
+  descendantsFail = true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const unread = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
+    assert.deepEqual([coordinatorOf(unread), unread.summary.running, unread.summary.idle, unread.summary.other, unread.unavailable], [["unknown", null], 0, 0, 1, ["coordinators"]]);
+    assert.equal(await lastSaved(), unread.fetchedAt);
+  }
+  // A question of the coordinator's own still shows.
+  alphaFields = { latestAttentionAt: 5 };
+  const own = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
+  assert.deepEqual(coordinatorOf(own), ["question", "Ready to ship?"]);
+  descendantsFail = false;
+  workerFields = null;
+  alphaFields = {};
+  alphaPending = true;
 
   // A last page that says it is incomplete leaves the Now lane cut off, which never becomes the last good board.
   const good = (await bb.storage.kv.get<{ value: MissionSnapshot }>("last-snapshot"))?.value.fetchedAt;

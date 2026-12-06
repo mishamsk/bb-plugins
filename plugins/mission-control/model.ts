@@ -122,6 +122,8 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 export type ClassifyExtra = {
   pending?: string | null;
   output?: string | null;
+  /** The last output was needed but could not be read, so a question cannot be ruled out. */
+  outputUnread?: boolean;
   /** The coordinator's descendants; `null` when they could not be read. */
   workers?: Workers | null;
 };
@@ -130,10 +132,12 @@ export type ClassifyExtra = {
  * Classify a coordinator thread. `extra` carries the pending question, the last output and the
  * descendant threads when they were read. A coordinator is often idle between turns while its
  * worker threads or its own background tasks do the work, so either makes it running (a worker
- * counts when its turn or its background work runs), and a worker waiting for input
- * makes it waiting. Its own pending question and failure still come first, and its own question
- * comes before work that only runs in the background. With the workers unread, an idle coordinator is
- * unknown, never idle.
+ * counts when its turn or its background work runs), even when the coordinator itself is offline
+ * or queued, and a worker waiting for input makes it waiting. Its own pending question and failure
+ * still come first, and its own question comes before work that only runs elsewhere.
+ *
+ * With part of it unread, it shows only what its own row proves: its own pending question,
+ * failure, running turn or background work, or question. Anything else is unknown, never idle.
  */
 export function classifyThread(threadId: string, row: ThreadRow | undefined, extra: ClassifyExtra = {}): Coordinator {
   const base = { threadId, title: row ? row.title || row.titleFallback || null : null, detail: null };
@@ -145,21 +149,30 @@ export function classifyThread(threadId: string, row: ThreadRow | undefined, ext
   const workers = extra.workers;
   if (workers && workers.waiting.length > 0) {
     const [first] = workers.waiting;
-    return as("waiting", workers.waiting.length === 1
-      ? `Worker ${first!.title ? `“${first!.title}”` : first!.threadId} is waiting for your input.`
-      : `${workers.waiting.length} workers are waiting for your input.`);
+    return {
+      ...as("waiting", workers.waiting.length === 1
+        ? `Worker ${first!.title ? `“${first!.title}”` : first!.threadId} is waiting for your input.`
+        : `${workers.waiting.length} workers are waiting for your input.`),
+      waitingThreadId: first!.threadId,
+    };
   }
-  if (row.runtime.displayStatus === "waiting-for-host") return as("offline");
-  if (row.status === "pending" || row.runtime.displayStatus === "pending") return as("queued");
   const background = backgroundCount(row);
   const busy = [
     workers && workers.running > 0 ? plural(workers.running, "worker running", "workers running") : null,
     background > 0 ? plural(background, "background task", "background tasks") : null,
   ].filter(Boolean).join(" · ") || null;
+  const parked = row.runtime.displayStatus === "waiting-for-host" ? "offline"
+    : row.status === "pending" || row.runtime.displayStatus === "pending" ? "queued" : null;
+  if (parked) {
+    if (busy) return as("running", `coordinator ${parked} · ${busy}`);
+    // A worker it could not see may be running.
+    return workers === null ? as("unknown") : as(parked);
+  }
   if (RUNNING.has(row.status) || RUNNING.has(row.runtime.displayStatus)) return as("running", busy);
+  if (isUnread(row) && extra.outputUnread) return as("unknown");
   if (isUnread(row) && endsWithQuestion(extra.output)) return as("question", lastParagraph(extra.output!));
   if (busy) return as("running", busy);
-  if (extra.workers === null) return as("unknown");
+  if (workers === null) return as("unknown");
   return as("idle");
 }
 
@@ -241,18 +254,21 @@ export function buildBoard(input: BoardInput): Omit<MissionSnapshot, "state" | "
     }
   }
 
+  const coordinatorIds = new Set(nowIssues.map(issue => meta(issue, config.threadKey)).filter(Boolean));
   const now: Initiative[] = nowIssues.map(issue => {
     const ref = issue.qualified_id;
     const show = input.shows.get(ref);
     const threadId = meta(issue, config.threadKey);
     const coordinator = !threadId ? null : input.threads.get(threadId)
       ?? (input.threadsUnavailable ? { threadId, title: null, status: "unknown" as const, detail: null } : classifyThread(threadId, undefined));
-    if (coordinator && BB_SIGNAL[coordinator.status]) {
+    // A waiting worker that coordinates another Now initiative gets that initiative's entry only.
+    const worker = coordinator?.waitingThreadId;
+    if (coordinator && BB_SIGNAL[coordinator.status] && !(worker && coordinatorIds.has(worker))) {
       add({
         id: `bb:${coordinator.status}:${ref}`, source: "bb", signal: BB_SIGNAL[coordinator.status]!,
         reason: coordinator.detail ?? BB_REASON[coordinator.status]!,
         itemRef: ref, itemTitle: issue.title, itemUrl: issue.web_url,
-        initiativeRef: ref, initiativeTitle: issue.title, lane: "now", threadId: coordinator.threadId,
+        initiativeRef: ref, initiativeTitle: issue.title, lane: "now", threadId: worker ?? coordinator.threadId,
       });
     }
     let children: Initiative["children"] = null;
