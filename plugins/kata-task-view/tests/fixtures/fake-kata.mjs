@@ -62,7 +62,7 @@ function tokenActor() {
  * the token's identity changed on the Kata side after the plugin asked.
  */
 const recordedActor = () => (env.FAKE_KATA_AUTHOR_FILE && existsSync(env.FAKE_KATA_AUTHOR_FILE) ? readFileSync(env.FAKE_KATA_AUTHOR_FILE, "utf8") : null)
-  || tokenActor() || args[args.indexOf("--as") + 1];
+  || tokenActor() || args.find(arg => arg.startsWith("--as="))?.slice("--as=".length);
 const print = value => process.stdout.write(JSON.stringify({ kata_api_version: 1, ...value }));
 const flag = name => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : null; };
 const metas = args.flatMap((arg, index) => arg === "--meta" ? [args[index + 1]] : []);
@@ -101,6 +101,11 @@ if (words === "projects list") {
     : [];
   print({ rows });
 } else if (args[0] === "status") {
+  // With the status-hold file, status answers only once the file is gone.
+  hold(env.FAKE_KATA_STATUS_HOLD_FILE);
+  // With status-connect, status times out connecting; its retry with the fallback reports carol's token.
+  if (env.FAKE_KATA_STATUS_CONNECT && !(env.GODEBUG ?? "").includes("netdns=go")) fail(7, "daemon_unavailable", "kata timed out while connecting to the daemon");
+  if (env.FAKE_KATA_STATUS_CONNECT) { print({ issue: args[1], actor: "carol", actor_source: "daemon", auth: "db_token" }); process.exit(0); }
   // Like Kata's status: a token with an identity is reported with source "daemon".
   // An empty token actor is a daemon identity reported without its actor.
   const token = tokenActor();

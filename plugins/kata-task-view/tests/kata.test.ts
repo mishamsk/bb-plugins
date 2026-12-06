@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { certainlyNotWritten, kataFailure, KataClient, KataConnections, KataError, writeArgs, type KataSettings } from "../kata.ts";
+import { ACTOR_MISMATCH, certainlyNotWritten, isValidActor, kataFailure, KataClient, KataConnections, KataError, writeArgs, type KataSettings } from "../kata.ts";
 
 const fakeKata = fileURLToPath(new URL("./fixtures/fake-kata.mjs", import.meta.url));
 const settings = (env: Record<string, string> = {}): KataSettings => ({
@@ -24,6 +24,7 @@ test("only the allowed kata commands run, and writes only as the write actor", a
     ["comment", "acme#a1", "--body=hi", "--idempotency-key", "bb-ktv-12345678", "--json"],
     ["comment", "acme#a1", "--body=hi", "--as", "someone", "--idempotency-key", "bb-ktv-12345678", "--json"],
     ["comment", "acme#a1", "--body", "hi", "--as", "tester", "--idempotency-key", "bb-ktv-12345678", "--json"],
+    ["comment", "acme#a1", "--body=hi", "--as", "tester", "--idempotency-key", "bb-ktv-12345678", "--json"],
     ["comment", "--project=x", "--body=hi", "--as", "tester", "--idempotency-key", "bb-ktv-12345678", "--json"],
     ["show", "acme#a1", "--json", "--as", "tester"],
     ["list", "--all", "--json", "--workspace", "/tmp"],
@@ -42,7 +43,7 @@ test("only the allowed kata commands run, and writes only as the write actor", a
   await client.run(["show", "acme#a1", "--json"]);
   assert.deepEqual(await client.comment("acme#a1", "--looks like a flag", "12345678"), { revision: null, actor: "tester" });
   const calls = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).args);
-  assert.deepEqual(calls.at(-1), ["comment", "acme#a1", "--body=--looks like a flag", "--as", "tester", "--idempotency-key", "bb-ktv-12345678", "--json"]);
+  assert.deepEqual(calls.at(-1), ["comment", "acme#a1", "--body=--looks like a flag", "--as=tester", "--idempotency-key", "bb-ktv-12345678", "--json"]);
 });
 
 test("a failed write counts as not written only when kata's error envelope says it never reached Kata", () => {
@@ -84,16 +85,28 @@ test("a failed or refused retry keeps the first try's outcome", async () => {
   // so a retry the scope check refuses leaves the comment unknown, not "not written".
   let launches = 0;
   const client = new KataClient(settings({ FAKE_KATA_PLAIN_CONNECT: "1" }), new KataConnections(), {
-    beforeLaunch: () => { if (++launches > 1) throw new KataError("refused", "the settings changed during the write"); },
+    // Each try checks twice: before kata status, and again right before the write spawns.
+    beforeLaunch: () => { if (++launches > 2) throw new KataError("refused", "the settings changed during the write"); },
   });
   const error = await client.comment("acme#a1", "Friday", "12345678").catch((caught: unknown) => caught);
   assert.ok(error instanceof KataError);
-  assert.deepEqual([launches, error.kind, error.connect, certainlyNotWritten(error)], [2, "daemon_unavailable", "timeout", false]);
+  assert.deepEqual([launches, error.kind, error.connect, certainlyNotWritten(error)], [3, "daemon_unavailable", "timeout", false]);
 
   // Regression: a retry that runs and fails with Kata's answer leaves the first try unknown too.
   const retried = await new KataClient(settings({ FAKE_KATA_PLAIN_CONNECT: "1" }), new KataConnections()).comment("acme#a1", "Friday", "12345678").catch((caught: unknown) => caught);
   assert.ok(retried instanceof KataError);
   assert.deepEqual([retried.connect, certainlyNotWritten(retried)], ["timeout", false]);
+});
+
+test("a retry stopped by the token's identity reports that, not the first connect timeout", async () => {
+  const error = await new KataClient(settings({ FAKE_KATA_STATUS_CONNECT: "1" }), new KataConnections()).comment("acme#a1", "Friday", "12345678").catch((caught: unknown) => caught);
+  assert.ok(error instanceof KataError);
+  assert.deepEqual([error.code, error.message, certainlyNotWritten(error)], [ACTOR_MISMATCH, "the Kata token now acts as carol, not as tester as shown", true]);
+});
+
+test("actors follow Kata's rule: anything but blank or bootstrap in any case", () => {
+  assert.deepEqual(["Alice Smith", "-alice", "tester"].map(isValidActor), [true, true, true]);
+  assert.deepEqual(["", " alice", "Bootstrap", "BOOTſTRAP"].map(isValidActor), [false, false, false, false]);
 });
 
 test("the plugin's own errors are never withheld, but every configured secret in them is redacted", async () => {

@@ -254,13 +254,13 @@ export const REF_PATTERN = /^[A-Za-z0-9][\w.-]*#[A-Za-z0-9]+$/;
 export const isRef = (value: string) => REF_PATTERN.test(value);
 /** An actor name; never starts with a dash. */
 /**
- * Kata 0.24's actor rule (internal/tokenactor): not blank and not the reserved `bootstrap`, so
- * "Alice Smith" is an actor. It is passed to kata only as one argv element, never through a
- * shell. One with surrounding spaces or a leading "-" (which kata could read as a flag) is not
- * passed at all.
+ * Kata 0.24's actor rule (internal/tokenactor): not blank and not the reserved `bootstrap` in any
+ * case (compared like Go's EqualFold: NFKC folds ſ and the Kelvin sign), so "Alice Smith" and
+ * "-alice" are actors. It is passed to kata only as one `--as=<actor>` argv element, never
+ * through a shell. One with surrounding spaces is not passed at all.
  */
 export const isValidActor = (actor: string) =>
-  actor !== "" && actor === actor.trim() && actor.toLowerCase() !== "bootstrap" && !actor.startsWith("-") && !actor.includes("\0");
+  actor !== "" && actor === actor.trim() && actor.normalize("NFKC").toLowerCase() !== "bootstrap" && !actor.includes("\0");
 export const MAX_BODY = 20_000;
 
 // ---------------------------------------------------------------------------------------------
@@ -317,7 +317,7 @@ const COMMANDS: CommandSpec[] = [
 
 /**
  * Throw unless `args` is one of the allowed kata commands with only its allowed flags. A value
- * may follow its flag or be joined to it with `=`; `--body` and `--if-value` must use `=`, so
+ * may follow its flag or be joined to it with `=`; `--body`, `--if-value` and `--as` must use `=`, so
  * free text never stands on its own as an argument.
  */
 export function assertAllowed(args: readonly string[], policy: KataSettings): void {
@@ -340,7 +340,7 @@ export function assertAllowed(args: readonly string[], policy: KataSettings): vo
     if (kind === "value") {
       if (eq > 0) value = token.slice(eq + 1);
       else {
-        if (name === "--body" || name === "--if-value") return refuse();
+        if (name === "--body" || name === "--if-value" || name === "--as") return refuse();
         const next = args[index++];
         if (next === undefined || next.startsWith("-")) return refuse();
         value = next;
@@ -356,9 +356,9 @@ export function assertAllowed(args: readonly string[], policy: KataSettings): vo
 /** The write commands, built only from validated values. */
 export const writeArgs = {
   comment: (ref: string, body: string, actor: string, key: string) =>
-    ["comment", ref, `--body=${body}`, "--as", actor, "--idempotency-key", `bb-ktv-${key}`, "--json"],
+    ["comment", ref, `--body=${body}`, `--as=${actor}`, "--idempotency-key", `bb-ktv-${key}`, "--json"],
   unset: (ref: string, key: string, ifMatch: number, ifValue: string, actor: string) =>
-    ["meta", "unset", ref, key, "--if-match", String(ifMatch), `--if-value=${ifValue}`, "--as", actor, "--json"],
+    ["meta", "unset", ref, key, "--if-match", String(ifMatch), `--if-value=${ifValue}`, `--as=${actor}`, "--json"],
 };
 
 /** The issue revision a write printed, wherever kata put it; null when it printed none. */
@@ -375,6 +375,8 @@ function tokenActorOf(status: z.infer<typeof statusSchema>): string | null {
   if (!status.actor?.trim()) throw new KataError("failed", "kata status reported a token identity without its actor");
   return status.actor;
 }
+/** The code of the refusal when Kata would record a write as someone other than shown. */
+export const ACTOR_MISMATCH = "actor_mismatch";
 const isWrite = (args: readonly string[]) => args[0] === "comment" || (args[0] === "meta" && args[1] === "unset");
 
 export function revisionOf(raw: unknown): number | null {
@@ -587,8 +589,10 @@ export class KataClient {
       } catch (retryError) {
         // A failed retry tells nothing about the first try. When that one may have landed, its
         // outcome stands, so it stays unknown; a retry refused before it started does the same.
+        // Otherwise the retry's own reason is the one to report (such as a token that now acts as
+        // someone else), unless only a scope check refused it.
         if (isWrite(args) && !certainlyNotWritten(error)) throw error;
-        if (retryError instanceof KataError && retryError.kind === "refused") throw error;
+        if (retryError instanceof KataError && retryError.kind === "refused" && !retryError.notLaunched) throw error;
         throw retryError;
       }
       if (!configuredGodebug) this.connections.rememberDnsFallback(config);
@@ -622,7 +626,7 @@ export class KataClient {
     let actor: string | null;
     try { actor = tokenActorOf(statusSchema.parse(JSON.parse(result.stdout))); } catch (error) { return notLaunched(error instanceof KataError ? error : new KataError("failed", "kata status printed output in an unexpected shape")); }
     if (actor !== null && actor !== config.writeActor) {
-      throw new KataError("refused", `the Kata token now acts as ${actor}, not as ${config.writeActor} as shown`, null, null, { notLaunched: true });
+      throw new KataError("refused", `the Kata token now acts as ${actor}, not as ${config.writeActor} as shown`, null, ACTOR_MISMATCH, { notLaunched: true });
     }
   }
 
@@ -632,9 +636,14 @@ export class KataClient {
     await this.beforeLaunch?.();
     const env = this.env(config, dnsFallback);
     const executable = resolveExecutable(config.kata.executable, [], env.PATH);
-    // kata reads its credentials on every run (KATA_AUTH_TOKEN_FILE may change under it), so
-    // right before each write, with the same environment, Kata must confirm who it would record.
-    if (isWrite(args)) await this.confirmActor(config, executable, env, args[0] === "comment" ? args[1]! : args[2]!, signal);
+    if (isWrite(args)) {
+      // kata reads its credentials on every run (KATA_AUTH_TOKEN_FILE may change under it), so
+      // right before each write, with the same environment, Kata must confirm who it would
+      // record. The settings may change while it answers, so they are checked again after it,
+      // and the write spawns with no other wait in between.
+      await this.confirmActor(config, executable, env, args[0] === "comment" ? args[1]! : args[2]!, signal);
+      await this.beforeLaunch?.();
+    }
     let result;
     try {
       result = await runProcess(executable, args, { env, timeoutMs: config.kata.timeoutMs, signal });

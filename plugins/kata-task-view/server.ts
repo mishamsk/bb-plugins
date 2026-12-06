@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
 import { inheritedKataEnv, WriteScopes } from "./scope.ts";
-import { certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
+import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
 import { buildInitiatives, classifyThread, detailLinks, issueActivity, ItemBuilder, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
 import { missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
 
@@ -528,7 +528,8 @@ export default async function plugin(bb: BbPluginApi) {
     }
     const live = state.writer;
     if (!live || request.scope !== live.scope || request.actor !== live.actor || request.attentionKey !== live.attentionKey) {
-      // The page reads the item again, so it picks up the live writer.
+      // The page reads the item and asks the token's identity again, so it picks up the live writer.
+      identity = null;
       details.get(ref)?.clear();
       invalidate([detailTag(ref)]);
       const message = state.writesOff ? `Nothing was written. ${state.writesOff}`
@@ -571,6 +572,8 @@ export default async function plugin(bb: BbPluginApi) {
     };
     const stop = (step: Step, error: unknown): WriteResult => {
       const failure = failureOf(error);
+      // Kata would have recorded the step as someone else: the page asks the identity again.
+      if (error instanceof KataError && error.code === ACTOR_MISMATCH) identity = null;
       log(step, isIdempotencyMismatch(error) ? "idempotency mismatch" : failure.kind);
       // Kata already holds a different comment under this reply's key: an earlier send of this
       // reply was posted, with other text. This send posted nothing.
