@@ -62,16 +62,19 @@ table before it starts: the reads above, `meta get`, `status`, and these
 writes. Nothing else can run.
 
 **The actor.** Replies post as `writeActor`, passed to kata as one argument
-(Kata's own actor rules apply, so `Alice Smith` works). When the Kata token
+(`--as=<actor>`). Kata's own actor rule applies: anything but blank or
+`bootstrap` in any case, so `Alice Smith` and `-alice` work; an actor with
+spaces around it is refused. When the Kata token
 carries an identity, Kata records every write as the token's actor and ignores
 `--as`, so writes are on only when that identity is `writeActor`; otherwise the
 page says writes are off and names both. `kata status <ref> --json` reports the
 identity. The page asks it when it shows the item (again after a cache period or
 a refresh), and kata rereads its credentials on every run (a token file may
 change), so right before every comment and every clear, retries included, the
-plugin runs `kata status` again with the same environment. Unless Kata would
-record the step as the actor shown, that step and the rest are not launched,
-and the result says what was already written. When kata cannot say, writes are
+plugin runs `kata status` again with the same environment, then checks the
+write scope once more, and only then starts the step. Unless Kata would record
+the step as the actor shown and the scope is still live, that step and the rest
+are not launched, and the result says what was already written. When kata cannot say, writes are
 off. After each step the plugin also compares the author or actor in Kata's
 answer with the one shown: if Kata recorded someone else, the result says so
 (and Resolve stops before its next step). A success message names only the
@@ -81,7 +84,7 @@ actor Kata reported.
 
 1. `kata meta get <ref> --json`. If the item is no longer flagged, nothing is
    written.
-2. `kata comment <ref> --body=<text> --as <actor> --idempotency-key bb-ktv-<id> --json`
+2. `kata comment <ref> --body=<text> --as=<actor> --idempotency-key bb-ktv-<id> --json`
 
 **Resolve** first lists exactly what it will write and asks you to confirm. It
 then acts on exactly what the confirmation showed.
@@ -90,10 +93,10 @@ then acts on exactly what the confirmation showed.
    differs from what the page showed, nothing is written.
 2. The comment, as above. A comment does not change the item's revision R
    (checked against kata 0.24), so R still guards the next step.
-3. `kata meta unset <ref> <attentionKey> --if-match <R> --if-value=<value> --as <actor> --json`
+3. `kata meta unset <ref> <attentionKey> --if-match <R> --if-value=<value> --as=<actor> --json`
    returns R2. If anything changed the item since you opened it, including a
    new message under the same flag, this fails and nothing is cleared.
-4. `kata meta unset <ref> <attentionMessageKey> --if-match <R2> --if-value=<message> --as <actor> --json`,
+4. `kata meta unset <ref> <attentionMessageKey> --if-match <R2> --if-value=<message> --as=<actor> --json`,
    when there was a message.
 
 The `--if-value` guards send the values exactly as Kata stores them; the page
@@ -155,6 +158,10 @@ daemon, and that clocks are roughly right. Outside BB, it can be fooled by:
 - A jump of Kata's own clock: Kata may forget a key early, with the same effect.
 - Another daemon behind the same address (a restored or cloned one): writes
   under a live scope go to it.
+- A token file replaced in the moment between the `kata status` check and the
+  write it guards: Kata records that step as the new token's actor. The check
+  after each step reads the actor from Kata's answer and reports it truthfully,
+  and Resolve stops there.
 
 ## Settings
 
