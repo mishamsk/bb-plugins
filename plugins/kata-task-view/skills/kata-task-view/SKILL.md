@@ -53,9 +53,9 @@ once it is resolved another way.
 
 ## What the page writes
 
-Only on items flagged with one of `attentionValues`, and only when the plugin
-knows the actor Kata records: the Kata token's identity when it has one,
-otherwise `writeActor`. Writes run as that actor:
+Only on items flagged with one of `attentionValues`, and only when
+`writeActor` is set and Kata would record writes as that actor (a Kata token
+with another identity turns writes off). Writes run as that actor:
 
 - **Comment**: `kata comment <ref>` with the user's text.
 - **Resolve**: the comment, then `kata meta unset` of `attentionKey` and

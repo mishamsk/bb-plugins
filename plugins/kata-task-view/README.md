@@ -26,8 +26,8 @@ your grouping, toggles and density per browser. `j`/`k` or the arrow keys move
 between rows, Enter opens one, and Esc closes the detail.
 
 The page is read-only on Kata except for two writes on items that need you:
-**Comment** and **Resolve** (see [Writes](#writes)). Without an actor to write
-as (`writeActor`, or a Kata token with an identity) it writes nothing at all.
+**Comment** and **Resolve** (see [Writes](#writes)). Without `writeActor` it
+writes nothing at all.
 
 ## Data contract
 
@@ -56,22 +56,26 @@ nothing exists.
 ## Writes
 
 Comment and Resolve show only on items flagged with one of `attentionValues`,
-and only when `attentionKey` and `attentionValues` are set and the plugin knows
-the actor Kata will record. The plugin checks every kata call against a fixed
+and only when `writeActor`, `attentionKey` and `attentionValues` are set and
+Kata would record the writes as `writeActor`. The plugin checks every kata call against a fixed
 table before it starts: the reads above, `meta get`, `status`, and these
 writes. Nothing else can run.
 
-**The actor.** When the Kata token carries an identity, Kata records every write
-as the token's actor and ignores `--as`. So for each write scope the plugin asks
-`kata status <ref> --json` once: an actor reported by the daemon is the token's.
-Then that actor is the one shown and sent (as `--as` too), and a `writeActor`
-that differs turns writes off with a message naming both; leave `writeActor`
-empty or set it to the same actor. A token without an identity keeps `--as
-<writeActor>`. When kata cannot say, writes are off, and the page says why.
-After each step the plugin compares the author or actor in Kata's answer with
-the one shown: if Kata recorded someone else, the result says so (and Resolve
-stops before its next step). A success message names only the actor Kata
-reported.
+**The actor.** Replies post as `writeActor`, passed to kata as one argument
+(Kata's own actor rules apply, so `Alice Smith` works). When the Kata token
+carries an identity, Kata records every write as the token's actor and ignores
+`--as`, so writes are on only when that identity is `writeActor`; otherwise the
+page says writes are off and names both. `kata status <ref> --json` reports the
+identity. The page asks it when it shows the item (again after a cache period or
+a refresh), and kata rereads its credentials on every run (a token file may
+change), so right before every comment and every clear, retries included, the
+plugin runs `kata status` again with the same environment. Unless Kata would
+record the step as the actor shown, that step and the rest are not launched,
+and the result says what was already written. When kata cannot say, writes are
+off. After each step the plugin also compares the author or actor in Kata's
+answer with the one shown: if Kata recorded someone else, the result says so
+(and Resolve stops before its next step). A success message names only the
+actor Kata reported.
 
 **Comment**
 
@@ -175,7 +179,7 @@ initiative shows its own until its settings are set.
 | `attentionKey`, `attentionValues`, `attentionMessageKey` | | Attention key, comma-separated values that count as blocked, and the reason key. The only keys Resolve clears. |
 | `somedayKey` | | Key that parks an item. |
 | `recentDays` | 7 | Window for Recent, the closed toggle and Activity (1–30). |
-| `writeActor` | | Kata actor that writes run as (`--as`). A Kata token with an identity overrides `--as`: leave this empty or set it to the token's actor. Empty, with a token without an identity, keeps the page read-only. |
+| `writeActor` | | Kata actor that writes run as (`--as`). Empty keeps the page read-only. When the Kata token carries an identity, it must be this actor, or writes stay off. |
 
 ```sh
 P=kata-task-view
@@ -213,8 +217,8 @@ connecting", the call is retried once with `GODEBUG=netdns=go`, and that
 fallback is kept for the connection until the plugin reloads; a `GODEBUG` in
 `kataEnv` always wins. The retry is safe for writes: kata had not reached the
 daemon. A failure that kata marks "mutation result may be unknown" is never
-retried. When a write's retry is refused before it starts (its scope is no
-longer live), the first try's outcome stands, so an unknown one stays unknown. kata does not inherit identity variables (`KATA_ACTOR`,
+retried. When a write's first try may have landed and its retry fails or is
+refused, the first try's outcome stands, so it stays unknown. kata does not inherit identity variables (`KATA_ACTOR`,
 `KATA_AUTHOR`, `KATA_TEAMMATE` and the like) from the plugin host; `kataEnv`
 can still set them. `kataAuthToken`, `kataEnv` and other credentials in kata's environment
 are removed from any error text the page shows or the plugin logs. A value
