@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
-import { certainlyNotWritten, KataClient, KataConnections, KataError, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
+import { certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
 import { buildInitiatives, classifyThread, detailLinks, issueActivity, ItemBuilder, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
 import { missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
 
@@ -456,7 +456,19 @@ export default async function plugin(bb: BbPluginApi) {
     if (!writesEnabled(config)) {
       return { status: "error", step: null, posted: "no", message: "Writes are off: set writeActor, attentionKey and attentionValues.", fresh: null };
     }
-    const kata = new KataClient(config, kataConnections);
+    /** Raised by the launch check below, before kata starts, so that step certainly did not run. */
+    const settingsChanged = new KataError("refused", "the settings changed during the write");
+    // Writes wait in kata's shared queue behind reads. Right before each kata process starts
+    // (retries included), the write's settings must still be current, with writes still on and
+    // the same actor; otherwise nothing more is sent.
+    const kata = new KataClient(config, kataConnections, {
+      beforeLaunch: async () => {
+        if (!isCurrent(run)) throw settingsChanged;
+        const now = await readConfig();
+        if (!isCurrent(run) || !writesEnabled(now) || now.writeActor !== config.writeActor) throw settingsChanged;
+      },
+    });
+    /** Trimmed for display and for comparing with what the page showed; guards use the raw values. */
     const freshOf = (meta: { revision: number; metadata: Record<string, string> }) => ({
       revision: meta.revision,
       attention: meta.metadata[config.attentionKey]?.trim() || null,
@@ -480,7 +492,15 @@ export default async function plugin(bb: BbPluginApi) {
     };
     const stop = (step: Step, error: unknown): WriteResult => {
       const failure = failureOf(error);
-      log(step, failure.kind);
+      log(step, isIdempotencyMismatch(error) ? "idempotency mismatch" : failure.kind);
+      // Kata already holds a different comment under this reply's key: an earlier send of this
+      // reply was posted, with other text. This send posted nothing.
+      if (step === "comment" && isIdempotencyMismatch(error)) {
+        return {
+          status: "error", step, posted: "no", mismatch: true, fresh,
+          message: "Kata already has an earlier version of this reply, sent under the same request, so that version was posted and this one was not. Reload and check the comments, then start a new reply if you still need to.",
+        };
+      }
       // A write Kata may have received is never reported as not written.
       if (!certainlyNotWritten(error)) {
         return { status: "unknown", step, posted: step === "comment" ? "unknown" : "yes", message: summary(step, true, null), fresh };
@@ -493,8 +513,6 @@ export default async function plugin(bb: BbPluginApi) {
       }
       return { status: "partial", step, posted: "yes", message: summary(step, false, reason), fresh };
     };
-    /** Raised before the next step starts, so that step certainly did not run. */
-    const settingsChanged = new KataError("refused", "the settings changed during the write");
     try {
       let meta;
       try { meta = await kata.meta(ref); } catch (error) {
@@ -504,6 +522,8 @@ export default async function plugin(bb: BbPluginApi) {
       fresh = freshOf(meta);
       const value = fresh.attention;
       const message = fresh.attentionMessage;
+      const rawValue = meta.metadata[config.attentionKey]!;
+      const rawMessage = config.attentionMessageKey ? meta.metadata[config.attentionMessageKey] : undefined;
       if (!value || !config.attentionValues.includes(value)) {
         log("preflight", "not flagged");
         return { status: "conflict", step: "preflight", posted: "no", message: "The item changed: it no longer needs attention. Nothing was written.", fresh };
@@ -513,7 +533,6 @@ export default async function plugin(bb: BbPluginApi) {
         return { status: "conflict", step: "preflight", posted: "no", message: "The item changed since it was read. Nothing was written; review it and try again.", fresh };
       }
       if (request.kind === "resolve") planned = ["comment", "attention", ...message && config.attentionMessageKey ? ["message" as const] : []];
-      if (!isCurrent(run)) return stop("comment", settingsChanged);
 
       try { await kata.comment(ref, request.body, request.requestId); } catch (error) { return stop("comment", error); }
       done.push("comment");
@@ -527,16 +546,14 @@ export default async function plugin(bb: BbPluginApi) {
       // version to bump the revision on a comment, this unset would fail as a conflict and the
       // result would be partial; a clear is never unguarded. Each unset also names the value it
       // clears, and the message unset runs only at the revision the first unset returned.
-      if (!isCurrent(run)) return stop("attention", settingsChanged);
       let revision: number | null;
-      try { revision = await kata.unset(ref, config.attentionKey, meta.revision, value); } catch (error) { return stop("attention", error); }
+      try { revision = await kata.unset(ref, config.attentionKey, meta.revision, rawValue); } catch (error) { return stop("attention", error); }
       done.push("attention");
       log("attention", "cleared");
       fresh = { revision: revision ?? fresh.revision, attention: null, attentionMessage: message };
       if (planned.includes("message")) {
-        if (!isCurrent(run)) return stop("message", settingsChanged);
         if (revision === null) return stop("message", new KataError("refused", "Kata did not report the revision to guard the message with"));
-        try { revision = await kata.unset(ref, config.attentionMessageKey, revision, message!); } catch (error) { return stop("message", error); }
+        try { revision = await kata.unset(ref, config.attentionMessageKey, revision, rawMessage!); } catch (error) { return stop("message", error); }
         done.push("message");
         log("message", "cleared");
         fresh = { revision: revision ?? fresh.revision, attention: null, attentionMessage: null };

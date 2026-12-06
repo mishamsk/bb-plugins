@@ -76,12 +76,21 @@ above, `meta get`, and these writes. Nothing else can run.
 4. `kata meta unset <ref> <attentionMessageKey> --if-match <R2> --if-value=<message> --as <writeActor> --json`,
    when there was a message.
 
+The `--if-value` guards send the values exactly as Kata stores them; the page
+trims them only for display.
+
 A Kata conflict (exit 5) means the item changed. Before the comment, nothing is
 written; after it, the result names each step: what was written, what was not,
 and what is not known. When Kata may have received a write but did not answer
 (a timeout after connecting, a dropped connection, output that cannot be read),
 the outcome is reported as unknown, never as not written; only a refused
-connection or a timeout while connecting counts as nothing sent.
+connection or a timeout while connecting counts as nothing sent, and never when
+kata's diagnostic says "mutation result may be unknown".
+
+Writes wait in the same queue as reads. Right before each kata process starts,
+retries included, the write checks that the settings have not changed, that
+writes are still on and that the actor is the same; otherwise nothing more is
+sent.
 
 Each reply draft has one idempotency key. Retries reuse it, so Kata posts a
 draft at most once; it changes only when you edit the text after a send that
@@ -150,10 +159,14 @@ limit unless `kataEnv` sets it. When kata fails with "timed out while
 connecting", the call is retried once with `GODEBUG=netdns=go`, and that
 fallback is kept for the connection until the plugin reloads; a `GODEBUG` in
 `kataEnv` always wins. The retry is safe for writes: kata had not reached the
-daemon. `kataAuthToken`, `kataEnv` and other credentials in kata's environment
+daemon. A failure that kata marks "mutation result may be unknown" is never
+retried. kata does not inherit identity variables (`KATA_ACTOR`,
+`KATA_AUTHOR`, `KATA_TEAMMATE` and the like) from the plugin host; `kataEnv`
+can still set them. `kataAuthToken`, `kataEnv` and other credentials in kata's environment
 are removed from any error text the page shows or the plugin logs. A value
 shorter than 4 characters cannot be removed safely, so when one appears in an
-error the text is dropped and only the kind of error and the command remain.
+error the text is dropped and only the kind of error, the command and kata's
+fixed phrases about whether anything was sent remain.
 
 When Kata is unreachable, each list keeps its last complete copy and the page
 says how old it is. Copies are tied to the settings they were read with.

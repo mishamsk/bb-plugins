@@ -18,6 +18,11 @@ if (env.FAKE_KATA_LEAK) {
 }
 if (env.KATA_SERVER !== "https://kata.example" || env.KATA_DAEMON) fail(7, "daemon_unavailable", "no explicit daemon");
 if (env.FAKE_KATA_DOWN_FILE && existsSync(env.FAKE_KATA_DOWN_FILE)) fail(7, "daemon_unavailable", "selected daemon refused the connection");
+// With the slow file, `ready` holds kata's queue until the file is removed (at most 10s).
+if (args[0] === "ready" && env.FAKE_KATA_SLOW_FILE) {
+  const until = Date.now() + 10_000;
+  while (existsSync(env.FAKE_KATA_SLOW_FILE) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+}
 
 const now = Date.now();
 const daysAgo = days => new Date(now - days * 86_400_000).toISOString();
@@ -82,6 +87,8 @@ if (words === "projects list") {
   writeState(state);
   // The write lands, but the answer is lost on the way back.
   if (env.FAKE_KATA_LOST_FILE && existsSync(env.FAKE_KATA_LOST_FILE)) fail(7, "daemon_unavailable", "timed out awaiting response headers");
+  // kata's wording when a connect-phase timeout may still have delivered the mutation.
+  if (env.FAKE_KATA_MAYBE_FILE && existsSync(env.FAKE_KATA_MAYBE_FILE)) fail(7, "daemon_unavailable", "kata timed out while connecting to the daemon; mutation result may be unknown");
   print({ revision: state.revision });
 } else if (args[0] === "comment") {
   // Like Kata, a comment leaves the issue's revision as it was. With the race file, another
@@ -92,6 +99,14 @@ if (words === "projects list") {
     state.revision += 1;
     writeState(state);
   }
+  // Kata keeps a receipt per idempotency key: the same body returns the original comment, a
+  // different body is refused.
+  const key = flag("--idempotency-key");
+  const body = args.find(arg => arg.startsWith("--body="))?.slice("--body=".length);
+  const state = readState();
+  const receipts = state.receipts ?? {};
+  if (key in receipts && receipts[key] !== body) fail(5, "idempotency_mismatch", "idempotency key was used with a different request");
+  writeState({ ...state, receipts: { ...receipts, [key]: body } });
   print({ comment: { author: flag("--as") } });
 } else if (args[0] === "show") {
   const ref = args[1];

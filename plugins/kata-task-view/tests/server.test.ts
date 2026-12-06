@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
@@ -18,7 +19,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
     pluginId: "kata-task-view",
     settings: {
       kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example",
-      kataEnv: `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}`,
+      kataEnv: `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}`,
       excludedProjects: "plans", excludedLabels: "scratch", initiativeProject: "plans", initiativeLabel: "initiative",
       laneKey: "lane", initiativeLaneValues: "now,next", threadKey: "thread",
       attentionKey: "attention", attentionValues: "needs-help,stuck", attentionMessageKey: "attention_msg", somedayKey: "someday",
@@ -124,10 +125,50 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
     "Comment posted; whether the attention was cleared is not known; message not cleared. Reload to check."]);
   assert.deepEqual(writesSince(before), ["comment acme#a1 --body=Done. --as", "meta unset acme#a1 attention"]);
 
+  // Regression: when Kata's diagnostic says the mutation may have landed, the outcome stays
+  // unknown and the connect-timeout retry does not run.
+  flag(60);
+  writeFileSync(join(dir, "maybe"), "");
+  before = logLines(kataLog).length;
+  const maybe = await resolve(60, "req-0007");
+  rmSync(join(dir, "maybe"));
+  assert.deepEqual([maybe.status, maybe.step, maybe.posted], ["unknown", "attention", "yes"]);
+  assert.deepEqual(writesSince(before), ["comment acme#a1 --body=Done. --as", "meta unset acme#a1 attention"]);
+
+  // Regression: the guards send Kata's raw values; trimming is only for display and comparison.
+  writeFileSync(join(dir, "state.json"), JSON.stringify({ revision: 70, metadata: { attention: "stuck", attention_msg: "Waiting on access  " } }));
+  before = logLines(kataLog).length;
+  assert.equal((await resolve(70, "req-0008")).status, "ok");
+  assert.deepEqual(logLines(kataLog).slice(before).map(entry => entry.args).filter(isWrite).at(-1),
+    ["meta", "unset", "acme#a1", "attention_msg", "--if-match", "71", "--if-value=Waiting on access  ", "--as", "tester", "--json"]);
+
+  // Regression: other text under a key Kata already holds is reported as such, not as a change.
+  flag(80);
+  assert.equal((await call("comment", { ref: "acme#a1", body: "First.", requestId: "req-0009" })).status, "ok");
+  const mismatch = await call("comment", { ref: "acme#a1", body: "Second.", requestId: "req-0009" });
+  assert.deepEqual([mismatch.status, mismatch.posted, mismatch.mismatch], ["error", "no", true]);
+  assert.equal((await call("comment", { ref: "acme#a1", body: "First.", requestId: "req-0009" })).status, "ok");
+
+  // Regression: a write queued behind a slow read does not launch once writes are turned off.
+  writeFileSync(join(dir, "slow"), "");
+  before = logLines(kataLog).length;
+  const held = view("ready", { refresh: true }).catch(() => null);
+  while (!logLines(kataLog).slice(before).some(entry => entry.args[0] === "ready")) await delay(10);
+  const queued = call("comment", { ref: "acme#a1", body: "Late.", requestId: "req-0010" });
+  await delay(100);
+  await harness.behavior.setSettings({ writeActor: null });
+  rmSync(join(dir, "slow"));
+  const late = await queued;
+  await held;
+  assert.deepEqual([late.status, late.posted], ["error", "no"]);
+  assert.equal(logLines(kataLog).some(entry => entry.args.includes("bb-ktv-req-0010")), false);
+  await harness.behavior.setSettings({ writeActor: "tester" });
+
   // Kata going down keeps the last good data, marked stale.
+  const good = await view("blocked", { refresh: true });
   writeFileSync(join(dir, "kata-down"), "");
   const stale = await view("blocked", { refresh: true });
-  assert.deepEqual([stale.state, stale.error?.kind, stale.items.length], ["stale", "daemon_unavailable", 1]);
+  assert.deepEqual([stale.state, stale.error?.kind, stale.items.length], ["stale", "daemon_unavailable", good.items.length]);
 
   // Every kata call was one of the allowed reads or writes, and every write ran as the write actor.
   const allowed = new Set(["list", "ready", "show", "projects list", "audit closes", "digest", "meta get", "comment", "meta unset"]);

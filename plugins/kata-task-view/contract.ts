@@ -131,6 +131,8 @@ export const writeResultSchema = z.object({
   /** Whether the comment reached Kata; `unknown` when Kata did not answer the comment itself. */
   posted: z.enum(["yes", "no", "unknown"]),
   message: z.string(),
+  /** Kata already holds a different comment under this request id: an earlier version was posted. */
+  mismatch: z.literal(true).optional(),
   /** The item's attention as last read from Kata, when it was read. */
   fresh: z.object({ revision: z.number(), attention: z.string().nullable(), attentionMessage: z.string().nullable() }).strict().nullable(),
 }).strict();
