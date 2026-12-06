@@ -66,7 +66,8 @@ above, `meta get`, and these writes. Nothing else can run.
    written.
 2. `kata comment <ref> --body=<text> --as <writeActor> --idempotency-key bb-ktv-<id> --json`
 
-**Resolve** first lists exactly what it will write and asks you to confirm.
+**Resolve** first lists exactly what it will write and asks you to confirm. It
+then acts on exactly what the confirmation showed.
 
 1. `kata meta get <ref> --json`. If the revision, attention value or message
    differs from what the page showed, nothing is written.
@@ -85,28 +86,39 @@ A Kata conflict (exit 5) means the item changed. Before the comment, nothing is
 written; after it, the result names each step: what was written, what was not,
 and what is not known. When Kata may have received a write but did not answer
 (a timeout after connecting, a dropped connection, output that cannot be read),
-the outcome is reported as unknown, never as not written; only a refused
-connection or a timeout while connecting counts as nothing sent, and never when
-kata's diagnostic says "mutation result may be unknown". The outcome is read from
-kata's raw output before anything is redacted: from its error envelope's code
-and message when kata printed one, otherwise from its last three lines.
+the outcome is reported as unknown, never as not written. Only kata's error
+envelope can show that nothing was sent: a refused connection, a timeout while
+connecting, or an error Kata answered with, and never when it says "mutation
+result may be unknown". Plain-text output without the envelope stays unknown.
+The outcome is read from kata's raw output before anything is redacted. The
+envelope is the last line, or block through the end, that parses as a JSON
+object with an `error` object, so a brace in an earlier line cannot hide it.
 
-Every item detail carries a write scope (`writeScope`): a random value the
-plugin keeps in memory. Comment and Resolve send back the scope of the detail
-read they act on, and a write under any other scope writes nothing. The plugin
-issues a new scope when it starts, when a setting that decides where, as whom
-or on what writes land changes (`kataServer`, `kataAuthToken`, `kataEnv`,
-`kataExecutable`, `writeActor`, the attention keys and values), and once a
-scope is six days old; display settings such as `recentDays` keep it. Writes
+Every item detail carries its `writer`: a write scope (a random value the
+plugin keeps in memory), the actor and the attention keys a write would use.
+The composer and the Resolve confirmation show these from the same detail read
+as the item, never from the list. Comment and Resolve send back the scope, actor
+and attention key they showed; if any differs from the live ones, nothing is
+written and the page reads the item again. An open confirmation closes, saying
+why, when a newer read brings another scope, actor, key or item state. The
+plugin issues a new scope when it starts, when a setting that decides where, as
+whom or on what writes land changes (`kataServer`, `kataAuthToken`, `kataEnv`,
+`kataExecutable`, `writeActor`, the attention keys and values, or the
+`KATA_*` environment kata inherits), once a scope is three days old by either
+the wall clock or a monotonic clock, and when the wall clock jumps back more
+than a minute. Display settings such as `recentDays` keep the scope. Writes
 wait in the same queue as reads; right before each kata process starts, retries
-included, the write checks again that its scope is still current.
+included, the write checks again that its scope is still live. A display
+setting changed meanwhile does not stop it.
 
 Each reply draft has one request id. Kata's idempotency key is derived from the
 scope and the request id, so retries under the same scope post a draft at most
-once, and as a scope lives at most six days, Kata's seven-day memory of a key
-always covers them. A request id reused under a new scope is a new comment. The
-id changes only when you edit the text after a send that certainly posted
-nothing. Once the comment is posted the draft is consumed and the box starts
+once, and as a scope lives at most three days, Kata's seven-day memory of a key
+covers them with four days to spare for clock skew. A request id reused under a
+new scope is a new comment. A draft is bound to the scope it was started under:
+under a new one it is not sent until you keep it for the new settings (as a new
+request) or discard it. The id changes only when you edit the text after a send
+that certainly posted nothing. Once the comment is posted the draft is consumed and the box starts
 empty. When a reply's outcome is unknown and its scope has since been replaced,
 or Kata says it already holds an earlier version of the reply under the key
 (`idempotency_mismatch`), the page asks you to check the comments and then
@@ -183,7 +195,8 @@ shorter than 4 characters cannot be removed safely, so when one appears in an
 error the text is dropped and only the kind of error, the command and kata's
 fixed phrases about whether anything was sent remain. This applies only to
 kata's own output; the plugin's own messages, such as where kata was not
-found, always show, with configured secrets still removed.
+found, always show, with every configured secret removed however short:
+`kataAuthToken` (even when `kataEnv` overrides it) and every `kataEnv` value.
 
 When Kata is unreachable, each list keeps its last complete copy and the page
 says how old it is. Copies are tied to the settings they were read with and to the version of

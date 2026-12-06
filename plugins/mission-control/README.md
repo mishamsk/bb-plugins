@@ -38,8 +38,11 @@ the bb server, and their values are removed from any error text the page shows
 or the plugin logs. A value shorter than 4 characters cannot be removed safely,
 so when one appears in a kata error the text is dropped and only the kind of
 error, the command and kata's fixed connection phrases remain. The plugin's
-own messages, such as where kata was not found, always show, with configured
-secrets still removed.
+own messages, such as where kata was not found, always show, with every
+configured secret removed however short: `kataAuthToken` (even when `kataEnv`
+overrides it) and every `kataEnv` value. kata's error envelope is the last
+line, or block through the end, that parses as a JSON object with an `error`
+object, so a brace in an earlier line cannot hide it.
 
 ## Data contract
 
