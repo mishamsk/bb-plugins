@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KataClient, KataConnections, KataError } from "../kata.ts";
 import { parseConfig } from "../settings.ts";
@@ -14,6 +17,25 @@ test("kata diagnostics never keep any part of an inherited token", async () => {
     const error = await new KataClient(config, new KataConnections()).list({ project: "acme" }).catch((caught: unknown) => caught);
     assert.ok(error instanceof KataError);
     assert.ok(!error.message.includes(token.slice(0, 6)), error.message);
+  } finally {
+    delete process.env.KATA_AUTH_TOKEN;
+  }
+});
+
+test("a diagnostic holding a secret too short to redact is dropped, keeping kata's connect phrase", async () => {
+  process.env.KATA_AUTH_TOKEN = "q7z";
+  try {
+    const leak = parseConfig({ kataExecutable: fakeKata, kataServer: "https://kata.example", kataEnv: "FAKE_KATA_LEAK=1" });
+    const error = await new KataClient(leak, new KataConnections()).list({ project: "acme" }).catch((caught: unknown) => caught);
+    assert.ok(error instanceof KataError && error.kind === "failed");
+    assert.equal(error.message, "kata list failed; its diagnostic was withheld because it may contain a credential too short to redact");
+
+    // The withheld connect timeout still triggers the DNS retry, which succeeds.
+    const log = join(mkdtempSync(join(tmpdir(), "mission-control-")), "kata.log");
+    const dns = parseConfig({ kataExecutable: fakeKata, kataServer: "https://kata.example", kataEnv: `FAKE_KATA_DNS=leak; FAKE_KATA_LOG=${log}` });
+    const list = await new KataClient(dns, new KataConnections()).list({ project: "acme", meta: ["lane=next"] });
+    assert.ok(list.issues.length > 0);
+    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).godebug), [null, "netdns=go"]);
   } finally {
     delete process.env.KATA_AUTH_TOKEN;
   }

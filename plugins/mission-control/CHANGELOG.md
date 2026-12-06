@@ -5,6 +5,7 @@
 Author: @mishamsk
 
 - Link each Now initiative's child-task bar, and a new "Tasks →" link on Now rows and Next cards, to that initiative in the Kata task view when that plugin is installed.
+- Drop a kata error's text when it holds a secret too short to redact, keeping the error kind, the command and kata's connection phrases, so the DNS retry still works.
 
 ## 0.2.0
 

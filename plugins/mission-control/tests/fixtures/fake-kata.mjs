@@ -17,7 +17,8 @@ if (env.FAKE_KATA_LEAK) {
 }
 if (env.KATA_SERVER !== "https://kata.example" || env.KATA_DAEMON) fail("no explicit daemon");
 if (env.FAKE_KATA_DOWN_FILE && existsSync(env.FAKE_KATA_DOWN_FILE)) fail("selected daemon refused the connection");
-if (env.FAKE_KATA_DNS && !(env.GODEBUG ?? "").includes("netdns=go")) fail("selected daemon timed out while connecting");
+// FAKE_KATA_DNS=leak also prints the token, as a diagnostic that must be withheld.
+if (env.FAKE_KATA_DNS && !(env.GODEBUG ?? "").includes("netdns=go")) fail(`selected daemon timed out while connecting${env.FAKE_KATA_DNS === "leak" ? ` token=${env.KATA_AUTH_TOKEN}` : ""}`);
 
 const issue = (ref, fields = {}) => ({
   qualified_id: ref, short_id: ref.split("#")[1], title: `Initiative ${ref.split("#")[1]}`, status: "open",

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { KataErrorKind } from "./contract.ts";
-import { effectiveSecrets, ExecutableMissingError, redact, resolveExecutable, runProcess } from "./exec.ts";
+import { effectiveSecrets, ExecutableMissingError, holdsShortSecret, redact, resolveExecutable, runProcess } from "./exec.ts";
 import type { Config } from "./settings.ts";
 
 const peerSchema = z.object({
@@ -219,11 +219,11 @@ export class KataClient {
       if (!(error instanceof Error)) throw error;
       const secrets = effectiveSecrets(this.env(config, false), config.kata.env);
       let failure: KataError;
-      if (error instanceof KataError) failure = new KataError(error.kind, redact(error.message, secrets));
+      if (error instanceof KataError) failure = new KataError(error.kind, scrub(error.message, secrets, args));
       else if (signal?.aborted && (signal.reason as Error | undefined)?.name === "TimeoutError") {
         failure = new KataError("daemon_unavailable", "Kata did not finish reading the board in time");
       } else if (error.name === "AbortError" || signal?.aborted) throw error;
-      else failure = new KataError("failed", redact(error.message, secrets));
+      else failure = new KataError("failed", scrub(error.message, secrets, args));
       // Once Kata is unavailable, the rest of the run does not wait for it again.
       if (failure.kind === "daemon_unavailable") this.down = failure;
       throw failure;
@@ -267,7 +267,12 @@ export class KataClient {
     if (result.timedOut) throw new KataError("daemon_unavailable", `kata did not answer within ${Math.round(config.kata.timeoutMs / 1000)}s`);
     if (result.truncated) throw new KataError("failed", `kata ${args[0]} output was too large or incomplete`);
     // Only diagnostics are redacted, before anything shortens them; parsed output stays as printed.
-    if (result.code !== 0) throw kataFailure(result.code, redact(result.stderr || result.stdout, effectiveSecrets(env, config.kata.env)));
+    if (result.code !== 0) {
+      const diagnostic = result.stderr || result.stdout;
+      const secrets = effectiveSecrets(env, config.kata.env);
+      if (holdsShortSecret(diagnostic, secrets)) throw new KataError(kataFailure(result.code, diagnostic).kind, withheld(args, diagnostic));
+      throw kataFailure(result.code, redact(diagnostic, secrets));
+    }
     try {
       return JSON.parse(result.stdout);
     } catch {
@@ -288,6 +293,21 @@ export function connectSeconds(timeoutMs: number): number {
 }
 
 /** Map kata's error envelope (`{"error":{code,message,exit_code}}` on stderr) to a KataError. */
+/** The kata command, without its values. */
+const commandOf = (args: readonly string[]) => (["meta", "audit", "projects"].includes(args[0]!) ? args.slice(0, 2) : args.slice(0, 1)).join(" ");
+/**
+ * What is left of a diagnostic that holds a secret too short to redact: the command, and kata's
+ * fixed phrases that decide the DNS retry and say whether anything was sent.
+ */
+const withheld = (args: readonly string[], diagnostic: string) => {
+  const phrases = [/timed out while connecting/i.test(diagnostic) ? "timed out while connecting" : null,
+    /connection refused|refused the connection/i.test(diagnostic) ? "connection refused" : null,
+    /mutation result may be unknown/i.test(diagnostic) ? "mutation result may be unknown" : null].filter(Boolean);
+  return `kata ${commandOf(args)} failed${phrases.length ? ` (${phrases.join("; ")})` : ""}; its diagnostic was withheld because it may contain a credential too short to redact`;
+};
+/** Redact a diagnostic, or drop it when it holds a secret too short to redact. */
+const scrub = (text: string, secrets: string[], args: readonly string[]) => holdsShortSecret(text, secrets) ? withheld(args, text) : redact(text, secrets);
+
 export function kataFailure(code: number | null, output: string): KataError {
   let message = output.trim().split("\n").slice(-3).join(" ").slice(0, 400) || `kata exited with ${code}`;
   let kind: KataErrorKind = code === 7 ? "daemon_unavailable" : "failed";
