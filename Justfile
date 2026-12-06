@@ -15,8 +15,9 @@ build plugin="": (_each plugin "npm run build")
 # Sync a plugin's SDK pin to the installed BB and refresh its dependencies.
 types plugin: (_each plugin "bb plugin types && npm install --include=dev")
 
-# Install a plugin from this checkout.
-install plugin: (build plugin)
+# Install a plugin from this checkout, with its dependencies refreshed first (the shared
+# packages/ code is linked as one).
+install plugin: (deps plugin) (build plugin)
     bb plugin install path:. --plugin {{ quote(plugin) }} --yes
 
 # Validate public marketplace listings.

@@ -195,10 +195,17 @@ export type DiskUsage = z.infer<typeof diskUsageSchema>;
 /** `null` (what `bb plugin rpc call` sends without an input file) reads the cache. */
 const refreshInput = z.object({ refresh: z.boolean().default(false) }).strict().nullable().transform(value => value ?? { refresh: false });
 
+/**
+ * The board's input. `fresh` (with `refresh`): a read that starts after any read already in
+ * flight instead of joining it, so it sees what changed before it was asked, such as a reply.
+ */
+const snapshotInput = z.object({ refresh: z.boolean().default(false), fresh: z.boolean().default(false) }).strict().nullable()
+  .transform(value => value ?? { refresh: false, fresh: false });
+
 export const rpcContract = defineRpcContract({
   missionSnapshot: {
     experimental_description: "Kata initiatives in Now and Next with their coordinators, blocked work and counters.",
-    input: refreshInput,
+    input: snapshotInput,
     output: missionSnapshotSchema,
     tags: () => [tags.snapshot],
   },

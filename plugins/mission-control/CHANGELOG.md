@@ -8,6 +8,10 @@ Author: @mishamsk
 - Share the card's UI and its drafts with the Kata task view (`packages/decision-card`): a draft typed in the modal survives closing it, and shows in the task view too.
 - When the task view cannot reply, the button reads **Review card** and the modal is read-only; without the task view it shows the board's copy of the question and says why.
 - Drop the Kata website link from each card's ref. The modal keeps only a small, labelled **Open in Kata web UI ↗**, beside **Open in Tasks**.
+- The modal replies only when the task view says it can reply now and the card's read has a writer; otherwise it is read-only and says why. A failed read again keeps the card shown with Retry and Reply off until a read succeeds. Focus and Esc belong to the modal only while you are in it, never to bb's own overlays. After a reply that took the card off the board, focus goes to Needs you.
+- After a reply the board reads Kata with a new read (`missionSnapshot` takes `fresh: true`) instead of joining one that started before the reply.
+- Open a Kata item under Blocked in the Kata task view's detail, inside bb, when that plugin is installed, with a small **Kata web UI ↗** beside it; without it, the ref still opens Kata's web UI.
+- `just install` refreshes the plugin's dependencies before building, which links the shared card code.
 
 ## 0.3.0
 

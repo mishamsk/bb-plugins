@@ -16,6 +16,12 @@ key, so both plugins' bundles share it: a reply started in one page shows in
 the other with the same request id. Change the key when `WriteEntry` changes
 shape.
 
+**Reinstall both plugins whenever this package changes.** Both bundles share
+one draft store per page, and the store's key names only its shape, not its
+rules: a fix here installed into one plugin leaves the other applying the old
+rules to the same drafts. `just install <plugin>` refreshes the link
+(`just deps`) before it builds.
+
 It is source only, with no dependencies: `react` and `@get-bb/plugin-sdk/app`
 come from bb at runtime, and each plugin's `tsconfig.json` sets
 `preserveSymlinks` so `tsc` resolves their types from the plugin. The task

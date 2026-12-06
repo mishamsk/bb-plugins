@@ -6,7 +6,7 @@ Author: @mishamsk
 
 - Give an open item's detail the room on every tab: from 900px the list becomes a 22rem column on the left (24rem from 1200px) and the detail takes the rest, its text kept to a readable width. A narrower page still shows the detail as a full sheet.
 - Label the detail's Kata link **Kata web UI ↗**, with a tooltip saying it opens Kata's own web UI in the browser.
-- Move the decision card's UI (question, options, links, reply box, Reply: finish, the draft checks and the result) and the reply drafts into shared code (`packages/decision-card`) that Mission control's card modal uses too. Its replies go through this plugin's `reply` RPC, unchanged; drafts are shared per page, so a reply started in either page shows in the other with the same request. The RPC contract, the answer line and the idempotency rules are unchanged.
+- Move the decision card's UI (question, options, links, reply box, Reply: finish, the draft checks and the result) and the reply drafts into shared code (`packages/decision-card`) that Mission control's card modal uses too. Its replies go through this plugin's `reply` RPC, unchanged; drafts are shared per page, so a reply started in either page shows in the other with the same request. The RPC contract, the answer line and the idempotency rules are unchanged. `just install` now refreshes dependencies first, which links the shared code; reinstall both plugins whenever it changes.
 
 ## 0.2.0
 

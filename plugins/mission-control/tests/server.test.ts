@@ -316,6 +316,22 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   // The queued read never started Kata with the old settings.
   assert.equal(logLines(kataLog).filter(call => call.args.includes("draft")).length, 1);
 
+  // A fresh read (after a reply) never joins a forced read already running: it starts its own
+  // Kata reads once that one is done. A plain forced read still joins it.
+  const kataCalls = () => logLines(kataLog).length;
+  let before = kataCalls();
+  await harness.behavior.callRpc("missionSnapshot", { refresh: true });
+  const oneRead = kataCalls() - before;
+  assert.ok(oneRead > 0);
+  writeFileSync(join(dir, "kata-slow"), "");
+  before = kataCalls();
+  await Promise.all([harness.behavior.callRpc("missionSnapshot", { refresh: true }), harness.behavior.callRpc("missionSnapshot", { refresh: true })]);
+  assert.equal(kataCalls() - before, oneRead);
+  before = kataCalls();
+  await Promise.all([harness.behavior.callRpc("missionSnapshot", { refresh: true }), harness.behavior.callRpc("missionSnapshot", { refresh: true, fresh: true })]);
+  assert.equal(kataCalls() - before, 2 * oneRead);
+  rmSync(join(dir, "kata-slow"));
+
   // Kata going down keeps the last good board, marked stale.
   writeFileSync(join(dir, "kata-down"), "");
   const stale = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;

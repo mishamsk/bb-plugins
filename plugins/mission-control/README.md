@@ -30,7 +30,10 @@ One page in BB's navigation for what is in flight and what needs you:
 
 When the [Kata task view](../kata-task-view) plugin is installed, each Now
 initiative's child-task bar and its **Tasks →** link, and the **Tasks →** link
-on each Next card, open that initiative's tasks there.
+on each Next card, open that initiative's tasks there, and a Kata item under
+Blocked opens its detail there (its ref), with a small **Kata web UI ↗**
+beside it for Kata's own web UI. Without the task view the ref opens Kata's
+web UI.
 
 Each widget loads on its own, so a slow Kata or Rex call never holds up the
 rest. The refresh button in the header reloads everything; each disk card also
@@ -121,10 +124,16 @@ reply started in the modal shows, with the same request, in the task view
 too.
 
 The button reads **Review & reply** when the task view says it can reply now
-(its `replyStatus`: writes on, decision cards set up). That check covers the
-task view's settings, not each card: a card it still cannot answer (an
-unreadable round, a token recorded as another actor) says why in the modal.
-Otherwise the button reads **Review card** and the modal is read-only. Without
+(its `replyStatus`: writes on, decision cards set up). The modal replies only
+then, and only when the card's own read has a writer: a card the task view
+still cannot answer (an unreadable round, a token recorded as another actor)
+says why in the modal. Otherwise the button reads **Review card** and the
+modal is read-only, saying why. When reading the card again fails, the modal
+keeps the copy it shows, says so with Retry, and turns Reply off until a read
+succeeds. After a reply the board's read of Kata starts afresh rather than
+joining one already running, so the answered card reliably leaves Needs you.
+Focus and Esc stay with the modal only while you are in it: bb's own overlays
+(⌘K, a file link's menu) keep theirs, and the rest of bb stays reachable. Without
 the task view the modal shows the board's own copy of the question and says
 how to get the whole card. Its footer has **Open in Tasks** (the card's page
 in the task view) and a small **Open in Kata web UI ↗**, which opens Kata's

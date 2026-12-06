@@ -89,11 +89,11 @@ function NeedsYouTile({ snapshot }: { snapshot: MissionSnapshot }) {
   if (snapshot.state === "error") return <StatTile label="Needs you" value="Unavailable"><span>Kata could not be read</span></StatTile>;
   const partial = snapshot.unavailable.includes("attention") ? <span className="text-warning-text">Some flags could not be read</span> : null;
   if (count > 0) {
-    return <StatTile label="Needs you" value={count} tone="critical">
+    return <StatTile label="Needs you" value={count} tone="critical" focusId="needs-you-tile">
       <span className="text-destructive-text">{count === 1 ? "decision card waits" : "decision cards wait"} on your answer</span>{partial}
     </StatTile>;
   }
-  return <StatTile label="Needs you" value={partial ? 0 : "None"} tone={partial ? "neutral" : "calm"}>{partial ?? <span>No decision cards wait on you</span>}</StatTile>;
+  return <StatTile label="Needs you" value={partial ? 0 : "None"} tone={partial ? "neutral" : "calm"} focusId="needs-you-tile">{partial ?? <span>No decision cards wait on you</span>}</StatTile>;
 }
 
 function Tiles({ snapshot }: { snapshot: MissionSnapshot }) {
@@ -171,10 +171,11 @@ export function MissionControlPage() {
   // The card open in the modal: a copy of its board entry, so it stays open after a reply takes it off the board.
   const [reviewing, setReviewing] = useState<DecisionEntry | null>(null);
   const closeCard = useCallback(() => setReviewing(null), []);
-  // Kata is read again, then the board shows that read (the server also marks it stale).
+  // Called once a reply settled: Kata is read again by a read that starts now, never one already
+  // running from before the reply (`fresh`), then the board shows that read.
   const refetchBoard = snapshot.refetch;
   const boardAfterReply = useCallback(() => {
-    void rpc.call("missionSnapshot", { refresh: true }).catch(() => {}).finally(() => { void refetchBoard(); });
+    void rpc.call("missionSnapshot", { refresh: true, fresh: true }).catch(() => {}).finally(() => { void refetchBoard(); });
   }, [rpc, refetchBoard]);
   const [refreshingMachines, setRefreshingMachines] = useState<ReadonlySet<string>>(new Set());
   const refreshMachine = useCallback(async (label: string) => {
@@ -227,13 +228,13 @@ export function MissionControlPage() {
             </div>
           </section>
           <section className="order-1 min-w-0 space-y-6 @min-[900px]:order-2" aria-label="Needs you and Blocked">
-            {data && data.decisions.length > 0 ? <div>
+            {data && data.decisions.length > 0 ? <div tabIndex={-1} data-focus="needs-you-list" aria-label="Needs you" className="outline-none">
               <SectionLabel aside={<span className="font-mono tabular-nums text-destructive-text">{data.decisions.length}</span>}>Needs you</SectionLabel>
               <NeedsYouList decisions={data.decisions} canReply={links.reply} onReview={setReviewing} partial={data.unavailable.includes("attention")} />
             </div> : null}
             <div>
             <SectionLabel aside={data && data.summary.blocked > 0 ? <span className="font-mono tabular-nums text-destructive-text">{data.summary.blocked}</span> : null}>Blocked</SectionLabel>
-            {data ? <BlockedList blocked={data.blocked} other={data.other} unavailable={data.state === "error" ? "all" : data.unavailable} truncated={data.truncated} /> : <Panel><SkeletonRows rows={3} /></Panel>}
+            {data ? <BlockedList blocked={data.blocked} other={data.other} unavailable={data.state === "error" ? "all" : data.unavailable} truncated={data.truncated} itemHref={links.item} /> : <Panel><SkeletonRows rows={3} /></Panel>}
             </div>
           </section>
         </div>

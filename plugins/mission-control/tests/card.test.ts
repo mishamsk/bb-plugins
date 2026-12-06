@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { entryOf, readWriteEntry, writes, type DraftTarget } from "bb-kata-decision-card/store.ts";
 import type { ReplyInput, WriteResult } from "bb-kata-decision-card/types.ts";
-import { cardDetailSchema, loadCard, replyVia, type CallTaskView, type CardDetail } from "../ui/card.ts";
+import { cardDetailSchema, loadCard, nextView, replyGate, replyVia, type CallTaskView, type CardDetail, type CardView } from "../ui/card.ts";
 
 const fixtureUrl = new URL("../node_modules/bb-kata-decision-card/fixtures/detail.json", import.meta.url);
 /** A card exactly as the Kata task view's `detail` sends it (its own tests parse this file with its strict contract). */
@@ -131,4 +131,30 @@ test("the task view's page and the modal share one draft store per page", async 
   typed("acme#r5", "Written in the modal");
   assert.equal(copy.entryOf("acme#r5").draft.body, "Written in the modal");
   assert.equal(copy.entryOf("acme#r5").draft.requestId, entryOf("acme#r5").draft.requestId);
+});
+
+test("Reply needs the task view's yes and a writer from a read that is still good; otherwise the modal says why", async () => {
+  const shown = await loadCard(fakeTaskView({ detail: () => fixture() }).call, "acme#d1x2", false) as Extract<CardView, { kind: "card" }>;
+  // Review & reply, and a writer: the card can be answered.
+  assert.equal(replyGate(shown, true).writer?.scope, "scope-1");
+  // Review card (replyStatus said no, or could not be asked): read-only, even with a writer in the read.
+  const off = replyGate(shown, false);
+  assert.deepEqual([off.writer, off.why?.startsWith("The Kata task view says replies cannot go out now")], [null, true]);
+  // The task view's own reason, when its read has no writer.
+  assert.deepEqual(replyGate({ ...shown, detail: { ...shown.detail, writer: null, writesOff: "Writes are off." } }, true), { writer: null, why: "Writes are off." });
+
+  // A read again that fails keeps the copy shown, marked, and turns Reply off until a read succeeds.
+  const failed = await loadCard(fakeTaskView({ detail: () => { throw new Error("Kata is down"); } }).call, "acme#d1x2", true);
+  const kept = nextView(shown, failed);
+  assert.equal(kept.kind, "card");
+  if (kept.kind === "card") {
+    assert.equal(kept.detail, shown.detail);
+    assert.match(kept.failure ?? "", /Kata is down/);
+    assert.deepEqual([replyGate(kept, true).writer, replyGate(kept, true).why?.startsWith("The last read of this card failed")], [null, true]);
+  }
+  // The next good read clears it.
+  const good = nextView(kept, shown);
+  assert.deepEqual([good.kind, good.kind === "card" && good.failure, good.kind === "card" && replyGate(good, true).writer !== null], ["card", null, true]);
+  // A task view that went away shows the board's copy instead.
+  assert.equal(nextView(shown, { kind: "unavailable", reason: "no-task-view", message: "gone" }).kind, "unavailable");
 });

@@ -2,15 +2,29 @@ import { UrlLink, useSdk } from "@get-bb/plugin-sdk/app";
 import { CardGlyph } from "bb-kata-decision-card/glyphs.tsx";
 import { CardText, DecisionPanel, WriteOutcome } from "bb-kata-decision-card/panel.tsx";
 import { useWriteEntry } from "bb-kata-decision-card/react.ts";
+import type { ReplyCall } from "bb-kata-decision-card/types.ts";
 import { Component, useCallback, useEffect, useId, useMemo, useRef, useState, type ErrorInfo, type KeyboardEvent, type ReactNode } from "react";
 import { z } from "zod";
 import type { DecisionEntry } from "../contract.ts";
-import { loadCard, replyVia, TASK_VIEW, type CallTaskView, type CardView } from "./card.ts";
+import { loadCard, nextView, replyGate, replyVia, TASK_VIEW, type CallTaskView, type CardView } from "./card.ts";
 import { ago, cx, type TaskViewLinks } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { ErrorBanner, SkeletonRows } from "./primitives.tsx";
 
 const FOCUSABLE = "a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex='-1'])";
+/** bb's own overlays (⌘K, a file link's menu, its dialogs and popovers). */
+const OVERLAY = "[role='menu'], [role='listbox'], [role='dialog'], [role='alertdialog'], [data-radix-popper-content-wrapper]";
+
+/**
+ * Whether a key belongs to this dialog: pressed inside it (not in a menu bb portals elsewhere,
+ * whose React events still bubble here), while no other overlay of bb's is open. Those overlays
+ * own their focus and Esc until they close.
+ */
+export function ownsKey(target: EventTarget | null, dialog: HTMLElement, root: ParentNode = document): boolean {
+  if (!(target instanceof Node) || !dialog.contains(target)) return false;
+  return !Array.from(root.querySelectorAll<HTMLElement>(OVERLAY))
+    .some(element => element !== dialog && !dialog.contains(element) && !element.contains(dialog) && element.getClientRects().length > 0);
+}
 
 /**
  * Keep keyboard focus inside the dialog: Tab and Shift+Tab move through its controls in order
@@ -19,6 +33,7 @@ const FOCUSABLE = "a[href], button:not([disabled]), textarea:not([disabled]), in
  */
 export function trapTab(event: KeyboardEvent<HTMLElement>, dialog: HTMLElement) {
   if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (!ownsKey(event.target, dialog)) return;
   event.preventDefault();
   const items = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(element => element.getClientRects().length > 0);
   if (items.length === 0) { dialog.focus(); return; }
@@ -66,8 +81,8 @@ function useCard(ref: string, enabled: boolean) {
     setRefreshing(true);
     const next = await loadCard(call, ref, refresh);
     if (id !== latest.current) return;
-    // A failed read again keeps the card already shown; the failure shows above it.
-    setView(current => current.kind === "card" && next.kind === "unavailable" && next.reason !== "no-task-view" ? current : next);
+    // A failed read again keeps the card already shown, marked, with Reply off until a read succeeds.
+    setView(current => nextView(current, next));
     setRefreshing(false);
   }, [call, ref, enabled]);
   useEffect(() => { void load(false); return () => { latest.current++; }; }, [load]);
@@ -91,35 +106,33 @@ export function CardModal({ entry, links, onClose, onReplied }: {
   const { call, view, refreshing, load } = useCard(entry.ref, links.read);
   const now = Date.now();
 
-  // Focus moves into the dialog and stays there; on close it goes back to the card's button
-  // (WebKit does not focus a button on click, so that is found by its card when it was not).
+  // Focus moves into the dialog (the board behind is inert, so Tab cannot leave it there; the
+  // rest of bb stays reachable). On close it goes back to the card's button, found by its card as
+  // WebKit does not focus a button on click; when a reply took the card off the board, to the
+  // Needs you section, or the tile when no card is left.
   useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
-    const dialog = dialogRef.current;
-    dialog?.focus();
-    const keepInside = (event: FocusEvent) => {
-      if (dialog && event.target instanceof Node && !dialog.contains(event.target)) dialog.focus();
-    };
-    document.addEventListener("focusin", keepInside);
+    dialogRef.current?.focus();
     return () => {
-      document.removeEventListener("focusin", keepInside);
       requestAnimationFrame(() => {
-        const back = opener?.isConnected ? opener : document.querySelector<HTMLElement>(`[data-card="${CSS.escape(entry.ref)}"]`);
+        const back = document.querySelector<HTMLElement>(`[data-card="${CSS.escape(entry.ref)}"]`)
+          ?? document.querySelector<HTMLElement>("[data-focus='needs-you-list']")
+          ?? document.querySelector<HTMLElement>("[data-focus='needs-you-tile']");
         back?.focus();
       });
     };
   }, [entry.ref]);
-  // Esc closes, before bb or the page behind sees it; not while an input method composes text.
-  useEffect(() => {
-    const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
+  // Esc on the dialog closes it, unless an input method composes text or bb's overlay has it.
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (event.key === "Escape" && !event.nativeEvent.isComposing && !event.defaultPrevented && ownsKey(event.target, dialog)) {
       event.preventDefault();
       event.stopPropagation();
       onClose();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+      return;
+    }
+    trapTab(event, dialog);
+  };
 
   // After a reply, whatever it did: the board reads Kata again (an answered card leaves Needs
   // you) and the card is read again, so the modal shows what Kata now holds.
@@ -145,7 +158,7 @@ export function CardModal({ entry, links, onClose, onReplied }: {
   return <div className="fixed inset-0 z-50 flex items-stretch justify-center sm:items-center sm:p-6">
     <div aria-hidden className="absolute inset-0 bg-background/70 backdrop-blur-[2px]" onClick={onClose} />
     <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
-      onKeyDown={event => { if (dialogRef.current) trapTab(event, dialogRef.current); }}
+      onKeyDown={onKeyDown}
       className="relative flex h-full w-full flex-col bg-card outline-none pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] sm:h-auto sm:max-h-[min(90vh,64rem)] sm:max-w-3xl sm:rounded-xl sm:border sm:border-border sm:pb-0 sm:pt-0 sm:shadow-2xl">
       <header className="flex items-start gap-2 border-b border-border px-5 py-3">
         <div className="min-w-0 flex-1">
@@ -173,10 +186,14 @@ export function CardModal({ entry, links, onClose, onReplied }: {
             : view.kind === "loading" ? <SkeletonRows rows={6} />
             : view.kind === "unavailable" ? <BoardCopy entry={entry} why={view.message} retry={view.reason === "no-task-view" ? null : () => { void load(true); }} />
             : <div className="pt-4">
+              {view.failure ? <div className="mx-5 mb-4"><ErrorBanner tone="warning" title="The card could not be read again · showing the last copy, read-only">
+                {view.failure}
+                <button type="button" onClick={() => { void load(true); }} disabled={refreshing} className="mt-2 block rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-raised disabled:opacity-60">{refreshing ? "Reading…" : "Retry"}</button>
+              </ErrorBanner></div> : null}
               {view.detail.state === "error" && view.detail.error ? <div className="mx-5 mb-4"><ErrorBanner tone="warning" title={`Kata could not be read · showing the card from ${ago(view.detail.fetchedAt, now)}`}>{view.detail.error.message}</ErrorBanner></div> : null}
               <div ref={outcomeRef} className="scroll-mt-4"><WriteOutcome itemRef={view.detail.item.ref} /></div>
               {view.detail.decision
-                ? <DecisionPanel item={view.detail.item} decision={view.detail.decision} writer={view.detail.item.status !== "closed" ? view.detail.writer : null} writesOff={view.detail.writesOff} reply={reply} />
+                ? <GatedPanel view={view} canReply={links.reply} reply={reply} />
                 : <p className="mx-5 mb-4 rounded-lg border border-warning/40 p-3 text-xs text-warning-text">The Kata task view does not read this item as a decision card, so it cannot be answered here. Check that both plugins use the same <code className="font-mono">decisionLabel</code>.</p>}
               <CardText body={view.detail.body} comments={view.detail.comments} commentsTruncated={view.detail.commentsTruncated} ago={at => ago(at, now)} />
             </div>}
@@ -206,4 +223,10 @@ function BoardCopy({ entry, why, retry = null }: { entry: DecisionEntry; why: st
       {retry ? <button type="button" onClick={retry} className="mt-2 block rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-raised">Retry</button> : null}
     </ErrorBanner>
   </div>;
+}
+
+/** The card, with Reply only when the task view says it can reply now and this read has a writer. */
+function GatedPanel({ view, canReply, reply }: { view: Extract<CardView, { kind: "card" }>; canReply: boolean; reply: ReplyCall }) {
+  const { writer, why } = replyGate(view, canReply);
+  return <DecisionPanel item={view.detail.item} decision={view.detail.decision!} writer={writer} writesOff={why} reply={reply} />;
 }

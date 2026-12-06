@@ -62,7 +62,8 @@ class Superseded extends Error {
 /**
  * Share one in-flight load between concurrent callers and keep its result for `ttl` ms. Values
  * are kept with the scope of the settings they were read with, and a different scope is a miss.
- * A forced read never joins a non-forced load: it waits for it and starts its own. Only a run
+ * A forced read never joins a non-forced load: it waits for it and starts its own; a fresh one
+ * never joins any load, so it reads what changed before it was asked. Only a run
  * that is still current fills the cache. `onExpire` runs when a cached value's time is up, so an
  * open page reads it again. `lifetimeOf` may shorten one value's time below `ttl`.
  */
@@ -97,11 +98,11 @@ function cachedLoader<T>(options: {
     currentFor(config: Config) { return cached?.scope === options.scopeOf(config) ? cached.value : null; },
     clear() { cached = null; inflight = null; clearTimeout(expiry); },
     dispose() { clearTimeout(expiry); },
-    get(run: Run, ttl: number, force: boolean): Promise<T> {
+    get(run: Run, ttl: number, force: boolean, fresh = false): Promise<T> {
       const scope = options.scopeOf(run.config);
       if (!force && cached?.scope === scope && Date.now() - cached.at < Math.min(ttl, cached.ttl ?? ttl)) return Promise.resolve(cached.value);
       const joinable = inflight?.scope === scope ? inflight : null;
-      if (joinable && (joinable.forced || !force)) return joinable.promise;
+      if (joinable && !(force && fresh) && (joinable.forced || !force)) return joinable.promise;
       return start(force, run, ttl, joinable?.promise);
     },
   };
@@ -305,11 +306,11 @@ export default async function plugin(bb: BbPluginApi) {
     lifetimeOf: snapshot => carriedUntil.has(snapshot) ? Math.max(0, carriedUntil.get(snapshot)! - Date.now()) : undefined,
   });
 
-  function missionSnapshot(refresh: boolean): Promise<MissionSnapshot> {
+  function missionSnapshot(refresh: boolean, fresh = false): Promise<MissionSnapshot> {
     return withRun(async run => {
       const missingSettings = missingKataSettings(run.config);
       if (missingSettings.length > 0) return emptySnapshot("setup", { missingSettings });
-      const snapshot = await snapshots.get(run, run.config.cacheMs, refresh);
+      const snapshot = await snapshots.get(run, run.config.cacheMs, refresh, fresh);
       if (refresh) invalidate([tags.snapshot]);
       return snapshot;
     });
@@ -491,7 +492,7 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   bb.rpc.register(rpcContract, {
-    missionSnapshot: ({ refresh }) => missionSnapshot(refresh),
+    missionSnapshot: ({ refresh, fresh }) => missionSnapshot(refresh, fresh),
     badge: async () => {
       const config = await readConfig();
       const snapshot = snapshots.currentFor(config) ?? await readLastGood(kataScope(config));

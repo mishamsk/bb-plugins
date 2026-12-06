@@ -1,4 +1,4 @@
-import type { ReplyCall, WriteResult } from "bb-kata-decision-card/types.ts";
+import type { ReplyCall, Writer, WriteResult } from "bb-kata-decision-card/types.ts";
 import { z } from "zod";
 
 /**
@@ -95,7 +95,8 @@ export function asWriteResult(raw: unknown): WriteResult {
 /** What the modal shows: the card from the task view, or why it cannot. */
 export type CardView =
   | { kind: "loading" }
-  | { kind: "card"; detail: CardDetail & { item: NonNullable<CardDetail["item"]> } }
+  /** `failure`: the last read again failed; the copy shown is older, and Reply is off until a read succeeds. */
+  | { kind: "card"; detail: CardDetail & { item: NonNullable<CardDetail["item"]> }; failure: string | null }
   | { kind: "unavailable"; reason: "no-task-view" | "setup" | "kata" | "shape" | "failed"; message: string };
 
 const errorCode = (error: unknown) => typeof (error as { code?: unknown } | null)?.code === "string" ? (error as { code: string }).code : null;
@@ -122,7 +123,30 @@ export async function loadCard(call: CallTaskView, ref: string, refresh: boolean
   const detail = parsed.data;
   if (detail.state === "setup") return { kind: "unavailable", reason: "setup", message: "The Kata task view is not connected to Kata yet; set it up to read cards here." };
   if (!detail.item) return { kind: "unavailable", reason: "kata", message: detail.error?.message ?? "Kata could not be read." };
-  return { kind: "card", detail: { ...detail, item: detail.item } };
+  return { kind: "card", detail: { ...detail, item: detail.item }, failure: null };
+}
+
+/**
+ * What the modal shows after a read: a failed read again keeps the card it already shows, marked
+ * with the failure (Retry, and no Reply until a read succeeds). A task view that went away shows
+ * the board's copy instead.
+ */
+export function nextView(current: CardView, next: CardView): CardView {
+  if (current.kind === "card" && next.kind === "unavailable" && next.reason !== "no-task-view") return { ...current, failure: next.message };
+  return next;
+}
+
+/**
+ * Whether the modal may reply, and why not. Both must hold: the task view says replies can go out
+ * now (`replyStatus`, so the button read Review & reply), and the card's own read has a writer.
+ * A card shown from a read that has since failed is read-only until a read succeeds.
+ */
+export function replyGate(view: Extract<CardView, { kind: "card" }>, canReply: boolean): { writer: Writer | null; why: string | null } {
+  const { detail, failure } = view;
+  if (detail.item.status === "closed") return { writer: null, why: null };
+  if (failure) return { writer: null, why: "The last read of this card failed, so Reply is off until a read succeeds. Retry above." };
+  if (!canReply) return { writer: null, why: "The Kata task view says replies cannot go out now (its writes are off, or decision cards are not set up there), so this card is read-only here." };
+  return { writer: detail.writer, why: detail.writer ? null : detail.writesOff };
 }
 
 /**
