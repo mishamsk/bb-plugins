@@ -67,17 +67,21 @@ above, `meta get`, and these writes. Nothing else can run.
 
 1. `kata meta get <ref> --json`. If the revision, attention value or message
    differs from what the page showed, nothing is written.
-2. The comment, as above. R1 is the item's revision after it, from kata's
-   output or, when kata prints none, read again with `meta get` (stopping if
-   the attention changed). A comment does not change the revision.
-3. `kata meta unset <ref> <attentionKey> --if-match <R1> --if-value=<value> --as <writeActor> --json`
-   returns R2.
-4. `kata meta unset <ref> <attentionMessageKey> --if-match <R2> --as <writeActor> --json`,
+2. The comment, as above. A comment does not change the item's revision R
+   (checked against kata 0.24), so R still guards the next step.
+3. `kata meta unset <ref> <attentionKey> --if-match <R> --if-value=<value> --as <writeActor> --json`
+   returns R2. If anything changed the item since you opened it, including a
+   new message under the same flag, this fails and nothing is cleared.
+4. `kata meta unset <ref> <attentionMessageKey> --if-match <R2> --if-value=<message> --as <writeActor> --json`,
    when there was a message.
 
 A Kata conflict (exit 5) means the item changed. Before the comment, nothing is
-written; after it, the page says the comment was posted and the attention was
-not cleared. A retry after Kata did not answer reuses the idempotency key, so
+written; after it, the result names each step: what was written, what was not,
+and what is not known. When Kata may have received a write but did not answer
+(a timeout after connecting, a dropped connection, output that cannot be read),
+the outcome is reported as unknown, never as not written; only a refused
+connection or a timeout while connecting counts as nothing sent. A retry after
+an unknown outcome reuses the idempotency key, so
 the comment is posted once. Writes run one at a time and are never cancelled
 once started. Logs name the command, the item and the outcome, never the text.
 

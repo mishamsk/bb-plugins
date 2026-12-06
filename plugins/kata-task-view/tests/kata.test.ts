@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { KataClient, KataConnections, KataError, writeArgs, type KataSettings } from "../kata.ts";
+import { certainlyNotWritten, KataClient, KataConnections, KataError, writeArgs, type KataSettings } from "../kata.ts";
 
 const fakeKata = fileURLToPath(new URL("./fixtures/fake-kata.mjs", import.meta.url));
 const settings = (env: Record<string, string> = {}): KataSettings => ({
@@ -20,6 +20,7 @@ test("only the allowed kata commands run, and writes only as the write actor", a
     ["meta", "set", "acme#a1", "attention", "ok", "--as", "tester", "--json"],
     ["meta", "unset", "acme#a1", "lane", "--if-match", "7", "--as", "tester", "--json"],
     ["meta", "unset", "acme#a1", "attention", "--as", "tester", "--json"],
+    ["meta", "unset", "acme#a1", "attention", "--if-match", "7", "--as", "tester", "--json"],
     ["comment", "acme#a1", "--body=hi", "--idempotency-key", "bb-ktv-12345678", "--json"],
     ["comment", "acme#a1", "--body=hi", "--as", "someone", "--idempotency-key", "bb-ktv-12345678", "--json"],
     ["comment", "acme#a1", "--body", "hi", "--as", "tester", "--idempotency-key", "bb-ktv-12345678", "--json"],
@@ -39,9 +40,28 @@ test("only the allowed kata commands run, and writes only as the write actor", a
 
   // The builders' commands pass.
   await client.run(["show", "acme#a1", "--json"]);
-  assert.equal(await client.comment("acme#a1", "--looks like a flag", "12345678"), 8);
+  assert.equal(await client.comment("acme#a1", "--looks like a flag", "12345678"), null);
   const calls = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).args);
   assert.deepEqual(calls.at(-1), ["comment", "acme#a1", "--body=--looks like a flag", "--as", "tester", "--idempotency-key", "bb-ktv-12345678", "--json"]);
+});
+
+test("a failed write counts as not written only when it certainly never reached Kata", () => {
+  const notSent = [
+    new KataError("refused", "not allowed"),
+    new KataError("conflict", "revision mismatch", 5),
+    new KataError("failed", "invalid flag", 2),
+    new KataError("daemon_unavailable", "kata timed out while connecting to the daemon", 7),
+    new KataError("daemon_unavailable", "selected daemon refused the connection", 7),
+  ];
+  const mayHaveLanded = [
+    new KataError("daemon_unavailable", "timed out awaiting response headers", 7),
+    new KataError("daemon_unavailable", "kata did not answer within 20s"),
+    new KataError("failed", "internal error", 1),
+    new KataError("failed", "kata comment printed output that is not JSON"),
+    new Error("socket hang up"),
+  ];
+  assert.deepEqual(notSent.map(certainlyNotWritten), notSent.map(() => true));
+  assert.deepEqual(mayHaveLanded.map(certainlyNotWritten), mayHaveLanded.map(() => false));
 });
 
 test("kata diagnostics from a write never keep any part of an inherited token", async () => {

@@ -162,11 +162,30 @@ export function parseShow(raw: unknown, ref: string): KataShow {
 
 export class KataError extends Error {
   readonly kind: KataErrorKind;
-  constructor(kind: KataErrorKind, message: string) {
+  /** kata's exit code, when kata ran and exited with an error. */
+  readonly exitCode: number | null;
+  constructor(kind: KataErrorKind, message: string, exitCode: number | null = null) {
     super(message);
     this.kind = kind;
+    this.exitCode = exitCode;
     this.name = "KataError";
   }
+}
+
+/** kata answered with a usage, validation, not-found, conflict or confirmation error: the daemon did nothing. */
+const ANSWERED_EXIT_CODES = new Set([2, 3, 4, 5, 6]);
+
+/**
+ * Whether a failed write certainly did not reach Kata: the call was refused before it started,
+ * kata was missing, kata could not connect, or Kata answered with an error. Anything else (a
+ * timeout waiting for the answer, a dropped connection, output that could not be read) may
+ * have landed.
+ */
+export function certainlyNotWritten(error: unknown): boolean {
+  if (!(error instanceof KataError)) return false;
+  if (error.kind === "refused" || error.kind === "executable_missing" || error.kind === "conflict") return true;
+  if (error.exitCode !== null && ANSWERED_EXIT_CODES.has(error.exitCode)) return true;
+  return error.kind === "daemon_unavailable" && /timed out while connecting|connection refused|refused the connection/i.test(error.message);
 }
 
 export type ListFilters = {
@@ -249,7 +268,7 @@ const COMMANDS: CommandSpec[] = [
     words: ["meta", "unset"], write: true,
     positional: [anyRef, (key, policy) => key !== "" && (key === policy.attentionKey || key === policy.attentionMessageKey)],
     flags: { "--if-match": "value", "--if-value": "value", "--as": "value", "--json": "bool" },
-    required: ["--if-match", "--as"],
+    required: ["--if-match", "--if-value", "--as"],
     check: (flags, policy) => actorIs(flags, policy) && once(flags, "--if-match", "--if-value") && /^\d+$/.test(flags.get("--if-match")![0]!),
   },
 ];
@@ -296,8 +315,8 @@ export function assertAllowed(args: readonly string[], policy: KataSettings): vo
 export const writeArgs = {
   comment: (ref: string, body: string, actor: string, requestId: string) =>
     ["comment", ref, `--body=${body}`, "--as", actor, "--idempotency-key", `bb-ktv-${requestId}`, "--json"],
-  unset: (ref: string, key: string, ifMatch: number, actor: string, ifValue?: string) =>
-    ["meta", "unset", ref, key, "--if-match", String(ifMatch), ...ifValue === undefined ? [] : [`--if-value=${ifValue}`], "--as", actor, "--json"],
+  unset: (ref: string, key: string, ifMatch: number, ifValue: string, actor: string) =>
+    ["meta", "unset", ref, key, "--if-match", String(ifMatch), `--if-value=${ifValue}`, "--as", actor, "--json"],
 };
 
 /** The issue revision a write printed, wherever kata put it; null when it printed none. */
@@ -415,9 +434,9 @@ export class KataClient {
     return revisionOf(await this.run(writeArgs.comment(ref, body, this.config.writeActor, requestId)));
   }
 
-  /** Clear one attention key if the issue is still at `ifMatch` (and the key still holds `ifValue`). */
-  async unset(ref: string, key: string, ifMatch: number, ifValue?: string): Promise<number | null> {
-    return revisionOf(await this.run(writeArgs.unset(ref, key, ifMatch, this.config.writeActor, ifValue)));
+  /** Clear one attention key only if the issue is still at `ifMatch` and the key still holds `ifValue`. */
+  async unset(ref: string, key: string, ifMatch: number, ifValue: string): Promise<number | null> {
+    return revisionOf(await this.run(writeArgs.unset(ref, key, ifMatch, ifValue, this.config.writeActor)));
   }
 
   /**
@@ -453,7 +472,7 @@ export class KataClient {
       if (!(error instanceof Error)) throw error;
       const secrets = effectiveSecrets(this.env(config, false), config.kata.env);
       let failure: KataError;
-      if (error instanceof KataError) failure = new KataError(error.kind, redact(error.message, secrets));
+      if (error instanceof KataError) failure = new KataError(error.kind, redact(error.message, secrets), error.exitCode);
       else if (signal?.aborted && (signal.reason as Error | undefined)?.name === "TimeoutError") {
         failure = new KataError("daemon_unavailable", "Kata did not finish reading in time");
       } else if (error.name === "AbortError" || signal?.aborted) throw error;
@@ -535,5 +554,5 @@ export function kataFailure(code: number | null, output: string): KataError {
       if (envelope.error?.code === "daemon_unavailable") kind = "daemon_unavailable";
     } catch { /* keep the text */ }
   }
-  return new KataError(kind, message);
+  return new KataError(kind, message, code);
 }

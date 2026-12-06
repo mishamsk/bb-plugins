@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
-import { KataClient, KataConnections, KataError, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
+import { certainlyNotWritten, KataClient, KataConnections, KataError, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
 import { buildInitiatives, classifyThread, detailLinks, issueActivity, ItemBuilder, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
 import { missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
 
@@ -428,7 +428,7 @@ export default async function plugin(bb: BbPluginApi) {
     const { config } = run;
     const { ref } = request;
     if (!writesEnabled(config)) {
-      return { status: "error", step: null, message: "Writes are off: set writeActor, attentionKey and attentionValues.", fresh: null };
+      return { status: "error", step: null, posted: "no", message: "Writes are off: set writeActor, attentionKey and attentionValues.", fresh: null };
     }
     const kata = new KataClient(config, kataConnections);
     const freshOf = (meta: { revision: number; metadata: Record<string, string> }) => ({
@@ -436,72 +436,86 @@ export default async function plugin(bb: BbPluginApi) {
       attention: meta.metadata[config.attentionKey]?.trim() || null,
       attentionMessage: config.attentionMessageKey ? meta.metadata[config.attentionMessageKey]?.trim() || null : null,
     });
-    let posted = false;
+    type Step = "comment" | "attention" | "message";
+    const DONE: Record<Step, string> = { comment: "comment posted", attention: "attention cleared", message: "message cleared" };
+    const NOT_DONE: Record<Step, string> = { comment: "comment not posted", attention: "attention not cleared", message: "message not cleared" };
+    const UNKNOWN: Record<Step, string> = { comment: "whether the comment was posted is not known", attention: "whether the attention was cleared is not known", message: "whether the message was cleared is not known" };
+    /** The steps this write will take, in order; the ones done so far. */
+    let planned: Step[] = ["comment"];
+    const done: Step[] = [];
     let fresh: WriteResult["fresh"] = null;
     const log = (step: string, outcome: string) => bb.log.info(`kata ${request.kind} ${ref}: ${step} ${outcome}`);
-    const stop = (step: NonNullable<WriteResult["step"]>, error: unknown): WriteResult => {
+    /** Every step named: what was done, what failed or is unknown, and what was not tried. */
+    const summary = (failed: Step, unknown: boolean, reason: string | null) => {
+      const parts = [...done.map(step => DONE[step]), unknown ? UNKNOWN[failed] : NOT_DONE[failed],
+        ...planned.slice(planned.indexOf(failed) + 1).map(step => NOT_DONE[step])];
+      const text = parts.join("; ");
+      return `${text[0]!.toUpperCase()}${text.slice(1)}${reason ? ` (${reason})` : ""}.${unknown ? " Reload to check." : ""}`;
+    };
+    const stop = (step: Step, error: unknown): WriteResult => {
       const failure = failureOf(error);
       log(step, failure.kind);
-      const timedOut = failure.kind === "daemon_unavailable" && /did not answer/i.test(failure.message);
-      if (timedOut && step !== "preflight") {
-        return { status: "unknown", step, message: `Kata did not answer, so whether the ${step === "comment" ? "comment was posted" : "attention was cleared"} is not known. Reload to check.`, fresh };
+      // A write Kata may have received is never reported as not written.
+      if (!certainlyNotWritten(error)) {
+        return { status: "unknown", step, posted: step === "comment" ? "unknown" : "yes", message: summary(step, true, null), fresh };
       }
-      if (!posted) {
+      const reason = failure.kind === "conflict" ? "the item changed" : failure.message;
+      if (done.length === 0) {
         return failure.kind === "conflict"
-          ? { status: "conflict", step, message: "The item changed; nothing was written.", fresh }
-          : { status: "error", step, message: `Nothing was written: ${failure.message}`, fresh };
+          ? { status: "conflict", step, posted: "no", message: "The item changed; nothing was written.", fresh }
+          : { status: "error", step, posted: "no", message: `Nothing was written: ${failure.message}`, fresh };
       }
-      return {
-        status: "partial", step, fresh,
-        message: failure.kind === "conflict"
-          ? "Comment posted; attention not cleared because the item changed."
-          : `Comment posted; attention not cleared: ${failure.message}`,
-      };
+      return { status: "partial", step, posted: "yes", message: summary(step, false, reason), fresh };
     };
-    const settingsChanged = (step: NonNullable<WriteResult["step"]>) => stop(step, new KataError("failed", "the settings changed during the write"));
+    /** Raised before the next step starts, so that step certainly did not run. */
+    const settingsChanged = new KataError("refused", "the settings changed during the write");
     try {
       let meta;
-      try { meta = await kata.meta(ref); } catch (error) { return stop("preflight", error); }
+      try { meta = await kata.meta(ref); } catch (error) {
+        log("preflight", failureOf(error).kind);
+        return { status: "error", step: "preflight", posted: "no", message: `Nothing was written: ${failureOf(error).message}`, fresh };
+      }
       fresh = freshOf(meta);
       const value = fresh.attention;
+      const message = fresh.attentionMessage;
       if (!value || !config.attentionValues.includes(value)) {
         log("preflight", "not flagged");
-        return { status: "conflict", step: "preflight", message: "The item changed: it no longer needs attention. Nothing was written.", fresh };
+        return { status: "conflict", step: "preflight", posted: "no", message: "The item changed: it no longer needs attention. Nothing was written.", fresh };
       }
-      if (request.kind === "resolve" && (meta.revision !== request.revision || value !== request.attention || fresh.attentionMessage !== (request.message?.trim() || null))) {
+      if (request.kind === "resolve" && (meta.revision !== request.revision || value !== request.attention || message !== (request.message?.trim() || null))) {
         log("preflight", "changed");
-        return { status: "conflict", step: "preflight", message: "The item changed since it was read. Nothing was written; review it and try again.", fresh };
+        return { status: "conflict", step: "preflight", posted: "no", message: "The item changed since it was read. Nothing was written; review it and try again.", fresh };
       }
-      if (!isCurrent(run)) return settingsChanged("preflight");
+      if (request.kind === "resolve") planned = ["comment", "attention", ...message && config.attentionMessageKey ? ["message" as const] : []];
+      if (!isCurrent(run)) return stop("comment", settingsChanged);
 
-      let revision;
-      try { revision = await kata.comment(ref, request.body, request.requestId); } catch (error) { return stop("comment", error); }
-      posted = true;
+      try { await kata.comment(ref, request.body, request.requestId); } catch (error) { return stop("comment", error); }
+      done.push("comment");
       log("comment", "posted");
-      if (request.kind === "comment") return { status: "ok", step: null, message: `Comment posted as ${config.writeActor}.`, fresh };
+      if (request.kind === "comment") return { status: "ok", step: null, posted: "yes", message: `Comment posted as ${config.writeActor}.`, fresh };
 
-      if (!isCurrent(run)) return settingsChanged("attention");
-      if (revision === null) {
-        // kata printed no revision: read it, and stop if the attention changed meanwhile.
-        try { meta = await kata.meta(ref); } catch (error) { return stop("attention", error); }
-        fresh = freshOf(meta);
-        if (fresh.attention !== value) return stop("attention", new KataError("conflict", "attention changed"));
-        revision = meta.revision;
-      }
-      const hadMessage = Boolean(config.attentionMessageKey && fresh.attentionMessage);
-      try { revision = await kata.unset(ref, config.attentionKey, revision, value); } catch (error) { return stop("attention", error); }
+      // Kata keeps comments apart from the issue: posting one leaves the issue's revision as it
+      // was (checked against kata 0.24). So the revision the user saw, confirmed by the preflight,
+      // still guards the first unset: if anything changed the item since, including a new message
+      // under the same attention value, --if-match fails and nothing is cleared. Were a Kata
+      // version to bump the revision on a comment, this unset would fail as a conflict and the
+      // result would be partial; a clear is never unguarded. Each unset also names the value it
+      // clears, and the message unset runs only at the revision the first unset returned.
+      if (!isCurrent(run)) return stop("attention", settingsChanged);
+      let revision: number | null;
+      try { revision = await kata.unset(ref, config.attentionKey, meta.revision, value); } catch (error) { return stop("attention", error); }
+      done.push("attention");
       log("attention", "cleared");
-      fresh = { revision: revision ?? fresh.revision, attention: null, attentionMessage: fresh.attentionMessage };
-      if (hadMessage) {
-        if (!isCurrent(run)) return settingsChanged("message");
-        if (revision === null) {
-          try { revision = (await kata.meta(ref)).revision; } catch (error) { return stop("message", error); }
-        }
-        try { revision = await kata.unset(ref, config.attentionMessageKey, revision); } catch (error) { return stop("message", error); }
+      fresh = { revision: revision ?? fresh.revision, attention: null, attentionMessage: message };
+      if (planned.includes("message")) {
+        if (!isCurrent(run)) return stop("message", settingsChanged);
+        if (revision === null) return stop("message", new KataError("refused", "Kata did not report the revision to guard the message with"));
+        try { revision = await kata.unset(ref, config.attentionMessageKey, revision, message!); } catch (error) { return stop("message", error); }
+        done.push("message");
         log("message", "cleared");
         fresh = { revision: revision ?? fresh.revision, attention: null, attentionMessage: null };
       }
-      return { status: "ok", step: null, message: `Resolved: comment posted as ${config.writeActor} and attention cleared.`, fresh };
+      return { status: "ok", step: null, posted: "yes", message: `Resolved: comment posted as ${config.writeActor} and attention cleared.`, fresh };
     } finally {
       // Whatever happened, the item and the lists it appears in are read again.
       details.get(ref)?.clear();

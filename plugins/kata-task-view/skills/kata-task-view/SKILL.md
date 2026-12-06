@@ -58,8 +58,8 @@ Only on items flagged with one of `attentionValues`, and only when
 
 - **Comment**: `kata comment <ref>` with the user's text.
 - **Resolve**: the comment, then `kata meta unset` of `attentionKey` and
-  `attentionMessageKey`, each with `--if-match`, only if the item has not
-  changed since the user opened it.
+  `attentionMessageKey`, each with `--if-match` and `--if-value`, only if the
+  item has not changed since the user opened it.
 
 It never closes, relabels, reassigns or moves items. A comment from the
 `writeActor` on your flagged item is the user's answer; read it with

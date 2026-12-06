@@ -126,6 +126,8 @@ export const writeResultSchema = z.object({
   status: z.enum(["ok", "conflict", "partial", "unknown", "error"]),
   /** The step that stopped the write. */
   step: z.enum(["preflight", "comment", "attention", "message"]).nullable(),
+  /** Whether the comment reached Kata; `unknown` when Kata did not answer the comment itself. */
+  posted: z.enum(["yes", "no", "unknown"]),
   message: z.string(),
   /** The item's attention as last read from Kata, when it was read. */
   fresh: z.object({ revision: z.number(), attention: z.string().nullable(), attentionMessage: z.string().nullable() }).strict().nullable(),

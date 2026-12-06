@@ -18,7 +18,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
     pluginId: "kata-task-view",
     settings: {
       kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example",
-      kataEnv: `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}`,
+      kataEnv: `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}`,
       excludedProjects: "plans", excludedLabels: "scratch", initiativeProject: "plans", initiativeLabel: "initiative",
       laneKey: "lane", initiativeLaneValues: "now,next", threadKey: "thread",
       attentionKey: "attention", attentionValues: "needs-help,stuck", attentionMessageKey: "attention_msg", somedayKey: "someday",
@@ -69,34 +69,59 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   assert.deepEqual(detail.links.map(link => [link.type, link.direction, link.ref]), [["parent", "out", "plans#one"], ["parent", "in", "acme#a2"]]);
   assert.deepEqual(detail.activity, [{ actor: "ana", actions: ["commented", "assigned:ana"] }]);
 
-  // Comment, then Resolve with what the page showed.
+  // Comment, then Resolve with what the page showed. A comment leaves the revision as it was, so
+  // the revision shown guards the first clear and the revision that clear returns guards the second.
   const call = async (method: string, input: Record<string, unknown>) => await harness.behavior.callRpc(method, input) as WriteResult;
   assert.equal((await call("comment", { ref: "acme#a1", body: "Friday it is.", requestId: "req-0001" })).status, "ok");
   const shown = (await harness.behavior.callRpc("detail", { ref: "acme#a1" }) as TaskDetail).item!;
-  assert.deepEqual([shown.revision, shown.attention], [8, "needs-help"]);
-  const resolved = await call("resolve", { ref: "acme#a1", body: "Done.", requestId: "req-0002", revision: 8, attention: "needs-help", message: "Pick the rollout date" });
-  assert.deepEqual([resolved.status, resolved.fresh], ["ok", { revision: 11, attention: null, attentionMessage: null }]);
+  assert.deepEqual([shown.revision, shown.attention], [7, "needs-help"]);
+  const resolved = await call("resolve", { ref: "acme#a1", body: "Done.", requestId: "req-0002", revision: 7, attention: "needs-help", message: "Pick the rollout date" });
+  assert.deepEqual([resolved.status, resolved.posted, resolved.fresh], ["ok", "yes", { revision: 9, attention: null, attentionMessage: null }]);
   const isWrite = (args: string[]) => args[0] === "comment" || args.slice(0, 2).join(" ") === "meta unset";
   assert.deepEqual(logLines(kataLog).map(entry => entry.args).filter(isWrite), [
     ["comment", "acme#a1", "--body=Friday it is.", "--as", "tester", "--idempotency-key", "bb-ktv-req-0001", "--json"],
     ["comment", "acme#a1", "--body=Done.", "--as", "tester", "--idempotency-key", "bb-ktv-req-0002", "--json"],
-    ["meta", "unset", "acme#a1", "attention", "--if-match", "9", "--if-value=needs-help", "--as", "tester", "--json"],
-    ["meta", "unset", "acme#a1", "attention_msg", "--if-match", "10", "--as", "tester", "--json"],
+    ["meta", "unset", "acme#a1", "attention", "--if-match", "7", "--if-value=needs-help", "--as", "tester", "--json"],
+    ["meta", "unset", "acme#a1", "attention_msg", "--if-match", "8", "--if-value=Pick the rollout date", "--as", "tester", "--json"],
   ]);
   assert.equal((await view("blocked")).items.some(item => item.ref === "acme#a1"), false);
+  const state = () => JSON.parse(readFileSync(join(dir, "state.json"), "utf8")) as { revision: number; metadata: Record<string, string> };
+  const flag = (revision: number) => writeFileSync(join(dir, "state.json"), JSON.stringify({ revision, metadata: { attention: "stuck", attention_msg: "Waiting on access" } }));
+  const writesSince = (count: number) => logLines(kataLog).slice(count).filter(entry => isWrite(entry.args)).map(entry => entry.args.slice(0, 4).join(" "));
+  const resolve = (revision: number, requestId: string) => call("resolve", { ref: "acme#a1", body: "Done.", requestId, revision, attention: "stuck", message: "Waiting on access" });
 
   // A revision other than the one shown writes nothing; a conflict on clearing stops before the message.
-  writeFileSync(join(dir, "state.json"), JSON.stringify({ revision: 20, metadata: { attention: "stuck", attention_msg: "Waiting on access" } }));
-  const before = logLines(kataLog).length;
-  const changed = await call("resolve", { ref: "acme#a1", body: "Done.", requestId: "req-0003", revision: 19, attention: "stuck", message: "Waiting on access" });
-  assert.deepEqual([changed.status, changed.step, changed.fresh?.revision], ["conflict", "preflight", 20]);
-  assert.equal(logLines(kataLog).slice(before).filter(entry => isWrite(entry.args)).length, 0);
+  flag(20);
+  let before = logLines(kataLog).length;
+  const changed = await resolve(19, "req-0003");
+  assert.deepEqual([changed.status, changed.step, changed.posted, changed.fresh?.revision], ["conflict", "preflight", "no", 20]);
+  assert.deepEqual(writesSince(before), []);
   writeFileSync(join(dir, "conflict"), "");
-  const partial = await call("resolve", { ref: "acme#a1", body: "Done.", requestId: "req-0004", revision: 20, attention: "stuck", message: "Waiting on access" });
+  const partial = await resolve(20, "req-0004");
   rmSync(join(dir, "conflict"));
-  assert.deepEqual([partial.status, partial.step, partial.message], ["partial", "attention", "Comment posted; attention not cleared because the item changed."]);
-  assert.deepEqual(logLines(kataLog).slice(before).filter(entry => isWrite(entry.args)).map(entry => entry.args.slice(0, 4).join(" ")),
-    ["comment acme#a1 --body=Done. --as", "meta unset acme#a1 attention"]);
+  assert.deepEqual([partial.status, partial.step, partial.posted, partial.message],
+    ["partial", "attention", "yes", "Comment posted; attention not cleared; message not cleared (the item changed)."]);
+  assert.deepEqual(writesSince(before), ["comment acme#a1 --body=Done. --as", "meta unset acme#a1 attention"]);
+
+  // Regression: a new message posted while the comment posts is never cleared with the old flag.
+  flag(30);
+  writeFileSync(join(dir, "race"), "Also pick the region");
+  before = logLines(kataLog).length;
+  const raced = await resolve(30, "req-0005");
+  rmSync(join(dir, "race"));
+  assert.deepEqual([raced.status, raced.step, raced.posted], ["partial", "attention", "yes"]);
+  assert.deepEqual(writesSince(before), ["comment acme#a1 --body=Done. --as", "meta unset acme#a1 attention"]);
+  assert.deepEqual(state().metadata, { attention: "stuck", attention_msg: "Also pick the region" });
+
+  // Regression: a clear whose answer is lost is reported as unknown, with every step named.
+  flag(40);
+  writeFileSync(join(dir, "lost"), "");
+  before = logLines(kataLog).length;
+  const lost = await resolve(40, "req-0006");
+  rmSync(join(dir, "lost"));
+  assert.deepEqual([lost.status, lost.step, lost.posted, lost.message], ["unknown", "attention", "yes",
+    "Comment posted; whether the attention was cleared is not known; message not cleared. Reload to check."]);
+  assert.deepEqual(writesSince(before), ["comment acme#a1 --body=Done. --as", "meta unset acme#a1 attention"]);
 
   // Kata going down keeps the last good data, marked stale.
   writeFileSync(join(dir, "kata-down"), "");

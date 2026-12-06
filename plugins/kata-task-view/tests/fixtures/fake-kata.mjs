@@ -79,12 +79,19 @@ if (words === "projects list") {
   delete state.metadata[key];
   state.revision += 1;
   writeState(state);
+  // The write lands, but the answer is lost on the way back.
+  if (env.FAKE_KATA_LOST_FILE && existsSync(env.FAKE_KATA_LOST_FILE)) fail(7, "daemon_unavailable", "timed out awaiting response headers");
   print({ revision: state.revision });
 } else if (args[0] === "comment") {
-  const state = readState();
-  state.revision += 1;
-  writeState(state);
-  print({ comment: { author: flag("--as") }, issue: { revision: state.revision } });
+  // Like Kata, a comment leaves the issue's revision as it was. With the race file, another
+  // writer replaces the attention message (and so bumps the revision) while the comment posts.
+  if (env.FAKE_KATA_RACE_FILE && existsSync(env.FAKE_KATA_RACE_FILE)) {
+    const state = readState();
+    state.metadata.attention_msg = readFileSync(env.FAKE_KATA_RACE_FILE, "utf8");
+    state.revision += 1;
+    writeState(state);
+  }
+  print({ comment: { author: flag("--as") } });
 } else if (args[0] === "show") {
   const ref = args[1];
   const base = open().find(item => item.qualified_id === ref) ?? issue(ref);

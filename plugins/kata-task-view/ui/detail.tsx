@@ -47,7 +47,7 @@ function Composer({ item, features }: { item: Item; features: TaskView["features
       if (outcome.status === "ok") setBody("");
       if (outcome.status === "ok" || outcome.status === "partial") setRequestId(newRequestId());
     } catch (error) {
-      setResult({ status: "error", step: null, message: error instanceof Error ? error.message : String(error), fresh: null });
+      setResult({ status: "error", step: null, posted: "no", message: error instanceof Error ? error.message : String(error), fresh: null });
     } finally {
       setBusy(null);
       setConfirming(false);
