@@ -91,6 +91,17 @@ export type ThreadRow = {
   lastReadAt: number | null;
   latestAttentionAt: number;
   runtime: { displayStatus: string };
+  /** Background agents, commands and workflows still running, as `threads.list` reports them. */
+  activity?: { activeBackgroundAgentCount?: number; activeBackgroundCommandCount?: number; activeWorkflowCount?: number };
+  /** Set by `threads.list`; used to bound how deep below a coordinator a worker may sit. */
+  parentThreadId?: string | null;
+};
+
+/** What the coordinator's non-archived descendant threads are doing. */
+export type Workers = {
+  running: number;
+  /** Descendants waiting for the user's input, nearest first. */
+  waiting: { threadId: string; title: string | null }[];
 };
 
 const RUNNING = new Set(["starting", "active", "stopping", "provisioning"]);
@@ -99,18 +110,56 @@ export function isUnread(row: ThreadRow): boolean {
   return row.lastReadAt === null || row.lastReadAt < row.latestAttentionAt;
 }
 
-/** Classify a coordinator thread. `extra` carries the pending question and last output when they were read. */
-export function classifyThread(threadId: string, row: ThreadRow | undefined, extra: { pending?: string | null; output?: string | null } = {}): Coordinator {
+/** Background work a thread keeps running between turns, such as a subagent or a command it waits on. */
+export const backgroundCount = (row: ThreadRow) => (row.activity?.activeBackgroundAgentCount ?? 0)
+  + (row.activity?.activeBackgroundCommandCount ?? 0) + (row.activity?.activeWorkflowCount ?? 0);
+
+/** A turn runs, or background work does. */
+export const isRunning = (row: ThreadRow) => RUNNING.has(row.status) || RUNNING.has(row.runtime.displayStatus) || backgroundCount(row) > 0;
+
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+export type ClassifyExtra = {
+  pending?: string | null;
+  output?: string | null;
+  /** The coordinator's descendants; `null` when they could not be read. */
+  workers?: Workers | null;
+};
+
+/**
+ * Classify a coordinator thread. `extra` carries the pending question, the last output and the
+ * descendant threads when they were read. A coordinator is often idle between turns while its
+ * worker threads or its own background tasks do the work, so either makes it running (a worker
+ * counts when its turn or its background work runs), and a worker waiting for input
+ * makes it waiting. Its own pending question and failure still come first, and its own question
+ * comes before work that only runs in the background. With the workers unread, an idle coordinator is
+ * unknown, never idle.
+ */
+export function classifyThread(threadId: string, row: ThreadRow | undefined, extra: ClassifyExtra = {}): Coordinator {
   const base = { threadId, title: row ? row.title || row.titleFallback || null : null, detail: null };
   const as = (status: CoordinatorStatus, detail: string | null = null): Coordinator => ({ ...base, status, detail });
   if (!row) return as("missing");
   if (row.archivedAt !== null) return as("archived");
   if (row.hasPendingInteraction) return as("waiting", extra.pending ?? null);
   if (row.status === "error" || row.runtime.displayStatus === "error") return as("failed");
+  const workers = extra.workers;
+  if (workers && workers.waiting.length > 0) {
+    const [first] = workers.waiting;
+    return as("waiting", workers.waiting.length === 1
+      ? `Worker ${first!.title ? `“${first!.title}”` : first!.threadId} is waiting for your input.`
+      : `${workers.waiting.length} workers are waiting for your input.`);
+  }
   if (row.runtime.displayStatus === "waiting-for-host") return as("offline");
   if (row.status === "pending" || row.runtime.displayStatus === "pending") return as("queued");
-  if (RUNNING.has(row.status) || RUNNING.has(row.runtime.displayStatus)) return as("running");
+  const background = backgroundCount(row);
+  const busy = [
+    workers && workers.running > 0 ? plural(workers.running, "worker running", "workers running") : null,
+    background > 0 ? plural(background, "background task", "background tasks") : null,
+  ].filter(Boolean).join(" · ") || null;
+  if (RUNNING.has(row.status) || RUNNING.has(row.runtime.displayStatus)) return as("running", busy);
   if (isUnread(row) && endsWithQuestion(extra.output)) return as("question", lastParagraph(extra.output!));
+  if (busy) return as("running", busy);
+  if (extra.workers === null) return as("unknown");
   return as("idle");
 }
 

@@ -117,6 +117,20 @@ test("classifies coordinator threads", () => {
   assert.equal(status({}, "Done.\n\nShould I merge it?**"), "question");
   assert.equal(status({ lastReadAt: 30 }, "Should I merge it?"), "idle");
   assert.equal(status({}, "Is this right?\n\nMerged."), "idle");
+  // Workers: a waiting one outranks everything but the coordinator's own question and failure;
+  // a running one makes an idle coordinator running, after its own question.
+  const withWorkers = (fields: Partial<ThreadRow>, workers: { running: number; waiting: { threadId: string; title: string | null }[] } | null, output?: string) =>
+    classifyThread("thr_a", row(fields), { workers, output });
+  const waitingWorker = { running: 0, waiting: [{ threadId: "thr_w", title: null }, { threadId: "thr_v", title: "Docs" }] };
+  assert.deepEqual([withWorkers({}, waitingWorker).status, withWorkers({}, waitingWorker).detail], ["waiting", "2 workers are waiting for your input."]);
+  assert.equal(withWorkers({ status: "error", runtime: { displayStatus: "error" } }, waitingWorker).status, "failed");
+  assert.deepEqual([withWorkers({}, { running: 1, waiting: [] }).status, withWorkers({}, { running: 1, waiting: [] }).detail], ["running", "1 worker running"]);
+  assert.equal(withWorkers({}, { running: 1, waiting: [] }, "Should I merge it?").status, "question");
+  const background = { activity: { activeBackgroundAgentCount: 0, activeBackgroundCommandCount: 2, activeWorkflowCount: 0 } };
+  assert.deepEqual([withWorkers(background, { running: 1, waiting: [] }).status, withWorkers(background, { running: 1, waiting: [] }).detail],
+    ["running", "1 worker running · 2 background tasks"]);
+  assert.equal(withWorkers({}, null).status, "unknown");
+  assert.equal(withWorkers({ status: "active", runtime: { displayStatus: "active" } }, null).status, "running");
 });
 
 test("parses dysk output, merging a device's mounts and honoring the mount filter", () => {

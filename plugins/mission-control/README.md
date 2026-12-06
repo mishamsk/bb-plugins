@@ -82,6 +82,19 @@ offline, archived, and a broken link when the thread no longer exists. The In
 flight tile splits the total into running, waiting, failed, idle, unstaffed and
 other (queued, offline, archived, broken or unknown).
 
+A coordinator is often idle between turns while its workers do the work, so
+its descendant threads count too, down to three levels (children, their
+children and theirs), leaving out archived threads and anything below one.
+An idle coordinator is **running** while one of its workers runs a turn or
+background work, or it runs background work itself (a subagent, a command
+such as a thread wait, or a workflow); the tooltip says e.g. "2 workers
+running". A worker waiting for input makes its coordinator **waiting**, named
+in the reason. The coordinator's own pending question and failure come first,
+and its own question comes before work that only runs in the background. When
+the workers cannot be read, an idle coordinator is unknown, never idle. bb is
+asked twice for all coordinators together: once for their descendants and
+once for those threads' state, at most 200 descendants per coordinator.
+
 When part of the board cannot be read, the page says so instead of showing it
 as empty. Failed attention reads keep that value's entries from the last good
 board, and when bb cannot be read the coordinators keep their last known state

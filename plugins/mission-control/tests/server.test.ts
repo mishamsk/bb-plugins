@@ -44,6 +44,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
     sdk: {
       threads: {
         list: async () => [threadRow("thr_alpha", { hasPendingInteraction: alphaPending, status: "active", runtime: { displayStatus: "active", failure: null } })],
+        experimental_listDescendants: async ({ threadIds }: { threadIds: readonly string[] }) => ({ threads: threadIds.map(threadId => ({ threadId, descendantIds: [] })) }),
         interactions: { list: async () => {
           if (interactionsFail) throw new Error("bb is busy");
           return [{ id: "int_1", payload: { kind: "question", questions: [{ question: "Ship on Friday?" }] } }];

@@ -1,0 +1,62 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { readCoordinators } from "../threads.ts";
+
+type Row = Record<string, unknown> & { id: string };
+const row = (id: string, fields: Record<string, unknown> = {}): Row => ({
+  id, title: id, titleFallback: null, status: "idle", archivedAt: null, hasPendingInteraction: false, parentThreadId: null,
+  lastReadAt: 1, latestAttentionAt: 1, runtime: { displayStatus: "idle" }, ...fields,
+});
+const running = { status: "active", runtime: { displayStatus: "active" } };
+
+/** A bb with these threads; `descendantsFail` makes the descendant read reject. */
+function fakeSdk(threads: Row[], options: { descendantsFail?: boolean } = {}) {
+  const calls: string[] = [];
+  const below = (id: string): string[] => threads.filter(t => t.parentThreadId === id).flatMap(t => [t.id, ...below(t.id)]);
+  const sdk = {
+    threads: {
+      list: async ({ threadIds }: { threadIds: string[] }) => { calls.push("list"); return threads.filter(t => threadIds.includes(t.id)); },
+      experimental_listDescendants: async ({ threadIds }: { threadIds: readonly string[] }) => {
+        calls.push("descendants");
+        if (options.descendantsFail) throw new Error("bb is busy");
+        return { threads: threadIds.map(threadId => ({ threadId, descendantIds: below(threadId) })) };
+      },
+      interactions: { list: async () => [{ payload: { questions: [{ question: "Ship it?" }] } }] },
+      output: async () => ({ output: "Done." }),
+    },
+  };
+  return { sdk: sdk as unknown as BbPluginApi["sdk"], calls };
+}
+
+test("an idle coordinator counts as running while one of its workers runs, and a waiting worker surfaces", async () => {
+  const { sdk, calls } = fakeSdk([
+    // Idle between turns while a worker and a worker's worker run.
+    row("thr_busy"), row("thr_w1", { parentThreadId: "thr_busy", ...running }),
+    row("thr_w2", { parentThreadId: "thr_busy" }), row("thr_w2a", { parentThreadId: "thr_w2", activity: { activeBackgroundCommandCount: 1 } }),
+    // Idle with only idle and archived workers, and one too deep to count.
+    row("thr_quiet"), row("thr_q1", { parentThreadId: "thr_quiet" }), row("thr_q2", { parentThreadId: "thr_quiet", archivedAt: 5, ...running }),
+    row("thr_q1a", { parentThreadId: "thr_q1" }), row("thr_q1b", { parentThreadId: "thr_q1a" }), row("thr_q1c", { parentThreadId: "thr_q1b", ...running }),
+    // Its own question wins over a running worker.
+    row("thr_asks", { hasPendingInteraction: true }), row("thr_a1", { parentThreadId: "thr_asks", ...running }),
+    // A worker waiting for input makes its coordinator wait.
+    row("thr_lead"), row("thr_l1", { parentThreadId: "thr_lead", hasPendingInteraction: true, title: "Fix login" }),
+  ]);
+  const read = await readCoordinators(sdk, ["thr_busy", "thr_quiet", "thr_asks", "thr_lead"], new AbortController().signal);
+  const state = (id: string) => [read.coordinators.get(id)?.status, read.coordinators.get(id)?.detail];
+  assert.deepEqual(state("thr_busy"), ["running", "2 workers running"]);
+  assert.deepEqual(state("thr_quiet"), ["idle", null]);
+  assert.deepEqual(state("thr_asks"), ["waiting", "Ship it?"]);
+  assert.deepEqual(state("thr_lead"), ["waiting", "Worker “Fix login” is waiting for your input."]);
+  assert.equal(read.partial.size, 0);
+  // Bounded: the coordinators, their descendants in one call, and the descendants' rows.
+  assert.deepEqual(calls, ["list", "descendants", "list"]);
+});
+
+test("unread workers leave an idle coordinator unknown and partial, never idle", async () => {
+  const { sdk } = fakeSdk([row("thr_quiet"), row("thr_asks", { hasPendingInteraction: true }), row("thr_busy", running)], { descendantsFail: true });
+  const read = await readCoordinators(sdk, ["thr_quiet", "thr_asks", "thr_busy"], new AbortController().signal);
+  assert.deepEqual([...read.coordinators.values()].map(c => c.status), ["unknown", "waiting", "running"]);
+  // Its own question decides the waiting coordinator; a running one could still hide a waiting worker.
+  assert.deepEqual([...read.partial], ["thr_quiet", "thr_busy"]);
+});

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2
+
+Author: @mishamsk
+
+- Count a coordinator as running while its worker threads (down to three levels, archived ones left out) or its own background agents, commands and workflows run, instead of idle between its turns. A worker waiting for input shows the coordinator as waiting, naming the worker; the coordinator's own pending question and failure still come first, and its own question comes before background work. The tooltip says how many workers and background tasks run. When the workers cannot be read, the coordinator is partial and an idle one shows its last known state or unknown, never idle; one seen running stays running.
+
 ## 0.2.1
 
 Author: @mishamsk

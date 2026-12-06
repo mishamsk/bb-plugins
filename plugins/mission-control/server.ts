@@ -251,7 +251,8 @@ export default async function plugin(bb: BbPluginApi) {
           if (!known) continue;
           // A pending question is confirmed by the thread itself. Its text is not reused: the thread
           // carries no question id, so the last known text may belong to an earlier question.
-          if (fresh?.status === "waiting") read.coordinators.set(id, fresh);
+          // A thread or worker seen running is confirmed too; only an unread worker's question could outrank it.
+          if (fresh?.status === "waiting" || fresh?.status === "running") read.coordinators.set(id, fresh);
           else read.coordinators.set(id, known);
         }
         return read.coordinators;
