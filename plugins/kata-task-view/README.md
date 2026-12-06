@@ -44,7 +44,7 @@ in.
 | Blocked | Open items whose `attentionKey` is one of `attentionValues`, with the reason from `attentionMessageKey`, plus open items with a blocker Kata does not report closed. |
 | By initiative | Open items in `initiativeProject` (with `initiativeLabel`, when set) whose `laneKey` is one of `initiativeLaneValues`, in that order. Children and grandchildren come from parent links in the open list. Counts are Kata's child counts, shown as Kata's, as they include tasks the page hides. When the open or closed read failed or was cut off, the tree says so instead of showing no tasks. `threadKey` names the coordinating bb thread. |
 | Initiative of an item | Its nearest ancestor in `initiativeProject`; without that setting, its topmost known ancestor. |
-| Recent | Per shown project, every closed item (`kata list --status closed`, page by page with Kata's cursor, up to 2,000 per project) joined with `kata audit closes` for the reason, message, evidence kinds and actor. Kata cannot filter or sort by close time, so the whole list is read. An item is in the `recentDays` window by its close time, or else its latest close event, never by its last update; an item with neither, or with one that does not parse, is left out and counted in a warning. An item listed twice (a reimport can move it between pages) shows once. An item with a close event in the window that no page listed, because it closed while the pages were read, is read with `kata show` and shown when it is still closed; if it cannot be read, Recent says so. A project with more than 2,000 closed items counts as cut off. The project list is read again once it is a cache period old, and on a refresh. Kata reports evidence kinds (commit, pr, test), not their values. |
+| Recent | Per shown project, every closed item (`kata list --status closed`, page by page with Kata's cursor, up to 2,000 per project) joined with `kata audit closes` for the reason, message, evidence kinds and actor. Kata cannot filter or sort by close time, so the whole list is read. An item is in the `recentDays` window by its close time, or else its latest close event, never by its last update; an item with neither, or with one that does not parse, is left out and counted in a warning. An item listed twice (a reimport can move it between pages) shows once. An item with a close event in the window that no page listed, because it closed while the pages were read, is read with `kata show`, with its parent from the links, and shown when it is still closed. Recent says so when such an item cannot be read (one Kata no longer finds was deleted, and is left out), and By initiative when its parent is not known. Without a project's close log, Recent and By initiative's closed children say they may be incomplete. A project with more than 2,000 closed items counts as cut off. The project list is read again once it is a cache period old, and on a refresh. Kata reports evidence kinds (commit, pr, test), not their values. |
 | Exclusions | `excludedProjects` and `excludedLabels` filter what the lists show; they are not access control. A direct link to an excluded item still opens its detail, as do links from rows to their parents and initiatives. Writes stay limited to items flagged for attention. |
 | Detail | `kata show <ref>`, plus `kata digest --project-id <id> --since <recentDays>d` filtered to the item for Activity. The kata CLI cannot list one item's events, so Activity covers only the recent window. |
 
@@ -168,6 +168,11 @@ daemon, and that clocks are roughly right. Outside BB, it can be fooled by:
   not atomic with its change notice, so that one step can complete on the
   previously configured server (the one whose item the confirmation showed).
   Later steps stop.
+
+Recent can miss a close for one refresh, and still say it is complete: a close
+Kata records only through provider sync (which logs no close event), or an item
+reopened and closed again while a project's closed list is being read. The next
+read finds it in the closed list.
 
 ## Settings
 

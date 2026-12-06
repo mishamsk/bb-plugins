@@ -145,6 +145,8 @@ export type KataShow = {
   comments: z.infer<typeof commentSchema>[];
   commentsTruncated: boolean;
   links: z.infer<typeof linkSchema>[];
+  /** kata printed a links list, so links missing from it, such as a parent, do not exist. */
+  linksRead: boolean;
   children: KataIssue[];
 };
 
@@ -157,7 +159,8 @@ export function parseShow(raw: unknown, ref: string): KataShow {
     short_id: show.issue.short_id ?? ref.slice(ref.indexOf("#") + 1),
     web_url: show.web_url ?? show.issue.web_url,
   };
-  return { issue, comments: show.comments, commentsTruncated: show.comments_truncated, links: show.links, children: show.children };
+  const linksRead = Array.isArray((raw as { links?: unknown } | null)?.links);
+  return { issue, comments: show.comments, commentsTruncated: show.comments_truncated, links: show.links, linksRead, children: show.children };
 }
 
 export class KataError extends Error {

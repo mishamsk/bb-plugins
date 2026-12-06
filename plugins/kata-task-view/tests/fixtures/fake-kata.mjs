@@ -92,19 +92,27 @@ const open = () => {
 };
 
 const words = args.slice(0, 2).join(" ");
+/**
+ * With the recent-mode file: "audit-fail" fails the close log, "no-links" drops show's links for
+ * tools#late. Either way, the closes that make Recent incomplete by themselves are left out.
+ */
+const recentMode = env.FAKE_KATA_RECENT_MODE_FILE && existsSync(env.FAKE_KATA_RECENT_MODE_FILE) ? readFileSync(env.FAKE_KATA_RECENT_MODE_FILE, "utf8") : null;
 if (words === "projects list") {
   const extra = env.FAKE_KATA_NEW_PROJECT_FILE && existsSync(env.FAKE_KATA_NEW_PROJECT_FILE) ? [{ id: 4, name: "extra" }] : [];
   print({ projects: [{ id: 1, name: "acme" }, { id: 2, name: "tools" }, { id: 3, name: "plans" }, ...extra] });
 } else if (words === "audit closes") {
+  if (recentMode === "audit-fail") fail(1, "internal", "audit query failed");
   const rows = flag("--project") === "acme"
     ? [{ time: daysAgo(2), actor: "ana", issue: "c1", reason: "done", message: "Shipped behind a flag.", evidence_types: ["commit", "test"], event_id: 9 },
       { time: daysAgo(3), actor: "bo", issue: "c2", reason: "wontfix", message: null, evidence_types: [], event_id: 8 }]
     // late closed while the closed list was read, behind kata's cursor, so no page has it; gone
-    // cannot be read. imp is on a page already.
+    // was deleted since, one more without even an id; broken cannot be read. imp is on a page already.
     : flag("--project") === "tools"
       ? [{ time: daysAgo(0.5), actor: "bo", issue: "late", reason: "done", message: null, evidence_types: [], event_id: 12 },
         { time: daysAgo(1), actor: "bo", issue: "imp", reason: "done", message: null, evidence_types: [], event_id: 11 },
-        { time: daysAgo(2), actor: "bo", issue: "gone", reason: "done", message: null, evidence_types: [], event_id: 10 }]
+        { time: daysAgo(2), actor: "bo", issue: "gone", reason: "done", message: null, evidence_types: [], event_id: 10 },
+        { time: daysAgo(2), actor: "bo", issue: "", reason: "done", message: null, evidence_types: [], event_id: 7 },
+        { time: daysAgo(3), actor: "bo", issue: "broken", reason: "done", message: null, evidence_types: [], event_id: 6 }].slice(0, recentMode ? 4 : undefined)
       : [];
   print({ rows });
 } else if (args[0] === "status") {
@@ -161,9 +169,12 @@ if (words === "projects list") {
   }
 } else if (args[0] === "show" && args[1] === "tools#gone") {
   fail(4, "not_found", "issue not found");
+} else if (args[0] === "show" && args[1] === "tools#broken") {
+  fail(1, "internal", "show query failed");
 } else if (args[0] === "show" && args[1] === "tools#late") {
   const { qualified_id, web_url, ...subject } = issue("tools#late", { title: "Late close", status: "closed", closed_reason: "done", closed_at: daysAgo(0.5), updated_at: daysAgo(0.5) });
-  print({ web_url, issue: subject, links: [], children: [], comments: [] });
+  const links = [{ type: "parent", from: { qualified_id: "tools#late", status: "closed" }, to: { qualified_id: "plans#one", status: "open" } }];
+  print({ web_url, issue: subject, ...recentMode === "no-links" ? {} : { links }, children: [], comments: [] });
 } else if (args[0] === "show") {
   const ref = args[1];
   const base = open().find(item => item.qualified_id === ref) ?? issue(ref);
@@ -191,7 +202,7 @@ if (words === "projects list") {
         issue("acme#c2", { title: "Dropped idea", status: "closed", updated_at: daysAgo(1) }),
         issue("acme#c3", { title: "Undated close", status: "closed", updated_at: daysAgo(1) }),
         // A close time that does not parse proves nothing, even on an item last updated long ago.
-        issue("acme#c4", { title: "Garbled close", status: "closed", closed_at: "not a time", updated_at: daysAgo(40) })]
+        issue("acme#c4", { title: "Garbled close", status: "closed", closed_at: "not a time", updated_at: daysAgo(40) })].slice(0, recentMode ? 2 : undefined)
       : [];
     if (project === "tools") {
       // More old closes than one page (250, or the closed file's count), read with kata's cursor.

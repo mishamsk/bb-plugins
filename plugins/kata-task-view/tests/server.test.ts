@@ -17,7 +17,7 @@ const logLines = (path: string) => readFileSync(path, "utf8").trim().split("\n")
 test("serves every tab, an item's detail, and the two writes through the plugin's RPC methods", async () => {
   const dir = mkdtempSync(join(tmpdir(), "kata-task-view-"));
   const kataLog = join(dir, "kata.log");
-  const kataEnv = `FAKE_KATA_AUTHOR_FILE=${join(dir, "author")}; FAKE_KATA_TOKEN_FILE=${join(dir, "token")}; FAKE_KATA_SWAP_FILE=${join(dir, "swap")}; FAKE_KATA_STATUS_HOLD_FILE=${join(dir, "status-hold")}; FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}; FAKE_KATA_CLOSED_FILE=${join(dir, "closed")}; FAKE_KATA_NEW_PROJECT_FILE=${join(dir, "new-project")}; FAKE_KATA_WORD=mutation`;
+  const kataEnv = `FAKE_KATA_AUTHOR_FILE=${join(dir, "author")}; FAKE_KATA_TOKEN_FILE=${join(dir, "token")}; FAKE_KATA_SWAP_FILE=${join(dir, "swap")}; FAKE_KATA_STATUS_HOLD_FILE=${join(dir, "status-hold")}; FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}; FAKE_KATA_CLOSED_FILE=${join(dir, "closed")}; FAKE_KATA_NEW_PROJECT_FILE=${join(dir, "new-project")}; FAKE_KATA_RECENT_MODE_FILE=${join(dir, "recent-mode")}; FAKE_KATA_WORD=mutation`;
   const host = () => createFakePluginHost({
     pluginId: "kata-task-view",
     settings: {
@@ -60,7 +60,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
     ["plans#two", "next", null, { open: 0, closed: 0 }],
   ]);
   assert.deepEqual(initiatives.initiatives[0]!.children.map(child => [child.item.ref, child.children.map(item => item.ref)]),
-    [["tools#t1", []], ["acme#a1", ["acme#a2"]], ["acme#c1", []]]);
+    [["tools#t1", []], ["acme#a1", ["acme#a2"]], ["tools#late", []], ["acme#c1", []]]);
 
   // Recent dates each close by the item or its close event, never by its last update, and reads
   // every page of closed items: the import closed yesterday sits below 200 older closes, and the
@@ -70,10 +70,10 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   assert.deepEqual(recent.items.map(item => item.ref), ["tools#late", "acme#c2", "tools#dup", "acme#c1", "tools#imp"]);
   assert.deepEqual(recent.items[3]!.close, { reason: "done", message: "Shipped behind a flag.", evidence: ["commit", "test"], actor: "ana", at: recent.items[3]!.close!.at });
   // Only the items without a usable close time, and the logged close that could not be read,
-  // make it incomplete: the 250 old closes do not.
+  // make it incomplete: the 250 old closes do not, nor does the logged close of a deleted item.
   const recentWarnings = [
     "2 closed items have no usable close time in Kata, so Recent leaves them out.",
-    "Kata logged a recent close for tools#gone, but that item could not be read, so Recent may miss it.",
+    "Kata logged a recent close for tools#broken, but that item could not be read, so Recent may miss it.",
   ];
   assert.deepEqual(recent.warnings, recentWarnings);
   assert.deepEqual([recent.complete, recent.incomplete], [false, ["recent"]]);
@@ -94,6 +94,17 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
     Date.now = wallNow;
   }
   rmSync(join(dir, "new-project"));
+  // Without a project's close log, Recent and By initiative's closed children are incomplete.
+  writeFileSync(join(dir, "recent-mode"), "audit-fail");
+  const noLog = await view("recent", { refresh: true });
+  assert.deepEqual([noLog.complete, noLog.incomplete, noLog.warnings], [false, ["recent"], ["Close details could not be read for acme, tools."]]);
+  assert.deepEqual((await view("initiatives", { closed: true, refresh: true })).incomplete, ["recent"]);
+  // A logged close whose parent Kata does not say leaves only By initiative's closed children incomplete.
+  writeFileSync(join(dir, "recent-mode"), "no-links");
+  assert.deepEqual([(await view("recent", { refresh: true })).complete, (await view("recent")).warnings], [true, []]);
+  const unplaced = await view("initiatives", { closed: true, refresh: true });
+  assert.deepEqual([unplaced.incomplete, unplaced.warnings], [["recent"], ["Kata did not say the parent of tools#late, so closed children may be missing."]]);
+  rmSync(join(dir, "recent-mode"));
 
   const detail = await harness.behavior.callRpc("detail", { ref: "acme#a1" }) as TaskDetail;
   assert.deepEqual([detail.item?.parent, detail.body, detail.comments.map(comment => comment.body)],

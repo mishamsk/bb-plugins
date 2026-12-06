@@ -19,7 +19,7 @@ const RECENT_PAGES = 10;
  * The shape of the stored last good copies. Bump it whenever a dataset's value changes shape:
  * copies stored under another version are never read, so an outage cannot surface an old shape.
  */
-const SNAPSHOT_VERSION = 3;
+const SNAPSHOT_VERSION = 4;
 
 type Failure = { kind: KataError["kind"]; message: string };
 /** A dataset as a view sees it: the value, or the last good one marked stale, or only the error. */
@@ -35,6 +35,8 @@ type Recent = {
   undated: number;
   /** Items with a close event in the window that the closed list missed and that could not be read. */
   unread: string[];
+  /** Items read for their close event whose parent kata did not say; By initiative may miss them. */
+  parentUnknown: string[];
   /** The project list Recent read from: when it was read, and the error when it was a stale copy. */
   projects: { fetchedAt: number | null; error: Failure | null };
 };
@@ -276,7 +278,7 @@ export default async function plugin(bb: BbPluginApi) {
     /** A time in ms, or null when missing or unparseable: such a time proves nothing. */
     const timeOf = (at: string | null | undefined) => { const ms = typeof at === "string" ? Date.parse(at) : NaN; return Number.isFinite(ms) ? ms : null; };
     const out: Recent = {
-      issues: [], closes: [], truncated: false, auditFailed: [], undated: 0, unread: [],
+      issues: [], closes: [], truncated: false, auditFailed: [], undated: 0, unread: [], parentUnknown: [],
       projects: { fetchedAt: known.fetchedAt, error: known.state === "stale" ? known.error : null },
     };
     for (const project of known.value.filter(item => !config.excludedProjects.includes(item.name))) {
@@ -285,6 +287,8 @@ export default async function plugin(bb: BbPluginApi) {
       const latest = new Map<string, KataCloseRow>();
       try {
         for (const row of await run.kata.closes(project.name, new Date(since).toISOString(), signal)) {
+          // An item deleted from Kata keeps its close event, without an id.
+          if (!row.issue) continue;
           const ref = `${project.name}#${row.issue}`;
           const seen = latest.get(ref);
           if (!seen || Date.parse(row.time) >= Date.parse(seen.time)) latest.set(ref, row);
@@ -295,15 +299,19 @@ export default async function plugin(bb: BbPluginApi) {
       }
       out.closes.push(...latest);
       // An item that closes while the pages are read can land ahead of kata's cursor and be on no
-      // page; its close event in the window names it, so it is read on its own.
+      // page; its close event in the window names it, so it is read on its own, with its parent
+      // from the links. One Kata no longer finds was deleted, so it is left out.
       const issues = [...list.issues];
       const listed = new Set(issues.map(issue => issue.qualified_id));
       for (const ref of latest.keys()) {
         if (listed.has(ref)) continue;
         try {
-          const { issue } = await run.kata.show(ref, signal);
-          if (issue.status === "closed") issues.push(issue);
+          const show = await run.kata.show(ref, signal);
+          if (show.issue.status !== "closed") continue;
+          issues.push(showIssue(show, ref));
+          if (!show.linksRead) out.parentUnknown.push(ref);
         } catch (error) {
+          if (error instanceof KataError && (error.code === "not_found" || error.exitCode === 4)) continue;
           if (error instanceof KataError && error.kind !== "daemon_unavailable") out.unread.push(ref);
           else throw error;
         }
@@ -400,6 +408,10 @@ export default async function plugin(bb: BbPluginApi) {
       if (recentValue && recentValue.undated > 0) {
         warnings.push(`${recentValue.undated} closed ${recentValue.undated === 1 ? "item has" : "items have"} no usable close time in Kata, so Recent leaves ${recentValue.undated === 1 ? "it" : "them"} out.`);
       }
+      const parentUnknown = tab === "initiatives" ? recentValue?.parentUnknown ?? [] : [];
+      if (parentUnknown.length > 0) {
+        warnings.push(`Kata did not say the parent of ${parentUnknown.join(", ")}, so closed children may be missing.`);
+      }
       if (recentValue && recentValue.unread.length > 0) {
         warnings.push(`Kata logged a recent close for ${recentValue.unread.join(", ")}, but ${recentValue.unread.length === 1 ? "that item" : "those items"} could not be read, so Recent may miss ${recentValue.unread.length === 1 ? "it" : "them"}.`);
       }
@@ -408,9 +420,11 @@ export default async function plugin(bb: BbPluginApi) {
       if (recentValue?.projects.error) states.push({ state: "stale", error: recentValue.projects.error, fetchedAt: recentValue.projects.fetchedAt });
       const cut = needs.map(need => need.part).filter(part => (value<{ truncated: boolean }>(part))?.truncated);
       // Parts that may miss items: cut off by Kata, an older copy kept after a failed read (or
-      // Recent read from an older project list), or Recent with closes it could not date or read.
+      // Recent read from an older project list), or Recent with closes it could not date or read,
+      // or without the close log of a project. By initiative also misses closes it cannot place.
       const incomplete = needs.map(need => need.part).filter(part => cut.includes(part) || loaded.get(part)!.state === "stale"
-        || (part === "recent" && Boolean(recentValue && (recentValue.undated > 0 || recentValue.unread.length > 0 || recentValue.projects.error))));
+        || (part === "recent" && Boolean(recentValue && (recentValue.undated > 0 || recentValue.unread.length > 0 || recentValue.auditFailed.length > 0
+          || parentUnknown.length > 0 || recentValue.projects.error))));
       const truncated = cut.length > 0;
       if (truncated) warnings.push("Kata cut a list off at its row limit; some items may be missing.");
       const stale = states.find(part => part.state === "stale");
