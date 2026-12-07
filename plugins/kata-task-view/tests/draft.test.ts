@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Decision, Item, Writer, WriteResult } from "../contract.ts";
-import { answerLength, composeReply, editDraft, editedSinceSent, headingAbove, linesOf, matchesOf, newDraft, notedAnnotations, notesOf, outgoingText, pickOption, placeAnnotation, readWriteEntry, REPLY_LIMIT, replyMode, replyTooLong, sendBlock, settleDraft, targetChange, targetOf, writes, type Annotation, type Draft } from "../ui/draft.ts";
+import { answerLength, composeReply, editDraft, editedSinceSent, editsLeftOnCard, headingAbove, linesOf, matchesOf, newDraft, notedAnnotations, notesOf, outgoingText, pickOption, placeAnnotation, readWriteEntry, REPLY_LIMIT, replyMode, replyTooLong, sendBlock, settleDraft, targetChange, targetOf, writes, type Annotation, type Draft } from "../ui/draft.ts";
 import { MAX_BODY } from "../kata.ts";
 import { answerComment } from "../model.ts";
 
@@ -278,4 +278,69 @@ test("the length check measures the answer comment the task view writes, and nev
   // Notes left empty send nothing, and bind nothing.
   writes.annotate("plans#n3", list => [...list, note("n5", 1, 1, "")], "scope-a", target);
   assert.equal(readWriteEntry("plans#n3").draft.scope, null);
+});
+
+test("held text stays held until every earlier request is settled, and through a changed question in the same round", async () => {
+  const round1 = { round: 1, question: "Ship it?" };
+  const texts: string[] = [];
+  const ids: string[] = [];
+  const send = (result: WriteResult | null, ref: string, target = round1) => writes.send(ref, "reply", readWriteEntry(ref).draft.scope ?? "scope-a", async (draft, text) => {
+    texts.push(text); ids.push(draft.requestId);
+    if (!result) throw new Error("timed out");
+    return result;
+  }, { target, description });
+  const refused: WriteResult = { status: "conflict", step: "preflight", posted: "no", message: "The item changed since it was read. Nothing was written.", fresh: null };
+
+  // Regression: "Yes" sent, outcome lost, edited to "No", restarted under new write settings. The
+  // new request's preflight is refused before it could look for the first one's answer: "Yes"
+  // stays held, so the next send still sends it, never "No".
+  writes.edit("plans#h1", "Yes", "scope-a", round1);
+  await send(null, "plans#h1");
+  writes.edit("plans#h1", "No", "scope-a", round1);
+  writes.startNew("plans#h1", "scope-b");
+  await send(refused, "plans#h1");
+  await send({ ...ok, status: "ok", posted: "yes" }, "plans#h1");
+  assert.deepEqual(texts, ["Yes", "Yes", "Yes"]);
+  // The task view found "Yes" by the earlier id: "No" is kept, said to be unsent.
+  assert.deepEqual([readWriteEntry("plans#h1").draft.body, readWriteEntry("plans#h1").draft.unsent], ["No", true]);
+  // A send that ends ok without posting (it cleared under another answer) says the earlier one is not there: released.
+  writes.edit("plans#h2", "Yes", "scope-a", round1);
+  await send(null, "plans#h2");
+  writes.startNew("plans#h2", "scope-b");
+  await send({ status: "ok", step: null, posted: "no", message: "Cleared under the chat's answer.", fresh: null }, "plans#h2");
+  assert.equal(readWriteEntry("plans#h2").draft.submitted, undefined);
+
+  // A changed question in the same round: the round takes one answer, so the review keeps the
+  // held text and the earlier ids. A new round lets both the text and the unsent note go.
+  writes.edit("plans#h3", "Yes", "scope-a", round1);
+  await send(null, "plans#h3");
+  const first = ids.at(-1)!;
+  writes.edit("plans#h3", "No", "scope-a", round1);
+  const reworded = { round: 1, question: "Ship it on Monday?" };
+  writes.retarget("plans#h3", "scope-a", reworded);
+  const same = readWriteEntry("plans#h3").draft;
+  assert.deepEqual([outgoingText(same), same.priorRequestIds, same.target], ["Yes", [first], reworded]);
+  writes.retarget("plans#h1", "scope-b", { round: 2, question: "Ship it now?" });
+  const next = readWriteEntry("plans#h1").draft;
+  assert.deepEqual([outgoingText(next), next.unsent], ["No", undefined]);
+});
+
+test("a fresh read that shows the earlier answer landed keeps later edits in view, and notes keep one order", async () => {
+  const round1 = { round: 1, question: "Ship it?" };
+  writes.edit("plans#h4", "Yes", "scope-a", round1);
+  await writes.send("plans#h4", "reply", "scope-a", async () => { throw new Error("timed out"); }, { target: round1 });
+  writes.edit("plans#h4", "No", "scope-a", round1);
+  const draft = readWriteEntry("plans#h4").draft;
+  const answered = { answered: true, round: 1 };
+  // Answer on the card, flag and question cleared (no Reply or Finish): the edits show as unsent.
+  assert.equal(editsLeftOnCard(draft, answered, "none"), true);
+  assert.equal(editsLeftOnCard(draft, answered, "finish"), false);
+  assert.equal(editsLeftOnCard(draft, { answered: false, round: 1 }, "none"), false);
+  assert.equal(editsLeftOnCard(draft, { answered: true, round: 2 }, "none"), false);
+  assert.equal(editsLeftOnCard({ ...draft, body: "Yes" }, answered, "none"), false);
+
+  // Overlapping notes: each shows under its last line, and goes out in that same order.
+  const wide = note("w", 3, 5, "About items 1 and 2."), narrow = note("n", 4, 4, "About item 1's line.");
+  assert.deepEqual(notedAnnotations([wide, narrow], description).map(each => each.id), ["n", "w"]);
+  assert.deepEqual(notedAnnotations([wide, narrow]).map(each => each.id), ["n", "w"]);
 });

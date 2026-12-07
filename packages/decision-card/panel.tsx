@@ -3,7 +3,7 @@ import { Component, lazy, Suspense, useId, useState, type ReactNode } from "reac
 import type { AnnotateTarget } from "./annotate.tsx";
 import { CardGlyph as Glyph, cx } from "./glyphs.tsx";
 import { useNoteCount, useWriteEntry } from "./react.ts";
-import { draftText, editedSinceSent, notedAnnotations, notesOf, outgoingText, pickOption, REPLY_LIMIT, replyInputOf, replyMode, replyTooLong, scopeMoved, sendBlock, writes, type Draft, type DraftTarget, type WriteKind } from "./store.ts";
+import { draftText, editedSinceSent, editsLeftOnCard, notedAnnotations, notesOf, outgoingText, pickOption, REPLY_LIMIT, replyInputOf, replyMode, replyTooLong, scopeMoved, sendBlock, writes, type Draft, type DraftTarget, type WriteKind } from "./store.ts";
 import type { CardItem, Decision, DecisionLink, ReplyCall, Writer, WriteResult } from "./types.ts";
 
 const STATE_LABEL: Record<Decision["state"], string> = { "needs-you": "Needs you", answered: "Answered, awaiting follow-up", closed: "Closed" };
@@ -67,7 +67,7 @@ export function DecisionPanel({ item, decision, writer, writesOff, reply, descri
       <ul className="space-y-1">{decision.links.map((link, index) => <li key={index} className="min-w-0 text-sm wrap-anywhere"><DecisionLinkView link={link} /></li>)}</ul>
     </div> : null}
     {decision.unreadable.length > 0 ? <p className="mt-3 text-xs text-warning-text">Could not read {decision.unreadable.join(", ")} on this card; the description below has the full text.</p> : null}
-    {draft.unsent ? <UnsentEdits itemRef={item.ref} draft={draft} busy={busy} description={description} inBox={mode === "reply"} /> : null}
+    {draft.unsent || editsLeftOnCard(draft, decision, mode) ? <UnsentEdits itemRef={item.ref} draft={draft} busy={busy} description={description} inBox={mode === "reply"} /> : null}
     {mode === "round" ? <p className="mt-3 text-xs text-warning-text">Reply is off: the card's round cannot be read, so an answer could not name it. Answer in the decision thread.</p>
       : mode === "finish" ? <FinishBox item={item} decision={decision} writer={writer!} target={target} reply={reply} description={description} />
       : mode === "reply" ? <ReplyBox item={item} decision={decision} writer={writer!} target={target} reply={reply} description={description} />

@@ -111,9 +111,13 @@ they are gone or appear in two places equally near, it is listed under the
 description, still sent after the others, and can be edited or removed there.
 Without notes the reply is the box's text exactly, as before.
 
-A reply whose outcome is unknown is held as sent: a retry sends exactly that
-text again under the same request, never edits made since. Those edits stay on
-the draft; if the earlier reply turns out to be on the card, the card says
+A reply whose outcome is unknown is held as sent: a retry, a new request after
+new write settings, or a review for a changed question in the same round sends
+exactly that text again, never edits made since, until the task view has
+checked the card for the earlier request's answer. Only a new round lets it
+go. Those edits stay on the draft; when the earlier reply turns out to be on
+the card (from a send's result, or a fresh read showing the round answered and
+the flag cleared), the card says
 "Your earlier answer is on the card; your later edits were not sent" and keeps
 them to copy, or to send as a new reply while the round still takes one.
 **Reply: finish** sends no text, so it is never refused for length; Reply's
@@ -172,6 +176,10 @@ A reply is bound to the round and question it was written for. When the card
 moves to a new round or question, the page never sends it as it is: it shows
 the old text for review, and **Use for round N** sends it as a new request for
 the card as it is now.
+
+After installing a new version of this plugin or Mission control, install
+both and **reload bb**: an earlier version still running in the page shares
+the reply drafts but sends replies without their notes.
 
 ## Writes
 

@@ -56,7 +56,12 @@ export type Draft = {
   priorRequestIds: string[];
 };
 
-export type Submitted = { text: string; body: string; annotations: Annotation[] };
+/**
+ * A reply's held text. `earlier`: it was sent under an earlier request id (one in
+ * `priorRequestIds`) whose outcome is not settled, so it stays held until the task view has
+ * checked the card for those ids' answer and found none (a send that ends `ok`).
+ */
+export type Submitted = { text: string; body: string; annotations: Annotation[]; earlier?: boolean | undefined };
 
 /** What a reply was written for: the decision's round and its question (the attention message). */
 export type DraftTarget = { round: number; question: string | null };
@@ -73,15 +78,18 @@ export const notesOf = (draft: { annotations?: readonly Annotation[] | undefined
 export const quoteLines = (text: string) => text.split(/\r?\n/).map(line => line.trimEnd() ? `> ${line.trimEnd()}` : ">").join("\n");
 
 /**
- * The annotations a reply carries (those with a note), in the order they show: by where each sits
- * in `description` now, then the ones no longer in it, by the lines they were picked from. Without
- * a description, by the lines they were picked from.
+ * The annotations a reply carries (those with a note), in the one order used everywhere, the order
+ * they show: each sits under the last line it quotes, so by that line, then by the first; by where
+ * each sits in `description` now, then the ones no longer in it, by the lines they were picked
+ * from. Without a description, by the lines they were picked from.
  */
+export const byPlace = (a: { start: number; end: number }, b: { start: number; end: number }) => a.end - b.end || a.start - b.start;
+
 export function notedAnnotations(annotations: readonly Annotation[], description: string | null = null): Annotation[] {
   return annotations.filter(each => each.note.trim() !== "")
     .map((annotation, index) => ({ annotation, index, at: description === null ? annotation : placeAnnotation(description, annotation) }))
     .sort((a, b) => Number(a.at === null) - Number(b.at === null)
-      || (a.at && b.at ? a.at.start - b.at.start || a.at.end - b.at.end : a.annotation.start - b.annotation.start)
+      || (a.at && b.at ? byPlace(a.at, b.at) : byPlace(a.annotation, b.annotation))
       || a.index - b.index)
     .map(each => each.annotation);
 }
@@ -194,7 +202,8 @@ const carried = (draft: Draft) => [...draft.priorRequestIds, draft.requestId].sl
  */
 export function editDraft(draft: Draft, body: string, nextId = newRequestId, annotations: Annotation[] = notesOf(draft)): Draft {
   const next = { ...draft, body, annotations };
-  if (draft.sent === "no" && draftText(next) !== draftText(draft)) return { ...newDraft(nextId(), body, annotations), scope: draft.scope, target: draft.target, priorRequestIds: carried(draft), unsent: draft.unsent };
+  // A draft holding an earlier send's text keeps its id: edits do not change what it sends.
+  if (draft.sent === "no" && !draft.submitted && draftText(next) !== draftText(draft)) return { ...newDraft(nextId(), body, annotations), scope: draft.scope, target: draft.target, priorRequestIds: carried(draft), unsent: draft.unsent };
   return next;
 }
 
@@ -241,7 +250,10 @@ export function settleDraft(draft: Draft, result: Pick<WriteResult, "posted" | "
     return newDraft(nextId());
   }
   if (posted === "unknown" || draft.sent === "unknown") return { ...draft, sent: "unknown" };
-  // Certainly nothing posted under this request: what it sent is no longer on hold.
+  // Certainly nothing posted under this request. Text held from an earlier request stays held
+  // until the task view has checked the card for that request's answer and found none: only a send
+  // that ends `ok` (it cleared under another answer) says so; a refused preflight may not have looked.
+  if (draft.submitted?.earlier && result.status !== "ok") return { ...draft, sent: "no" };
   return { ...draft, sent: "no", submitted: undefined };
 }
 
@@ -290,13 +302,15 @@ export const readWriteEntry = (ref: string): WriteEntry => entryOf(ref);
 /**
  * A new request for the draft, bound to `scope` unless it is blank (a blank draft is bound to
  * nothing). It keeps the text and notes, and what an earlier request sent that may be on the card
- * (`submitted`): the new request sends that again, so Reply finds it as its own and posts nothing
- * twice. Only a reply reviewed for a new round (`fresh`) sends what the draft holds now.
+ * (`submitted`, now marked `earlier`): the new request sends that again, so Reply finds it as its
+ * own and posts nothing twice. A round takes one answer, so only a reply reviewed for a new round
+ * (`newRound`) lets go of it, and of the note that earlier edits went unsent: it sends what the
+ * draft holds now.
  */
-const restart = (draft: Draft, scope: string, target: DraftTarget | null = null, fresh = false): Draft => {
-  const submitted = fresh ? undefined : draft.submitted;
+const restart = (draft: Draft, scope: string, target: DraftTarget | null = null, newRound = false): Draft => {
+  const submitted = newRound || !draft.submitted ? undefined : { ...draft.submitted, earlier: true };
   const blank = outgoingText({ ...draft, submitted }).trim() === "";
-  return { ...newDraft(newRequestId(), draft.body, notesOf(draft)), submitted, unsent: draft.unsent, scope: blank ? null : scope, target: blank ? null : target };
+  return { ...newDraft(newRequestId(), draft.body, notesOf(draft)), submitted, unsent: newRound ? undefined : draft.unsent, scope: blank ? null : scope, target: blank ? null : target };
 };
 
 /**
@@ -322,8 +336,12 @@ export const writes = {
     if (entryOf(ref).busy) return;
     change(ref, draft => ({ body: draft.body, annotations: edit(notesOf(draft)) }), scope, target);
   },
-  /** A reply reviewed for the card's new round or question: the same text, a new request id, bound there. */
-  retarget: (ref: string, scope: string, target: DraftTarget) => update(ref, entry => entry.busy ? entry : { ...entry, draft: { ...restart(entry.draft, scope, target, true), priorRequestIds: carried(entry.draft) } }),
+  /**
+   * A reply reviewed for the card's new round or question: a new request id, bound there. For a
+   * changed question in the same round it still sends what it sent before, if that may be on the
+   * card (the round takes one answer); for a new round, the text it holds now.
+   */
+  retarget: (ref: string, scope: string, target: DraftTarget) => update(ref, entry => entry.busy ? entry : { ...entry, draft: { ...restart(entry.draft, scope, target, entry.draft.target?.round !== target.round), priorRequestIds: carried(entry.draft) } }),
   dismiss: (ref: string) => update(ref, entry => ({ ...entry, result: null })),
   /** After you checked the comments: the same text as a new reply under `scope`, with a new request id. */
   startNew: (ref: string, scope: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: { ...restart(entry.draft, scope, entry.draft.target), priorRequestIds: carried(entry.draft) } }),
@@ -408,3 +426,13 @@ export function replyInputOf(item: CardItem, decision: Decision, writer: Writer,
 
 /** How many notes an item's draft holds, without starting a draft for it. */
 export const readNoteCount = (ref: string) => entries.get(ref)?.draft.annotations?.length ?? 0;
+
+/**
+ * Whether the card, as read now, shows that the draft's earlier send landed while later edits
+ * never went out: the draft holds sent text with an open outcome and edits since, and the card has
+ * an answer for that round and offers neither Reply nor Finish. The page says so and keeps the
+ * edits, even when no send of this page settled it (a lost answer, then a fresh read).
+ */
+export function editsLeftOnCard(draft: Draft, decision: Pick<Decision, "answered" | "round">, mode: ReplyMode): boolean {
+  return !draft.unsent && mode === "none" && decision.answered && draft.target?.round === decision.round && editedSinceSent(draft);
+}

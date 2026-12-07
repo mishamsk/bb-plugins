@@ -23,7 +23,10 @@ key or the meaning of a field; add only optional fields, which an older bundle
 leaves alone (notes, `annotations`, and a reply's held text, `submitted`, came
 this way).
 
-**Reinstall both plugins whenever this package changes.** Both bundles share
+**Reinstall both plugins whenever this package changes, then reload bb.** A
+page keeps running the bundles it loaded until it reloads, and an earlier
+bundle shares the drafts while ignoring fields it predates (notes, a reply's
+held text), so a Reply from it would send without them. Both bundles share
 one draft store per page, and the store's key names only its shape, not its
 rules: a fix here installed into one plugin leaves the other applying the old
 rules to the same drafts. `just install <plugin>` refreshes the link

@@ -4,7 +4,8 @@
 
 Author: @mishamsk
 
-- Annotate the card's description in the modal (full screen on a phone too) before you reply: pick a line or a range by tapping or dragging its line numbers and add a note. Reply sends one reply through the Kata task view's `reply` RPC, each noted region quoted before its note, then your reply. Notes are kept with the draft, shared with the task view (whose 0.4.0 this matches, with its handling of repeated lines, edited descriptions, retries and length). Install both together, then **reload bb**: a bundle of the earlier version still open in the page shares the drafts but sends replies without their notes.
+- **Install both plugins, then reload bb.** A page that still runs the earlier version shares the draft store with this one but ignores notes and held replies: until it reloads, a Reply from it sends the reply box's text without its notes, and a retry there can send edited text.
+- Annotate the card's description in the modal (full screen on a phone too) before you reply: pick a line or a range by tapping or dragging its line numbers and add a note. Reply sends one reply through the Kata task view's `reply` RPC, each noted region quoted before its note, then your reply. Notes are kept with the draft, shared with the task view (whose 0.4.0 this matches, with its handling of repeated lines, edited descriptions, retries and length).
 
 ## 0.4.1
 

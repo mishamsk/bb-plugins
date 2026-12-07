@@ -4,7 +4,7 @@ import { File, type FileOptions } from "@pierre/diffs/react";
 import { useCallback, useMemo, useState, type CSSProperties } from "react";
 import { cx } from "./glyphs.tsx";
 import { useWriteEntry } from "./react.ts";
-import { headingAbove, linesOf, matchesOf, newRequestId, notesOf, placeAnnotation, writes, type Annotation, type DraftTarget } from "./store.ts";
+import { byPlace, headingAbove, linesOf, matchesOf, newRequestId, notesOf, placeAnnotation, writes, type Annotation, type DraftTarget } from "./store.ts";
 import type { Writer } from "./types.ts";
 
 /** What annotating a card's description writes to: the card's reply draft, as Reply would bind it. */
@@ -33,9 +33,10 @@ export function AnnotatedBody({ body, annotate }: { body: string; annotate: Anno
   const edit = useCallback((change: (annotations: Annotation[]) => Annotation[]) => writes.annotate(itemRef, change, writer.scope, target), [itemRef, writer.scope, target.round, target.question]);
 
   const file = useMemo<FileContents>(() => ({ name: "description.md", contents: body, cacheKey: `kata-card:${itemRef}:${body.length}:${hash(body)}` }), [itemRef, body]);
-  const placed = notesOf(draft).map(annotation => ({ annotation, at: placeAnnotation(body, annotation) }));
+  // In the order Reply sends them: under their last line, by that line, then by their first.
+  const placed = notesOf(draft).flatMap(annotation => { const at = placeAnnotation(body, annotation); return at ? [{ annotation, at }] : []; }).sort((a, b) => byPlace(a.at, b.at));
   // Notes whose lines are gone (or now match in two places equally near), in the order Reply sends them.
-  const detached = placed.filter(each => each.at === null).map(each => each.annotation).sort((a, b) => a.start - b.start);
+  const detached = notesOf(draft).filter(annotation => placeAnnotation(body, annotation) === null).sort(byPlace);
   // Pierre redraws its annotation rows when this list changes, so it changes only when a note
   // moves, appears or goes, never while you type one (each note reads its text from the draft).
   const pick = picked && !dragging && busy === null ? ordered(picked) : null;
