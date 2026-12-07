@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+Author: @mishamsk
+
+- **Install both plugins, then reload bb.** A page still running the earlier version shows a note on a linked document as a note on the description whose lines are gone, and a Reply from it quotes the note's excerpt without its reference.
+- **Annotate** beside a card's linked Markdown or HTML file opens it in bb's file preview with the **Annotate for card** viewer (this plugin's own copy, as the task view's 0.5.0): select text, add a note, and it joins the card's reply as a compact reference (lines or a CSS selector) and an excerpt of at most 200 characters. The modal lists them under **Notes on linked documents**; Reply sends them after the notes on the description, grouped by file in link order.
+
 ## 0.5.0
 
 Author: @mishamsk

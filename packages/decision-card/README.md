@@ -8,8 +8,10 @@ The Kata decision card UI used by two plugins in this repository:
 It holds the card (`panel.tsx`: question, options, recommendation, links,
 reply box, Reply: finish, the draft checks and the write result), the
 description's annotate view (`annotate.tsx`, loaded as its own chunk), the
-reply drafts and the reply text they compose (`store.ts`) and the shapes it
-reads (`types.ts`). It writes nothing:
+reply drafts and the reply text they compose (`store.ts`), the "Annotate for
+card" viewer for linked Markdown and HTML documents (`doc-viewer.tsx`, a
+`fileOpener` each plugin registers with no extensions) with its reference
+building and card matching (`linked.ts`), and the shapes it reads (`types.ts`). It writes nothing:
 a page passes the card a `reply` function, which always calls the task view's
 `reply` RPC.
 
@@ -20,8 +22,11 @@ different versions share it too (one plugin updated before the other, or a
 page not reloaded since an update), so they see the same drafts, listeners and
 send lock, and a reply never goes out twice from two copies. Never change the
 key or the meaning of a field; add only optional fields, which an older bundle
-leaves alone (notes, `annotations`, and a reply's held text, `submitted`, came
-this way).
+leaves alone (notes, `annotations`, a reply's held text, `submitted`, and a
+note's linked document, `source`, came this way). The viewer finds the card a
+note joins in a second per-page registry under its own key
+(`bb-kata-decision-card/doc-notes@1`), under the same rule: a card shown with
+Reply offers itself there, and Annotate records which card opened a file.
 
 **Reinstall both plugins whenever this package changes, then reload bb.** A
 page keeps running the bundles it loaded until it reloads, and an earlier

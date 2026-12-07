@@ -71,7 +71,12 @@ with another identity turns writes off). Writes run as that actor:
   the card's description: the text then starts, for each noted region, with
   those lines quoted (`> `, so `> > ` in the comment), a blank line and the
   note about them, before any overall reply; read each note against the
-  lines just above it. Then the two clears, as in Resolve, only
+  lines just above it. Notes on the card's linked documents follow, each
+  as a reference line (`> <label> · <path>:L12–L15` for Markdown lines,
+  `> <label> · <path> @ <css selector>` for an HTML element, or
+  `(excerpt only: <why>)` when no place was found), a quoted excerpt
+  (`> "<excerpt>"`, at most 200 characters), a blank line and the note:
+  open the file at that place to read the context. Then the two clears, as in Resolve, only
   if the card is still open, on the same round and unchanged. A round gets
   one answer: when a comment starting `answer r:<short>.r<round>` is already
   there (yours from chat, or an earlier Reply), Reply posts nothing and only

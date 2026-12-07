@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+Author: @mishamsk
+
+- **Install both plugins, then reload bb.** A page still running the earlier version shows a note on a linked document as a note on the description whose lines are gone, and a Reply from it quotes the note's excerpt without its reference.
+- Note what a decision card's linked documents say before you reply. **Annotate** beside a linked Markdown or HTML file (thread storage, or a file on `decisionFileHost`) opens it in bb's file preview with the new **Annotate for card** viewer: select text and add a note. HTML shows in a sandboxed frame that runs no scripts. The note joins the reply of the card that opened the file, or of a card you pick when none did.
+- Notes on documents stay compact: a reference (`<label> · <path>:L12–L15` for Markdown, found by matching the selected words against the source; `<label> · <path> @ <css selector>` for HTML, an id or the shortest unique `nth-of-type` path), then a quoted excerpt of at most 200 characters, then the note. When the Markdown words appear more than once or nowhere, the reference says `(excerpt only: …)`.
+- The card lists them under **Notes on linked documents** with Remove. Reply sends notes on the description first, as before, then these grouped by file in link order, then the box's text; the preview and the length check include them. The reply RPC, the answer line, idempotency and held-reply rules are unchanged; notes on documents are an optional `source` on a draft's notes, under the shared store's key.
+
 ## 0.4.0
 
 Author: @mishamsk

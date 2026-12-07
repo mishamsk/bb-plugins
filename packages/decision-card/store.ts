@@ -5,7 +5,37 @@ import type { CardItem, Decision, ReplyInput, Writer, WriteResult } from "./type
  * text of those lines as they were when you picked them (`quote`), which is what the reply
  * quotes, even if the description changes later.
  */
-export type Annotation = { id: string; start: number; end: number; quote: string; note: string };
+export type Annotation = {
+  id: string; start: number; end: number; quote: string; note: string;
+  /**
+   * Set on a note about a document the card links (see `NoteSource`), unset on one about the
+   * description. Optional, under the store's rule: a bundle built before it sees such a note as one
+   * on the description whose lines are gone, and quotes its excerpt.
+   */
+  source?: NoteSource | undefined;
+};
+
+/**
+ * Where a note on a linked document points, kept compact: the link and file, and a place in it
+ * (Markdown lines, `start`–`end` of the note, or an HTML element's CSS selector). The note's
+ * `quote` is a short excerpt of the selected text, never the document.
+ */
+export type NoteSource = {
+  /** The link's label on the card. */
+  label: string;
+  /** The file: relative to the thread's storage for a thread-storage link, else absolute. */
+  path: string;
+  /** The link's position in the card's links: notes go out grouped by file, in link order. */
+  link: number;
+  /**
+   * `lines`: the excerpt is lines `start`–`end` of the Markdown source. `selector`: it is in the
+   * element `selector` names. `excerpt`: no place was found (`why` says why), only the excerpt.
+   */
+  at: { kind: "lines" } | { kind: "selector"; selector: string } | { kind: "excerpt"; why: string };
+};
+
+/** A note on the card's description: one without a source. */
+export const onDescription = (annotation: Pick<Annotation, "source">) => annotation.source === undefined;
 
 /**
  * A reply being written. Its request id is Kata's idempotency key: every send of the draft uses
@@ -79,7 +109,7 @@ export const notesOf = (draft: { annotations?: readonly Annotation[] | undefined
 export const quoteLines = (text: string) => text.split(/\r?\n/).map(line => line.trimEnd() ? `> ${line.trimEnd()}` : ">").join("\n");
 
 /**
- * The annotations a reply carries (those with a note), in the one order used everywhere, the order
+ * The notes on the description a reply carries (those with a note), in the one order used everywhere, the order
  * they show: each sits under the last line it quotes, so by that line, then by the first; by where
  * each sits in `description` now, then the ones no longer in it, by the lines they were picked
  * from. Without a description, by the lines they were picked from.
@@ -87,7 +117,7 @@ export const quoteLines = (text: string) => text.split(/\r?\n/).map(line => line
 export const byPlace = (a: { start: number; end: number }, b: { start: number; end: number }) => a.end - b.end || a.start - b.start;
 
 export function notedAnnotations(annotations: readonly Annotation[], description: string | null = null): Annotation[] {
-  return annotations.filter(each => each.note.trim() !== "")
+  return annotations.filter(each => each.note.trim() !== "" && onDescription(each))
     .map((annotation, index) => ({ annotation, index, at: description === null ? annotation : placeAnnotation(description, annotation) }))
     .sort((a, b) => Number(a.at === null) - Number(b.at === null)
       || (a.at && b.at ? byPlace(a.at, b.at) : byPlace(a.annotation, b.annotation))
@@ -96,17 +126,51 @@ export function notedAnnotations(annotations: readonly Annotation[], description
 }
 
 /**
- * The text a reply sends. Each noted region, in the order the notes show (see
- * `notedAnnotations`): its lines as a quote, a blank line, the note. Then the overall text, if
- * any. Blocks are separated by blank lines. Without notes it is the overall text exactly as
+ * The text a reply sends. Each noted region of the description, in the order the notes show (see
+ * `notedAnnotations`): its lines as a quote, a blank line, the note. Then each note on a linked
+ * document (see `linkedNotes`): its reference and excerpt as a quote, a blank line, the note. Then
+ * the overall text, if any. Blocks are separated by blank lines. Without notes it is the overall text exactly as
  * written, as before annotations existed.
  */
 export function composeReply(body: string, annotations: readonly Annotation[], description: string | null = null): string {
   const noted = notedAnnotations(annotations, description);
-  if (noted.length === 0) return body;
+  const linked = linkedNotes(annotations);
+  if (noted.length === 0 && linked.length === 0) return body;
   const blocks = noted.map(each => `${quoteLines(each.quote)}\n\n${each.note.trim()}`);
+  // Then the notes on linked documents: a compact reference and the excerpt, never the document.
+  for (const each of linked) blocks.push(`> ${referenceOf(each.source!, each)}\n> "${oneLine(each.quote)}"\n\n${each.note.trim()}`);
   if (body.trim()) blocks.push(body.trim());
   return blocks.join("\n\n");
+}
+
+/**
+ * The notes on linked documents a reply carries (those with a note): grouped by file in the
+ * card's link order, then by their lines in the file (Markdown), then in the order added.
+ */
+export function linkedNotes(annotations: readonly Annotation[]): Annotation[] {
+  return annotations.map((annotation, index) => ({ annotation, index }))
+    .filter(({ annotation }) => annotation.source !== undefined && annotation.note.trim() !== "")
+    .sort((a, b) => a.annotation.source!.link - b.annotation.source!.link
+      || a.annotation.source!.path.localeCompare(b.annotation.source!.path)
+      || (a.annotation.source!.at.kind === "lines" && b.annotation.source!.at.kind === "lines" ? byPlace(a.annotation, b.annotation) : 0)
+      || a.index - b.index)
+    .map(each => each.annotation);
+}
+
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/**
+ * A linked-document note's reference line: `<label> · <path>:L12–L15` (Markdown lines),
+ * `<label> · <path> @ <selector>` (an HTML element), or the file and why only the excerpt is
+ * given. A label that is the path itself is left out.
+ */
+export function referenceOf(source: NoteSource, lines: Pick<Annotation, "start" | "end">): string {
+  const label = oneLine(source.label);
+  const file = label && label !== source.path ? `${label} · ${source.path}` : source.path;
+  const { at } = source;
+  if (at.kind === "lines") return `${file}:${lines.start === lines.end ? `L${lines.start}` : `L${lines.start}–L${lines.end}`}`;
+  if (at.kind === "selector") return `${file} @ ${at.selector}`;
+  return `${file} (excerpt only: ${at.why})`;
 }
 
 /** The text a draft holds now: its notes' quotes and notes, then its overall text. */
@@ -122,7 +186,8 @@ export const outgoingText = (draft: Pick<Draft, "body" | "annotations" | "submit
 export function editedSinceSent(draft: Pick<Draft, "body" | "annotations" | "submitted">): boolean {
   const sent = draft.submitted;
   if (!sent) return false;
-  const key = (notes: readonly Annotation[]) => JSON.stringify(notes.filter(each => each.note.trim() !== "").map(each => [each.start, each.end, each.quote, each.note.trim()]));
+  // A note on a linked document also keys on its file and place (a note on the description as before).
+  const key = (notes: readonly Annotation[]) => JSON.stringify(notes.filter(each => each.note.trim() !== "").map(each => each.source ? [each.start, each.end, each.quote, each.note.trim(), each.source] : [each.start, each.end, each.quote, each.note.trim()]));
   return draft.body.trim() !== sent.body.trim() || key(notesOf(draft)) !== key(sent.annotations);
 }
 
@@ -429,8 +494,8 @@ export function replyInputOf(item: CardItem, decision: Decision, writer: Writer,
   };
 }
 
-/** How many notes an item's draft holds, without starting a draft for it. */
-export const readNoteCount = (ref: string) => entries.get(ref)?.draft.annotations?.length ?? 0;
+/** How many notes on the description an item's draft holds, without starting a draft for it. */
+export const readNoteCount = (ref: string) => entries.get(ref)?.draft.annotations?.filter(onDescription).length ?? 0;
 
 /**
  * Whether the card, as read now, shows that the draft's earlier send landed while later edits

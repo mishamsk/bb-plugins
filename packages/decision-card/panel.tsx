@@ -1,9 +1,10 @@
 import { experimental_FileLink as FileLink, Markdown, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { Component, lazy, Suspense, useId, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useId, useState, type ReactNode } from "react";
+import { DOC_VIEWER_ID, docTargetOf, offerCard, openedFrom, withdrawCard } from "./linked.ts";
 import type { AnnotateTarget } from "./annotate.tsx";
 import { CardGlyph as Glyph, cx } from "./glyphs.tsx";
 import { useNoteCount, useWriteEntry } from "./react.ts";
-import { draftText, editedSinceSent, editsLeftOnCard, notedAnnotations, notesOf, outgoingText, pickOption, REPLY_LIMIT, replyInputOf, replyMode, replyTooLong, scopeMoved, sendBlock, writes, type Draft, type DraftTarget, type WriteKind } from "./store.ts";
+import { draftText, editedSinceSent, editsLeftOnCard, linkedNotes, notedAnnotations, notesOf, outgoingText, referenceOf, pickOption, REPLY_LIMIT, replyInputOf, replyMode, replyTooLong, scopeMoved, sendBlock, writes, type Annotation, type Draft, type DraftTarget, type WriteKind } from "./store.ts";
 import type { CardItem, Decision, DecisionLink, ReplyCall, Writer, WriteResult } from "./types.ts";
 
 const STATE_LABEL: Record<Decision["state"], string> = { "needs-you": "Needs you", answered: "Answered, awaiting follow-up", closed: "Closed" };
@@ -34,6 +35,11 @@ export function DecisionPanel({ item, decision, writer, writesOff, reply, descri
   const target: DraftTarget = { round: decision.round, question: decision.question };
   const keys = decision.options.map(option => option.key);
   const pick = (key: string) => { if (writer && busy === null) writes.edit(item.ref, pickOption(draft.body, key, keys), writer.scope, target); };
+  // A card you can reply to offers itself to the "Annotate for card" viewer: notes made there on
+  // its linked documents join this reply, for this scope and round.
+  const offered = canReply && writer ? JSON.stringify({ ref: item.ref, title: item.title, scope: writer.scope, target, links: decision.links }) : null;
+  useEffect(() => { if (offered) offerCard(JSON.parse(offered)); else withdrawCard(item.ref); }, [offered, item.ref]);
+  const linked = notesOf(draft).filter(each => each.source !== undefined);
   return <section aria-label="Decision" className={cx("mx-5 mb-4 min-w-0 rounded-xl border p-4", decision.state === "needs-you" ? "border-destructive/40 bg-surface-destructive/60" : "border-border bg-surface-recessed/40")}>
     <div className="flex flex-wrap items-center gap-2">
       <StateBadge state={decision.state} />
@@ -64,8 +70,12 @@ export function DecisionPanel({ item, decision, writer, writesOff, reply, descri
     {decision.recommendation ? <p className="mt-3 text-sm text-foreground wrap-anywhere"><span className="font-medium">Recommended: </span>{decision.recommendation}</p> : null}
     {decision.links.length > 0 ? <div className="mt-3">
       <p className="mb-1 text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">Links</p>
-      <ul className="space-y-1">{decision.links.map((link, index) => <li key={index} className="min-w-0 text-sm wrap-anywhere"><DecisionLinkView link={link} /></li>)}</ul>
+      <ul className="space-y-1">{decision.links.map((link, index) => <li key={index} className="flex min-w-0 items-baseline gap-2 text-sm wrap-anywhere">
+        <span className="min-w-0"><DecisionLinkView link={link} /></span>
+        {canReply ? <AnnotateLink itemRef={item.ref} link={link} /> : null}
+      </li>)}</ul>
     </div> : null}
+    {linked.length > 0 ? <LinkedNotes itemRef={item.ref} notes={linked} writer={writer} target={target} busy={busy} /> : null}
     {decision.unreadable.length > 0 ? <p className="mt-3 text-xs text-warning-text">Could not read {decision.unreadable.join(", ")} on this card; the description below has the full text.</p> : null}
     {draft.unsent || editsLeftOnCard(draft, decision, mode) ? <UnsentEdits itemRef={item.ref} draft={draft} busy={busy} description={description} inBox={mode === "reply"} own={draft.unsent === "own"} /> : null}
     {mode === "round" ? <p className="mt-3 text-xs text-warning-text">Reply is off: the card's round cannot be read, so an answer could not name it. Answer in the decision thread.</p>
@@ -102,6 +112,36 @@ function DecisionLinkView({ link }: { link: DecisionLink }) {
     case "text":
       return <span className="text-muted-foreground">{link.label}</span>;
   }
+}
+
+/**
+ * Annotate on a linked Markdown or HTML document: opens it in the "Annotate for card" viewer,
+ * where notes on selected text join this card's reply.
+ */
+function AnnotateLink({ itemRef, link }: { itemRef: string; link: DecisionLink }) {
+  const navigate = useBbNavigate();
+  const target = docTargetOf(link);
+  if (!target) return null;
+  const open = () => { openedFrom(itemRef, target); navigate.experimental_openFilePreview({ target, location: null, opener: DOC_VIEWER_ID }); };
+  return <button type="button" onClick={open} title="Open it to select text and add notes to this reply"
+    className="shrink-0 rounded px-1.5 text-[11px] font-medium text-muted-foreground hover:bg-surface-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Annotate</button>;
+}
+
+/** Notes on the card's linked documents, in the order Reply sends them: reference, excerpt, note, Remove. */
+function LinkedNotes({ itemRef, notes, writer, target, busy }: { itemRef: string; notes: Annotation[]; writer: Writer | null; target: DraftTarget; busy: WriteKind | null }) {
+  const shown = [...linkedNotes(notes), ...notes.filter(each => !each.note.trim())];
+  const remove = (id: string) => { if (writer) writes.annotate(itemRef, list => list.filter(each => each.id !== id), writer.scope, target); };
+  return <div className="mt-3" role="group" aria-label="Notes on linked documents">
+    <p className="mb-1 text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">Notes on linked documents</p>
+    <ul className="space-y-1.5">{shown.map(each => <li key={each.id} className="rounded-lg border border-border bg-card px-2.5 py-2 text-xs">
+      <div className="flex items-start gap-2">
+        <p className="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground wrap-anywhere">{referenceOf(each.source!, each)}</p>
+        {writer ? <button type="button" onClick={() => remove(each.id)} disabled={busy !== null} className="shrink-0 rounded px-1.5 text-[11px] text-muted-foreground hover:bg-surface-raised hover:text-foreground disabled:opacity-50">Remove</button> : null}
+      </div>
+      <blockquote className="mt-1 border-l-2 border-border pl-2 text-muted-foreground wrap-anywhere">“{each.quote}”</blockquote>
+      <p className="mt-1 whitespace-pre-wrap text-sm text-foreground wrap-anywhere">{each.note.trim() || <span className="text-xs text-muted-foreground">Empty note: Reply leaves it out.</span>}</p>
+    </li>)}</ul>
+  </div>;
 }
 
 /** A path bb cannot open here: shown whole, selectable, with Copy. */
@@ -163,7 +203,10 @@ function ReplyBox({ item, decision, writer, target, reply: call, description }: 
   // What Reply sends: the text it sent before while that may be on the card, else the draft now.
   const text = outgoingText(draft, description);
   const resend = draft.submitted !== undefined;
-  const notes = resend ? notedAnnotations(draft.submitted!.annotations).length : notedAnnotations(notesOf(draft)).length;
+  const held = resend ? draft.submitted!.annotations : notesOf(draft);
+  const onLines = notedAnnotations(held).length;
+  const onDocs = linkedNotes(held).length;
+  const notes = onLines + onDocs;
   const tooLong = replyTooLong(item.ref, decision.round, text);
   const ready = text.trim().length > 0 && !tooLong && busy === null && block === null;
   const reply = useReply(item, decision, writer, target, call, description);
@@ -177,7 +220,7 @@ function ReplyBox({ item, decision, writer, target, reply: call, description }: 
       placeholder={notes > 0 ? "Anything else (optional): it goes after your notes" : decision.options.length > 0 ? "Pick an option above, or write your answer" : "Write your answer"} disabled={busy !== null}
       className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-base text-foreground placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 sm:text-sm" />
     {notes > 0 ? <details className="rounded-lg border border-border bg-card px-3 py-2 text-xs">
-      <summary className="cursor-pointer text-foreground">{notes === 1 ? "1 note" : `${notes} notes`} on the description go first, each after the lines it quotes · <span className="text-muted-foreground">{resend ? "Preview what Reply sends again" : "Preview the reply"}</span></summary>
+      <summary className="cursor-pointer text-foreground">{notesSummary(onLines, onDocs)} · <span className="text-muted-foreground">{resend ? "Preview what Reply sends again" : "Preview the reply"}</span></summary>
       <pre className="mt-2 max-h-72 overflow-y-auto whitespace-pre-wrap font-mono text-[11.5px] text-foreground wrap-anywhere">{text}</pre>
     </details> : null}
     {tooLong ? <p className="text-xs text-warning-text">This reply is too long for a Kata comment: with the lines your notes quote, the answer line and the quoting, it must fit in {REPLY_LIMIT.toLocaleString("en")} characters. Shorten it, or note fewer lines.</p> : null}
@@ -372,4 +415,12 @@ export function CardText({ body, comments, commentsTruncated, ago, annotate = nu
       </li>)}</ol> : <p className="text-xs text-muted-foreground">No comments.</p>}
     </CardSection>
   </>;
+}
+
+/** What the reply preview says goes before the reply box's text. */
+export function notesSummary(onLines: number, onDocs: number): string {
+  const count = (n: number) => n === 1 ? "1 note" : `${n} notes`;
+  if (onDocs === 0) return `${count(onLines)} on the description go first, each after the lines it quotes`;
+  if (onLines === 0) return `${count(onDocs)} on linked documents go first, each after its reference and excerpt`;
+  return `${count(onLines)} on the description, then ${count(onDocs)} on linked documents, go first`;
 }

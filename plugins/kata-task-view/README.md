@@ -111,6 +111,33 @@ they are gone or appear in two places equally near, it is listed under the
 description, still sent after the others, and can be edited or removed there.
 Without notes the reply is the box's text exactly, as before.
 
+You can also note what the card's linked documents say. On a card you can
+reply to, each linked Markdown or HTML file (a thread's stored file, or a file
+on `decisionFileHost`) has **Annotate**, which opens it in bb's file preview
+with the **Annotate for card** viewer: select text in the preview and add a
+note. HTML shows in a sandboxed frame that runs none of the report's scripts.
+The note joins the reply draft of the card you opened the file from (when no
+card opened it, after a reload say, pick one of the cards you can reply to
+that are shown in the page). Notes never quote the document, only a compact
+reference and a short excerpt (at most 200 characters):
+
+```text
+> Rollout report · reports/rollout.md:L10–L11
+> "Ship to everyone at once."
+
+Not before the flag has soaked a week.
+```
+
+A Markdown note names its source lines, found by matching the selected words
+against the file; when the words appear more than once or nowhere, it says
+`(excerpt only: …)` instead. An HTML note names the selected element with a
+short CSS selector (`Plan · /srv/plan.html @ #risks > p:nth-of-type(2)`). The
+card lists them under **Notes on linked documents** (reference, excerpt,
+note, Remove). Reply sends the notes on the description first, then these,
+grouped by file in the order of the card's links, then the reply box's text;
+the preview and the length check include them. The viewer is registered with
+no file extensions, so bb never uses it for a file on its own.
+
 A reply whose outcome is unknown is held as sent: a retry, a new request after
 new write settings, or a review for a changed question in the same round sends
 exactly that text again, never edits made since, until the task view has

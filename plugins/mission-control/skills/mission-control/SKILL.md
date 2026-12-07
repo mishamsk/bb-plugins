@@ -37,7 +37,10 @@ board shows it under **Needs you**, grouped by initiative, not under Blocked,
 with a Review & reply button that opens the whole card in a modal over the
 board and answers it through the Kata task view's reply (read-only when that
 view cannot reply). The user may attach notes to lines of the card's
-description; the answer comment then quotes each region before its note. The
+description, and to selected text in its linked Markdown and HTML files; the
+answer comment then quotes each description region before its note, and gives
+each document note as a reference line (file and lines or a CSS selector) and
+a short quoted excerpt before the note. The
 label must match the task view's `decisionLabel`.
 
 You do not need to flag a pending question or approval in your own thread: the

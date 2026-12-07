@@ -110,7 +110,10 @@ options with the recommended one marked, recommendation, links, description
 and comments, and the same reply box as the task view, including notes on
 lines of the description: tap or drag its line numbers, add a note, and Reply
 sends each note after the lines it quotes, then your reply (see the task
-view's README). After updating, install both plugins and **reload bb**: an
+view's README). **Annotate** on a linked Markdown or HTML file opens it in
+bb's file preview, where notes on selected text join the card's reply as a
+compact reference (lines or a CSS selector) and a short excerpt, listed in the
+modal under **Notes on linked documents**. After updating, install both plugins and **reload bb**: an
 earlier version still running in the page sends replies without their notes. Mission control writes
 nothing itself: the modal reads the card through the task view's `detail` RPC
 and answers through its `reply` RPC, so the task view's preflight, answer
