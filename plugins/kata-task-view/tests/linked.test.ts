@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cardFor, choicesFor, docKey, docTargetOf, excerptOf, markdownPlace, meaningfulElement, offerCard, openedFrom, selectorFor, sourceFor, staticHtml, withdrawCard, type CardForNotes, type SelectorNode } from "bb-kata-decision-card/linked.ts";
-import { composeReply, editedSinceSent, linkedQuote, newDraft, notedAnnotations, quoteLines, readNoteCount, writes, type Annotation, type NoteDoc, type NoteSource } from "../ui/draft.ts";
+import { cardFor, choicesFor, docKey, docTargetOf, excerptOf, markdownPlace, meaningfulElement, offerCard, openedFrom, selectorFor, sourceFor, tabKey, withdrawCard, type CardForNotes, type SelectorNode } from "bb-kata-decision-card/linked.ts";
+import { composeReply, editedSinceSent, linkedNotes, linkedQuote, newDraft, notedAnnotations, onDescription, quoteLines, readNoteCount, writes, type Annotation, type NoteDoc, type NoteSource } from "../ui/draft.ts";
 import type { DecisionLink } from "../contract.ts";
 
 const report = `# Rollout plan
@@ -24,8 +24,13 @@ test("a selection in a Markdown document is placed on its source lines, or given
   assert.deepEqual(markdownPlace(report, "Ship to everyone\nat once."), { kind: "lines", start: 10, end: 11 });
   // A drag that clips the first and last words.
   assert.deepEqual(markdownPlace(report, "hip to everyone at onc"), { kind: "lines", start: 10, end: 11 });
-  // Entities read as their characters; what never shows (a link definition) is never matched.
-  assert.deepEqual(markdownPlace("Ship &amp; learn.\n\n[ship]: https://example.test/ship-learn \"Ship learn\"\n", "Ship & learn."), { kind: "lines", start: 1, end: 1 });
+  // Entities read as their characters.
+  assert.deepEqual(markdownPlace("Ship &amp; learn.\n\nThen review.\n", "Ship & learn."), { kind: "lines", start: 1, end: 1 });
+  // Words that also appear in hidden text (a link definition) give no place: the shown match may not be the one selected.
+  assert.deepEqual(markdownPlace("Ship &amp; learn.\n\n[ship]: https://example.test/ship-learn\n", "Ship & learn."), { kind: "excerpt", why: "appears 2 times in the file" });
+  // A second match anywhere, hidden or formatted text included, means no place.
+  assert.deepEqual(markdownPlace("See <https://example.test/x>.\n\nRun `https://example.test/x` now.\n", "https://example.test/x"), { kind: "excerpt", why: "appears 2 times in the file" });
+  assert.deepEqual(markdownPlace("Use the [guide](https://example.test/rollout-plan).\n\nRollout plan below.\n", "Rollout plan"), { kind: "excerpt", why: "appears 2 times in the file" });
   // The same words twice, or not at all: only the excerpt, saying why.
   assert.deepEqual(markdownPlace(report, "Recommended: yes."), { kind: "excerpt", why: "appears 2 times in the file" });
   assert.deepEqual(markdownPlace(report, "Ship it tomorrow"), { kind: "excerpt", why: "not found in the file" });
@@ -78,14 +83,6 @@ test("an HTML selection is named by a short selector that selects exactly its bl
   assert.equal(selectorFor(outer, resolvesIn(nested, outer)), "body > section > p");
   // Nothing names it alone: no selector, so the note gives its excerpt.
   assert.equal(selectorFor(outer, () => false), null);
-});
-
-test("an HTML report shows as static markup: the policy goes first in its head, or after the doctype", () => {
-  const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:">`;
-  assert.equal(staticHtml(`<!doctype html><html><head lang="en"><title>R</title></head><body><header>x</header></body></html>`),
-    `<!doctype html><html><head lang="en">${policy}<title>R</title></head><body><header>x</header></body></html>`);
-  assert.equal(staticHtml(`<!DOCTYPE html>\n<p>Hi</p>`), `<!DOCTYPE html>${policy}\n<p>Hi</p>`);
-  assert.equal(staticHtml(`<p>Hi</p>`), `${policy}<p>Hi</p>`);
 });
 
 const rollout: NoteDoc = { kind: "thread-storage", threadId: "thr_one", path: "reports/report.md" };
@@ -141,32 +138,52 @@ test("document notes share the draft store unchanged: an older bundle still send
   assert.equal(editedSinceSent({ ...newDraft("id-1", "", [note]), submitted: sent }), false);
 });
 
-test("a document's notes go only to the card an Annotate opened it from, or to the card picked for that open", () => {
-  const key = docKey(rollout)!;
-  // How the viewer is opened for each: bb hands it the thread and storage path, or the host path.
-  assert.equal(docKey(docTargetOf(links[0]!)!), key);
-  assert.equal(docKey({ kind: "host", threadId: "thr_x", path: "/srv/plan.html" }), docKey(docTargetOf(links[1]!)!));
+test("a document's notes go only to the card an Annotate opened its tab from, or to the card picked for that open", () => {
+  const target = docTargetOf(links[0]!)!;
+  // How the viewer is opened: bb hands it the thread and storage path, or the host path.
+  const tasks = tabKey("kata-task-view", { kind: "thread-storage", threadId: "thr_one", path: "reports/report.md" })!;
+  const board = tabKey("mission-control", { kind: "thread-storage", threadId: "thr_one", path: "reports/report.md" })!;
+  assert.equal(tabKey("kata-task-view", target), tasks);
+  assert.equal(tabKey("kata-task-view", { kind: "host", threadId: "thr_x", path: "/srv/plan.html" }), tabKey("kata-task-view", docTargetOf(links[1]!)!));
   assert.equal(docTargetOf({ kind: "thread-storage", label: "Data", threadId: "thr_one", path: "data.csv" }), null);
 
   offerCard(card("plans#c1"));
   offerCard(card("plans#c2", []));
   // Shown cards are only offered: none is chosen until an Annotate open or a pick.
-  assert.equal(cardFor(key, null), null);
-  assert.deepEqual(choicesFor(key).map(each => each.ref), ["plans#c1", "plans#c2"]);
-  openedFrom(card("plans#c1"), docTargetOf(links[0]!)!);
-  const first = cardFor(key, null)!;
-  assert.equal(first.ref, "plans#c1");
-  // A pick for this open counts; a later Annotate wins over it.
-  const open = (globalThis as Record<symbol, { opened: Map<string, { open: number }> }>)[Symbol.for("bb-kata-decision-card/doc-notes@1")]!.opened.get(key)!.open;
-  assert.equal(cardFor(key, { ref: "plans#c2", open })?.ref, "plans#c2");
-  openedFrom(card("plans#c3"), docTargetOf(links[0]!)!);
-  assert.equal(cardFor(key, { ref: "plans#c2", open })?.ref, "plans#c3");
+  assert.equal(cardFor(tasks, null), null);
+  assert.deepEqual(choicesFor(target).map(each => each.ref), ["plans#c1", "plans#c2"]);
+  openedFrom("kata-task-view", card("plans#c1"), target);
+  assert.equal(cardFor(tasks, null)?.ref, "plans#c1");
+  // The same file opened from another card in Mission control: its own tab, its own card.
+  openedFrom("mission-control", card("plans#c4"), target);
+  assert.deepEqual([cardFor(tasks, null)?.ref, cardFor(board, null)?.ref], ["plans#c1", "plans#c4"]);
+  // A pick for the tab's open counts; a later Annotate into that tab wins over it.
+  const open = (globalThis as Record<symbol, { opened: Map<string, { open: number }> }>)[Symbol.for("bb-kata-decision-card/doc-notes@1")]!.opened.get(tasks)!.open;
+  assert.equal(cardFor(tasks, { ref: "plans#c2", open })?.ref, "plans#c2");
+  openedFrom("kata-task-view", card("plans#c3"), target);
+  assert.equal(cardFor(tasks, { ref: "plans#c2", open })?.ref, "plans#c3");
   // Its panel closes (Mission control closes its modal on Annotate): the open still names the card.
   offerCard(card("plans#c3"));
   withdrawCard("plans#c3", "gone");
-  assert.equal(cardFor(key, null)?.ref, "plans#c3");
-  assert.deepEqual(choicesFor(key).map(each => each.ref), ["plans#c1", "plans#c2"]);
+  assert.equal(cardFor(tasks, null)?.ref, "plans#c3");
+  assert.deepEqual(choicesFor(target).map(each => each.ref), ["plans#c1", "plans#c2"]);
   // It is shown no longer taking a reply: its opens end, and nothing is chosen for you.
   withdrawCard("plans#c3", "done");
-  assert.equal(cardFor(key, null), null);
+  assert.equal(cardFor(tasks, null), null);
+});
+
+test("a host file's identity includes its host, and a malformed source is a plain description note", () => {
+  const hostA: NoteDoc = { kind: "host", hostId: "host_a", path: "/srv/report.md" };
+  const hostB: NoteDoc = { kind: "host", hostId: "host_b", path: "/srv/report.md" };
+  assert.notEqual(docKey(hostA), docKey(hostB));
+  const notes = [docNote("a1", hostA, "One", { kind: "excerpt", why: "x" }, "A first."), docNote("b1", hostB, "Two", { kind: "excerpt", why: "x" }, "B."), docNote("a2", hostA, "Three", { kind: "excerpt", why: "x" }, "A second.")];
+  assert.deepEqual(linkedNotes(notes).map(each => each.id), ["a1", "a2", "b1"]);
+  // A source this bundle does not know (another shape, or garbage): quoted as a description note, never thrown on.
+  const odd = [{ id: "o1", start: 0, end: 0, quote: "Old quote", note: "Odd.", source: { label: "R", path: "r.md", link: 0, at: { kind: "lines" } } }, { id: "o2", start: 0, end: 0, quote: "Q", note: "Null.", source: null }] as unknown as Annotation[];
+  assert.equal(odd.every(onDescription), true);
+  assert.equal(composeReply("", odd, null, links), "> Old quote\n\nOdd.\n\n> Q\n\nNull.");
+  // A binding of another shape in the registry is skipped, not thrown on.
+  (globalThis as Record<symbol, { opened: Map<string, unknown> }>)[Symbol.for("bb-kata-decision-card/doc-notes@1")]!.opened.set("odd", { ref: "plans#c9" });
+  withdrawCard("plans#c9", "done");
+  assert.equal(cardFor("odd", null), null);
 });

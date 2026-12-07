@@ -1,7 +1,7 @@
-import { experimental_FilePreview as FilePreview, Markdown, type ExperimentalFilePreviewFile, type ExperimentalLiveFileTarget, type PluginFileOpenerProps } from "@get-bb/plugin-sdk/app";
+import { experimental_FilePreview as FilePreview, experimental_usePluginId as usePluginId, Markdown, type ExperimentalFilePreviewFile, type ExperimentalLiveFileTarget, type PluginFileOpenerProps } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { cx } from "./glyphs.tsx";
-import { cardFor, cardsVersion, choicesFor, docKey, docKind, excerptOf, markdownPlace, meaningfulElement, openedRecord, selectorFor, sourceFor, staticHtml, subscribeCards, type CardForNotes, type DocKind } from "./linked.ts";
+import { cardFor, cardsVersion, choicesFor, docKey, docKind, excerptOf, isDocNote, markdownPlace, meaningfulElement, openedRecord, selectorFor, sourceFor, subscribeCards, tabKey, type CardForNotes, type DocKind } from "./linked.ts";
 import { useWriteEntry } from "./react.ts";
 import { linkedQuote, newRequestId, notesOf, referenceOf, writes, type Annotation, type NoteDoc, type NoteSource } from "./store.ts";
 
@@ -9,6 +9,24 @@ export { DOC_VIEWER_ID, DOC_VIEWER_TITLE } from "./linked.ts";
 
 /** A selection in the document, waiting for its note, for the card it was made for. */
 type Picked = { ref: string; excerpt: string; at: NoteSource["at"]; start: number; end: number };
+
+/**
+ * The report as static markup: parsed inertly (nothing runs or loads while parsing), with a
+ * policy that loads nothing as the head's first child, and without what could move or reload the
+ * frame (scripts, `base`, `meta refresh`), then serialized again.
+ */
+const STATIC_ONLY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+function staticHtml(html: string): string {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  for (const node of Array.from(doc.querySelectorAll("script, base, meta[http-equiv]"))) {
+    if (node.tagName !== "META" || /refresh|content-security-policy/i.test(node.getAttribute("http-equiv") ?? "")) node.remove();
+  }
+  const policy = doc.createElement("meta");
+  policy.setAttribute("http-equiv", "Content-Security-Policy");
+  policy.setAttribute("content", STATIC_ONLY);
+  doc.head.prepend(policy);
+  return `${doc.doctype ? "<!doctype html>" : ""}${doc.documentElement.outerHTML}`;
+}
 
 const smallButton = "inline-flex min-h-7 items-center rounded-md px-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 
@@ -21,17 +39,18 @@ const smallButton = "inline-flex min-h-7 items-center rounded-md px-2.5 text-xs 
  */
 export function DocNotesViewer({ path, source }: PluginFileOpenerProps) {
   useSyncExternalStore(subscribeCards, cardsVersion);
-  const key = docKey({ kind: source.kind, threadId: source.threadId, path });
+  // This plugin's tab for this file: an Annotate open from either plugin binds only its own tab.
+  const tab = tabKey(usePluginId(), { kind: source.kind, threadId: source.threadId, path });
   const kind = docKind(path);
-  const opened = key ? openedRecord(key) : null;
+  const opened = tab ? openedRecord(tab) : null;
   const target: ExperimentalLiveFileTarget | null = opened?.target
     ?? (source.kind === "thread-storage" && source.threadId ? { kind: "thread-storage", threadId: source.threadId, path }
       : source.kind === "host" && source.experimental_hostId ? { kind: "host", hostId: source.experimental_hostId, path } : null);
   const doc: NoteDoc | null = target?.kind === "thread-storage" ? target : target?.kind === "host" ? { kind: "host", hostId: target.hostId, path: target.path } : null;
   // A pick counts for the Annotate open it was made under: a later Annotate wins over it.
   const [picked, setPicked] = useState<{ ref: string; open: number | null } | null>(null);
-  const card = key ? cardFor(key, picked) : null;
-  const choices = key ? choicesFor(key) : [];
+  const card = tab ? cardFor(tab, picked) : null;
+  const choices = tab ? choicesFor({ kind: source.kind, threadId: source.threadId, path }) : [];
   const [selection, setSelection] = useState<Picked | null>(null);
   const content = useRef<string | null>(null);
   const cardRef = useRef<string | null>(null);
@@ -51,7 +70,7 @@ export function DocNotesViewer({ path, source }: PluginFileOpenerProps) {
     setSelection({ ref, excerpt, at: selector ? { kind: "selector", selector } : { kind: "excerpt", why: "its element could not be named" }, start: 0, end: 0 });
   }, [kind]);
 
-  if (!target || !key || !kind || !doc) return <p className="p-4 text-sm text-muted-foreground">This viewer annotates Markdown and HTML files a decision card links. Open it from the card's Annotate button.</p>;
+  if (!target || !tab || !kind || !doc) return <p className="p-4 text-sm text-muted-foreground">This viewer annotates Markdown and HTML files a decision card links. Open it from the card's Annotate button.</p>;
   return <div className="flex h-full min-h-0 flex-col">
     <div className="max-h-[45%] shrink-0 space-y-2 overflow-y-auto border-b border-border bg-card px-3 py-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
@@ -105,20 +124,23 @@ function DocBody({ kind, file, onContent, onPick }: {
       const doc = iframe.contentDocument;
       if (!doc) return;
       const lift = () => read(doc);
-      // A link never leaves the document: `#part` scrolls to it, anything else does nothing.
+      // Nothing leaves the document: a `#part` link (an image map's area or SVG link too) scrolls
+      // to it, any other link does nothing, and forms never submit.
       const click = (event: MouseEvent) => {
-        const link = (event.target as Element | null)?.closest?.("a[href]");
+        const link = (event.target as Element | null)?.closest?.("a, area, [href]");
         if (!link) return;
         event.preventDefault();
-        const href = link.getAttribute("href") ?? "";
+        const href = link.getAttribute("href") ?? link.getAttributeNS("http://www.w3.org/1999/xlink", "href") ?? "";
         if (!href.startsWith("#") || href.length < 2) return;
         const id = decodeURIComponent(href.slice(1));
         (doc.getElementById(id) ?? doc.getElementsByName(id)[0])?.scrollIntoView({ block: "start" });
       };
+      const submit = (event: Event) => event.preventDefault();
       doc.addEventListener("mouseup", lift);
       doc.addEventListener("keyup", lift);
-      doc.addEventListener("click", click);
-      detach = () => { doc.removeEventListener("mouseup", lift); doc.removeEventListener("keyup", lift); doc.removeEventListener("click", click); };
+      doc.addEventListener("click", click, true);
+      doc.addEventListener("submit", submit, true);
+      detach = () => { doc.removeEventListener("mouseup", lift); doc.removeEventListener("keyup", lift); doc.removeEventListener("click", click, true); doc.removeEventListener("submit", submit, true); };
     };
     iframe.addEventListener("load", attach);
     attach();
@@ -137,7 +159,7 @@ function CardNotes({ card, doc, selection, onDone }: { card: CardForNotes; doc: 
   useEffect(() => setNote(""), [selection]);
   const source = (picked: Picked) => sourceFor(card, doc, picked.excerpt, picked.at);
   const key = docKey(doc);
-  const here = notesOf(draft).filter(each => each.source && docKey(each.source.doc) === key);
+  const here = notesOf(draft).filter(isDocNote).filter(each => docKey(each.source.doc) === key);
   const add = () => {
     if (!selection || !note.trim()) return;
     const from = source(selection);

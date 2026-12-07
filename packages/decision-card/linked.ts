@@ -42,14 +42,24 @@ export function docTargetOf(link: DecisionLink): DocTarget | null {
   return null;
 }
 
-/**
- * One key per document, from a card link, a note or what the viewer is opened with. A host file
- * is keyed by its path alone: bb may not tell the viewer which host it came from, and a card's
- * files all live on `decisionFileHost`.
- */
-export function docKey(doc: { kind: "thread-storage" | "host" | "workspace"; threadId?: string | null; path: string }): string | null {
+/** One key per document, from a card link or a note: the thread and path, or the host and path. */
+export function docKey(doc: { kind: string; threadId?: string | null; hostId?: string | null; path: string }): string | null {
   if (doc.kind === "thread-storage") return doc.threadId ? `thread-storage:${doc.threadId}:${doc.path}` : null;
-  return doc.kind === "host" ? `host:${doc.path}` : null;
+  return doc.kind === "host" ? `host:${doc.hostId ?? ""}:${doc.path}` : null;
+}
+
+/**
+ * Whether a note carries a well-formed linked-document source. A note whose `source` is absent or
+ * malformed (an unknown shape from another bundle) is a plain note on the description.
+ */
+export function isDocNote<T extends { source?: unknown }>(annotation: T): annotation is T & { source: NoteSource } {
+  const source = annotation.source as Partial<NoteSource> | null | undefined;
+  if (!source || typeof source !== "object") return false;
+  const doc = source.doc as { kind?: unknown; threadId?: unknown; path?: unknown } | null | undefined;
+  const at = source.at as { kind?: unknown; selector?: unknown; why?: unknown } | null | undefined;
+  return typeof source.label === "string" && typeof source.excerpt === "string" && typeof source.link === "number"
+    && !!doc && typeof doc.path === "string" && (doc.kind === "thread-storage" ? typeof doc.threadId === "string" : doc.kind === "host")
+    && !!at && (at.kind === "lines" || (at.kind === "selector" && typeof at.selector === "string") || (at.kind === "excerpt" && typeof at.why === "string"));
 }
 
 /** The index of the card link that opens a document, or -1. */
@@ -78,6 +88,7 @@ function wordsOf(line: string): string[] {
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
     .replace(/\]\([^)]*\)/g, "]")
     .replace(/\]\[[^\]]*\]/g, "]")
+    .replace(/<((?:https?|mailto):[^>\s]+)>/gi, " $1 ")
     .replace(/<[^>]+>/g, " ")
     .replace(/^\s*(?:>\s*)*(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, " ")));
 }
@@ -87,14 +98,24 @@ export type Place = { kind: "lines"; start: number; end: number } | { kind: "exc
 /**
  * Where selected (rendered) text sits in a Markdown source: the lines it spans, matched word by
  * word so the source's syntax does not get in the way. The first and last selected words may be
- * cut (a drag rarely starts on a word's edge). When the words appear more than once, or nowhere in
- * the text that shows, there is no place: the note gives the excerpt alone and says why.
+ * cut (a drag rarely starts on a word's edge). There is no place, and the note gives the excerpt
+ * alone and says why, when the words are not in the text that shows, or appear more than once
+ * anywhere in the file, hidden text included (a link target, a definition, code).
  */
 export function markdownPlace(source: string, selected: string): Place {
-  const words: { word: string; line: number }[] = [];
-  source.split(/\r?\n/).forEach((line, index) => { for (const word of wordsOf(line)) words.push({ word, line: index + 1 }); });
   const want = plainWords(selected);
   if (want.length === 0) return { kind: "excerpt", why: "no words to find in the file" };
+  const lines = source.split(/\r?\n/);
+  const shown = matchesIn(lines.map(wordsOf), want);
+  const anywhere = matchesIn(lines.map(line => plainWords(decode(line))), want);
+  const times = Math.max(shown.length, anywhere.length);
+  if (shown.length === 1 && times === 1) return { kind: "lines", ...shown[0]! };
+  return { kind: "excerpt", why: shown.length === 0 ? "not found in the file" : `appears ${times} times in the file` };
+}
+
+/** Where a run of words appears in a file's words (per line), the first and last allowed to be cut. */
+function matchesIn(byLine: string[][], want: string[]): { start: number; end: number }[] {
+  const words = byLine.flatMap((line, index) => line.map(word => ({ word, line: index + 1 })));
   const last = want.length - 1;
   const fits = (word: string, got: string, index: number) => want.length === 1 ? got.includes(word)
     : index === 0 ? got.endsWith(word) : index === last ? got.startsWith(word) : got === word;
@@ -102,8 +123,7 @@ export function markdownPlace(source: string, selected: string): Place {
   for (let at = 0; at + want.length <= words.length; at++) {
     if (want.every((word, offset) => fits(word, words[at + offset]!.word, offset))) found.push({ start: words[at]!.line, end: words[at + last]!.line });
   }
-  if (found.length === 1) return { kind: "lines", ...found[0]! };
-  return { kind: "excerpt", why: found.length === 0 ? "not found in the file" : `appears ${found.length} times in the file` };
+  return found;
 }
 
 // --- HTML: a short selector for the selected element -------------------------------------------
@@ -149,25 +169,21 @@ export function selectorFor(element: SelectorNode, resolves: (selector: string) 
   return candidates.find(candidate => resolves(candidate)) ?? null;
 }
 
-/**
- * Only the document's own markup and inline styles: no scripts (the frame's sandbox), and nothing
- * loaded from bb's origin or anywhere else.
- */
-const STATIC_ONLY = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:">`;
-/** The report with the policy first in its head (after the doctype when it has no head). */
-export function staticHtml(html: string): string {
-  const head = /<head\b[^>]*>/i.exec(html);
-  if (head) return html.slice(0, head.index + head[0].length) + STATIC_ONLY + html.slice(head.index + head[0].length);
-  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
-  return doctype ? doctype[0] + STATIC_ONLY + html.slice(doctype[0].length) : STATIC_ONLY + html;
-}
-
 // --- Which card a note joins -------------------------------------------------------------------
 
 /** A card you can reply to now, as a card shown in this page offers it to the viewer. */
 export type CardForNotes = { ref: string; title: string; scope: string; target: DraftTarget; links: DecisionLink[] };
-/** An Annotate open: the card it came from, as it was then, and a fresh `open` number. */
+/** An Annotate open: the card it came from, as it was then, the file, and a fresh `open` number. */
 export type Opened = { card: CardForNotes; target: DocTarget; open: number };
+
+/**
+ * The preview tab an open lands in: bb gives each plugin's viewer its own tab per file, so a
+ * binding is per plugin and file. A host file's tab is by path: bb may not tell the viewer its host.
+ */
+export function tabKey(pluginId: string, file: { kind: string; threadId?: string | null; path: string }): string | null {
+  if (file.kind === "thread-storage") return file.threadId ? `${pluginId}|thread-storage:${file.threadId}:${file.path}` : null;
+  return file.kind === "host" ? `${pluginId}|host:${file.path}` : null;
+}
 type Registry = { cards: Map<string, CardForNotes>; opened: Map<string, Opened>; listeners: Set<() => void>; version: number };
 
 /**
@@ -201,32 +217,40 @@ export function offerCard(card: CardForNotes) {
  */
 export function withdrawCard(ref: string, why: "gone" | "done") {
   let touched = registry.cards.delete(ref);
-  if (why === "done") for (const [key, opened] of registry.opened) if (opened.card.ref === ref) { registry.opened.delete(key); touched = true; }
+  if (why === "done") for (const [key, opened] of registry.opened) if (opened?.card?.ref === ref) { registry.opened.delete(key); touched = true; }
   if (touched) changed();
 }
 
-/** Annotate on a card's link: notes on this document join that card's reply, over any earlier pick. */
-export function openedFrom(card: CardForNotes, target: DocTarget) {
-  const key = docKey(target);
+/**
+ * Annotate on a card's link, opened with plugin `pluginId`'s viewer: notes in that tab join the
+ * card's reply, over any earlier pick there. Another plugin's tab for the same file keeps its own.
+ */
+export function openedFrom(pluginId: string, card: CardForNotes, target: DocTarget) {
+  const key = tabKey(pluginId, target);
   if (!key) return;
   registry.opened.set(key, { card, target, open: registry.version + 1 });
   changed();
 }
-export const openedRecord = (key: string): Opened | null => registry.opened.get(key) ?? null;
+/** The open bound to a viewer tab, when well formed. */
+export function openedRecord(tab: string): Opened | null {
+  const opened = registry.opened.get(tab);
+  return opened && opened.card && typeof opened.card.ref === "string" && opened.target ? opened : null;
+}
 
-/** The cards a picker offers for a document: those linking it first, then the rest. */
-export function choicesFor(key: string): CardForNotes[] {
+/** The cards a picker offers for a document (path for a host file): those linking it first, then the rest. */
+export function choicesFor(file: { kind: string; threadId?: string | null; path: string }): CardForNotes[] {
   const all = [...registry.cards.values()];
-  const linking = all.filter(card => linkIndexOf(card.links, key) >= 0);
+  const links = (card: CardForNotes) => card.links.some(link => { const target = docTargetOf(link); return target !== null && target.kind === file.kind && target.path === file.path && (target.kind !== "thread-storage" || target.threadId === file.threadId); });
+  const linking = all.filter(links);
   return [...linking, ...all.filter(card => !linking.includes(card))];
 }
 
 /**
- * The card a note on a document joins: the one picked for the current Annotate open (a pick made
- * before a later Annotate no longer counts), else the one that opened it. Never any other.
+ * The card a note in a viewer tab joins: the one picked for the tab's current Annotate open (a pick
+ * made before a later Annotate no longer counts), else the one that opened it. Never any other.
  */
-export function cardFor(key: string, picked: { ref: string; open: number | null } | null): CardForNotes | null {
-  const opened = registry.opened.get(key) ?? null;
+export function cardFor(tab: string, picked: { ref: string; open: number | null } | null): CardForNotes | null {
+  const opened = openedRecord(tab);
   if (picked && picked.open === (opened?.open ?? null)) {
     const card = registry.cards.get(picked.ref) ?? (opened?.card.ref === picked.ref ? opened.card : null);
     if (card) return card;

@@ -119,7 +119,9 @@ note. HTML shows as static markup in a sandboxed frame: none of the report's
 scripts run, it loads nothing (images and fonts only when embedded as data),
 and its links only move within it, so content a report builds with scripts
 (charts, generated tables) shows blank. The note joins the reply draft of the
-card whose Annotate opened the file; each Annotate binds the file anew. When
+card whose Annotate opened the file; each Annotate binds that plugin's preview
+tab anew, so the same file opened from a card in Tasks and another in Mission
+control keeps each tab on its own card. When
 no card opened it (after a reload, say), pick one of the cards you can reply
 to that are shown in the page; nothing is picked for you. Notes never quote the document, only a compact
 reference and a short excerpt (at most 200 characters):
@@ -132,8 +134,9 @@ Not before the flag has soaked a week.
 ```
 
 A Markdown note names its source lines, found by matching the selected words
-(the first and last may be cut) against the text that shows; when the words
-appear more than once or nowhere, it says `(excerpt only: …)` instead. An HTML
+(the first and last may be cut) against the text that shows; when they are
+not there, or appear more than once anywhere in the file (link targets and
+code included), it says `(excerpt only: …)` instead. An HTML
 note names the block the selection starts in with a short CSS selector, checked
 to select exactly that element (or the excerpt alone when none does) (`Plan · /srv/plan.html @ #risks > p:nth-of-type(2)`). The
 card lists them under **Notes on linked documents** (reference, excerpt,

@@ -1,4 +1,4 @@
-import { docKey, linkIndexOf } from "./linked.ts";
+import { docKey, isDocNote, linkIndexOf } from "./linked.ts";
 import type { CardItem, Decision, DecisionLink, ReplyInput, Writer, WriteResult } from "./types.ts";
 
 /**
@@ -41,8 +41,8 @@ export type NoteSource = {
   at: { kind: "lines" } | { kind: "selector"; selector: string } | { kind: "excerpt"; why: string };
 };
 
-/** A note on the card's description: one without a source. */
-export const onDescription = (annotation: Pick<Annotation, "source">) => annotation.source === undefined;
+/** A note on the card's description: one without a well-formed source (absent, or a shape this bundle does not know). */
+export const onDescription = (annotation: Pick<Annotation, "source">) => !isDocNote(annotation);
 
 /**
  * A reply being written. Its request id is Kata's idempotency key: every send of the draft uses
@@ -158,7 +158,7 @@ export function composeReply(body: string, annotations: readonly Annotation[], d
 export function linkedNotes(annotations: readonly Annotation[], links: readonly DecisionLink[] | null = null): Annotation[] {
   const groups = new Map<string, { order: number[]; notes: Annotation[] }>();
   for (const annotation of annotations) {
-    if (!annotation.source || annotation.note.trim() === "") continue;
+    if (!isDocNote(annotation) || annotation.note.trim() === "") continue;
     const key = docKey(annotation.source.doc) ?? annotation.source.doc.path;
     let group = groups.get(key);
     if (!group) {

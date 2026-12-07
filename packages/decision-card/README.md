@@ -26,8 +26,9 @@ leaves alone (notes, `annotations`, a reply's held text, `submitted`, and a
 note's linked document, `source`, came this way). The viewer finds the card a
 note joins in a second per-page registry under its own key
 (`bb-kata-decision-card/doc-notes@1`), under the same rule: a card shown with
-Reply is listed in its picker while shown, and Annotate binds a file to the
-card it came from (a snapshot, so Mission control can close its modal). A note
+Reply is listed in its picker while shown, and Annotate binds the opening
+plugin's preview tab for a file to the card it came from (a snapshot, so
+Mission control can close its modal). A note
 goes only to that card or to one picked for that open. A document note's
 `quote` holds its reference line and excerpt, so an older bundle still sends
 them.

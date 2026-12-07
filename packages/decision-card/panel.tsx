@@ -1,6 +1,6 @@
-import { experimental_FileLink as FileLink, Markdown, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { experimental_FileLink as FileLink, experimental_usePluginId as usePluginId, Markdown, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Component, lazy, Suspense, useEffect, useId, useState, type ReactNode } from "react";
-import { DOC_VIEWER_ID, docTargetOf, offerCard, openedFrom, withdrawCard, type CardForNotes } from "./linked.ts";
+import { DOC_VIEWER_ID, docTargetOf, isDocNote, offerCard, openedFrom, withdrawCard, type CardForNotes } from "./linked.ts";
 import type { AnnotateTarget } from "./annotate.tsx";
 import { CardGlyph as Glyph, cx } from "./glyphs.tsx";
 import { useNoteCount, useWriteEntry } from "./react.ts";
@@ -46,7 +46,7 @@ export function DecisionPanel({ item, decision, writer, writesOff, reply, descri
     offerCard(JSON.parse(offered));
     return () => withdrawCard(item.ref, "gone");
   }, [offered, item.ref]);
-  const linked = notesOf(draft).filter(each => each.source !== undefined);
+  const linked = notesOf(draft).filter(isDocNote);
   return <section aria-label="Decision" className={cx("mx-5 mb-4 min-w-0 rounded-xl border p-4", decision.state === "needs-you" ? "border-destructive/40 bg-surface-destructive/60" : "border-border bg-surface-recessed/40")}>
     <div className="flex flex-wrap items-center gap-2">
       <StateBadge state={decision.state} />
@@ -127,11 +127,13 @@ function DecisionLinkView({ link }: { link: DecisionLink }) {
  */
 function AnnotateLink({ card, link, onOpen }: { card: string; link: DecisionLink; onOpen: (() => void) | undefined }) {
   const navigate = useBbNavigate();
+  const pluginId = usePluginId();
   const target = docTargetOf(link);
   if (!target) return null;
   const open = () => {
-    // Each open is a new binding: it wins over a card picked in the viewer for an earlier one.
-    openedFrom(JSON.parse(card), target);
+    // Each open is a new binding of this plugin's viewer tab for the file: it wins over a card
+    // picked there for an earlier one; another plugin's tab for the same file keeps its own.
+    openedFrom(pluginId, JSON.parse(card), target);
     if (navigate.experimental_openFilePreview({ target, location: null, opener: DOC_VIEWER_ID })) onOpen?.();
   };
   return <button type="button" onClick={open} title="Open it to select text and add notes to this reply"
