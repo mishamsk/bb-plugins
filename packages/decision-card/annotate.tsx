@@ -4,7 +4,7 @@ import { File, type FileOptions } from "@pierre/diffs/react";
 import { useCallback, useMemo, useState, type CSSProperties } from "react";
 import { cx } from "./glyphs.tsx";
 import { useWriteEntry } from "./react.ts";
-import { linesOf, newRequestId, placeAnnotation, writes, type Annotation, type DraftTarget } from "./store.ts";
+import { headingAbove, linesOf, matchesOf, newRequestId, notesOf, placeAnnotation, writes, type Annotation, type DraftTarget } from "./store.ts";
 import type { Writer } from "./types.ts";
 
 /** What annotating a card's description writes to: the card's reply draft, as Reply would bind it. */
@@ -33,8 +33,9 @@ export function AnnotatedBody({ body, annotate }: { body: string; annotate: Anno
   const edit = useCallback((change: (annotations: Annotation[]) => Annotation[]) => writes.annotate(itemRef, change, writer.scope, target), [itemRef, writer.scope, target.round, target.question]);
 
   const file = useMemo<FileContents>(() => ({ name: "description.md", contents: body, cacheKey: `kata-card:${itemRef}:${body.length}:${hash(body)}` }), [itemRef, body]);
-  const placed = draft.annotations.map(annotation => ({ annotation, at: placeAnnotation(body, annotation) }));
-  const detached = placed.filter(each => each.at === null).map(each => each.annotation);
+  const placed = notesOf(draft).map(annotation => ({ annotation, at: placeAnnotation(body, annotation) }));
+  // Notes whose lines are gone (or now match in two places equally near), in the order Reply sends them.
+  const detached = placed.filter(each => each.at === null).map(each => each.annotation).sort((a, b) => a.start - b.start);
   // Pierre redraws its annotation rows when this list changes, so it changes only when a note
   // moves, appears or goes, never while you type one (each note reads its text from the draft).
   const pick = picked && !dragging && busy === null ? ordered(picked) : null;
@@ -44,9 +45,11 @@ export function AnnotatedBody({ body, annotate }: { body: string; annotate: Anno
     ...(pick ? [{ lineNumber: pick.end, metadata: { kind: "pick" as const, start: pick.start, end: pick.end } }] : []),
   ], [layout]);
 
+  // bb's code theme, once its document has resolved: a custom theme's name means nothing to the
+  // code view before then, so until it has, the code view keeps its own default.
+  const resolved = theme.theme;
   const options = useMemo<FileOptions<Slot>>(() => ({
-    theme: theme.name as DiffsThemeNames,
-    themeType: theme.mode,
+    ...resolved ? { theme: resolved.name as DiffsThemeNames, themeType: resolved.type } : { themeType: theme.mode },
     overflow: "wrap",
     disableFileHeader: true,
     enableLineSelection: busy === null,
@@ -54,7 +57,7 @@ export function AnnotatedBody({ body, annotate }: { body: string; annotate: Anno
     onLineSelectionStart: range => { setDragging(true); setPicked(range); },
     onLineSelectionChange: range => setPicked(range),
     onLineSelectionEnd: range => { setDragging(false); setPicked(range); },
-  }), [theme.name, theme.mode, busy]);
+  }), [resolved?.name, resolved?.type, theme.mode, busy]);
 
   const add = (start: number, end: number) => {
     const id = newRequestId();
@@ -72,17 +75,18 @@ export function AnnotatedBody({ body, annotate }: { body: string; annotate: Anno
   const renderAnnotation = useCallback((slot: LineAnnotation<Slot>) => {
     const meta = slot.metadata;
     if (!meta) return null;
-    if (meta.kind === "pick") return <PickBar start={meta.start} end={meta.end} onAdd={() => add(meta.start, meta.end)} onCancel={() => setPicked(null)} />;
+    if (meta.kind === "pick") return <PickBar body={body} start={meta.start} end={meta.end} onAdd={() => add(meta.start, meta.end)} onCancel={() => setPicked(null)}
+      onExtend={start => setPicked({ start, end: meta.end })} />;
     return <NoteSlot itemRef={itemRef} id={meta.id} body={body} editing={editing === meta.id} onEdit={() => setEditing(meta.id)} onDone={() => done(meta.id)} onRemove={() => remove(meta.id)} onChange={note => edit(annotations => annotations.map(each => each.id === meta.id ? { ...each, note } : each))} />;
   }, [itemRef, body, editing, edit]);
 
   return <div className="space-y-2">
-    <p className="text-[11px] text-muted-foreground">Tap or drag the line numbers to pick lines, then add a note. Reply sends each note after the lines it quotes, before your reply.</p>
-    <div className="overflow-hidden rounded-lg border border-border" style={{ "--diffs-font-size": "12.5px", "--diffs-line-height": "19px" } as CSSProperties}>
+    {body.trim() ? <p className="text-[11px] text-muted-foreground">Tap or drag the line numbers to pick lines, then add a note. Reply sends each note after the lines it quotes, before your reply.</p> : null}
+    {body.trim() ? <div className="overflow-hidden rounded-lg border border-border" style={{ "--diffs-font-size": "12.5px", "--diffs-line-height": "19px" } as CSSProperties}>
       <File file={file} options={options} selectedLines={picked} lineAnnotations={lineAnnotations} renderAnnotation={renderAnnotation} />
-    </div>
+    </div> : <p className="text-xs text-muted-foreground">No description.</p>}
     {detached.length > 0 ? <div className="space-y-2 rounded-lg border border-warning/40 p-3" role="group" aria-label="Notes on text no longer in the description">
-      <p className="text-xs text-warning-text">The description changed: {detached.length === 1 ? "this note's lines are" : "these notes' lines are"} no longer in it. Reply still sends {detached.length === 1 ? "it" : "them"}, quoting the lines you picked.</p>
+      <p className="text-xs text-warning-text">The description changed: {detached.length === 1 ? "this note's lines are" : "these notes' lines are"} no longer in it, or now appear in more than one place. Reply still sends {detached.length === 1 ? "it" : "them"} after the notes above, quoting the lines you picked; remove {detached.length === 1 ? "it" : "them"} if that no longer fits.</p>
       {detached.map(annotation => <NoteSlot key={annotation.id} itemRef={itemRef} id={annotation.id} body={body} editing={editing === annotation.id} detached
         onEdit={() => setEditing(annotation.id)} onDone={() => done(annotation.id)} onRemove={() => remove(annotation.id)}
         onChange={note => edit(annotations => annotations.map(each => each.id === annotation.id ? { ...each, note } : each))} />)}
@@ -90,12 +94,28 @@ export function AnnotatedBody({ body, annotate }: { body: string; annotate: Anno
   </div>;
 }
 
-/** The bar under a picked range: turn it into a note, or let it go. */
-function PickBar({ start, end, onAdd, onCancel }: { start: number; end: number; onAdd: () => void; onCancel: () => void }) {
-  return <div className="flex flex-wrap items-center gap-2 border-y border-border bg-card px-3 py-2 font-sans" role="group" aria-label={`${rangeLabel(start, end)} picked`}>
-    <span className="text-xs font-medium text-foreground">{rangeLabel(start, end)}</span>
-    <button type="button" onClick={onAdd} className={cx(smallButton, "bg-primary font-medium text-primary-foreground hover:opacity-90")}>Add note</button>
-    <button type="button" onClick={onCancel} className={cx(smallButton, "text-muted-foreground hover:bg-surface-raised hover:text-foreground")}>Cancel</button>
+/**
+ * The bar under a picked range: turn it into a note, or let it go. Lines with no text take no
+ * note (the reply would quote nothing). Text that appears more than once in the description would
+ * not say which item the note is about, so the bar says so and offers to start the pick at the
+ * item's heading or numbered line; the pick stays as you made it unless you take that.
+ */
+function PickBar({ body, start, end, onAdd, onCancel, onExtend }: { body: string; start: number; end: number; onAdd: () => void; onCancel: () => void; onExtend: (start: number) => void }) {
+  const text = linesOf(body, start, end);
+  const blank = text.trim() === "";
+  const repeats = blank ? 0 : matchesOf(body, text).length;
+  const heading = repeats > 1 ? headingAbove(body, start) : null;
+  return <div className="space-y-2 border-y border-border bg-card px-3 py-2 font-sans" role="group" aria-label={`${rangeLabel(start, end)} picked`}>
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="text-xs font-medium text-foreground">{rangeLabel(start, end)}</span>
+      <button type="button" onClick={onAdd} disabled={blank} className={cx(smallButton, "bg-primary font-medium text-primary-foreground hover:opacity-90")}>Add note</button>
+      <button type="button" onClick={onCancel} className={cx(smallButton, "text-muted-foreground hover:bg-surface-raised hover:text-foreground")}>Cancel</button>
+    </div>
+    {blank ? <p className="text-[11px] text-muted-foreground">These lines have no text to quote; pick lines with text.</p> : null}
+    {repeats > 1 ? <div className="flex flex-wrap items-center gap-2 text-[11px] text-warning-text">
+      <span>This text appears {repeats} times; extend the selection to include the item's heading so the reply is clear.</span>
+      {heading !== null ? <button type="button" onClick={() => onExtend(heading)} className={cx(smallButton, "border border-border bg-background font-medium text-foreground hover:bg-surface-raised")}>Include heading (from line {heading})</button> : null}
+    </div> : null}
   </div>;
 }
 
@@ -105,7 +125,7 @@ function NoteSlot({ itemRef, id, body, editing, detached = false, onEdit, onDone
   onEdit: () => void; onDone: () => void; onRemove: () => void; onChange: (note: string) => void;
 }) {
   const { draft, busy } = useWriteEntry(itemRef);
-  const annotation = draft.annotations.find(each => each.id === id);
+  const annotation = notesOf(draft).find(each => each.id === id);
   if (!annotation) return null;
   const at = detached ? null : placeAnnotation(body, annotation);
   const label = rangeLabel(at?.start ?? annotation.start, at?.end ?? annotation.end);

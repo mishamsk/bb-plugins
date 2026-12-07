@@ -14,8 +14,22 @@ export type Annotation = { id: string; start: number; end: number; quote: string
 export type Draft = {
   /** The overall text: the reply box's. With annotations it follows their quotes and notes. */
   body: string;
-  /** Notes on lines of the card's description (a reply only; empty for other drafts). */
-  annotations: Annotation[];
+  /**
+   * Notes on lines of the card's description (a reply only). Optional, like every field added
+   * after the store's first shape: a bundle built before it shares the store and leaves it out.
+   */
+  annotations?: Annotation[] | undefined;
+  /**
+   * What a reply sent under its request id while that send's outcome is not settled: the exact
+   * text (`text`) and the draft it came from. A retry, or a new request that carries this id as an
+   * earlier one, sends `text` again, never later edits; those stay on the draft until it settles.
+   */
+  submitted?: Submitted | undefined;
+  /**
+   * The edits left after an earlier answer of this reply was posted: they were not sent. They go
+   * out only as a new reply, and only while the card's round still takes one.
+   */
+  unsent?: boolean | undefined;
   requestId: string;
   /**
    * What the sends under this request id did so far: none yet, certainly nothing, maybe posted,
@@ -42,6 +56,8 @@ export type Draft = {
   priorRequestIds: string[];
 };
 
+export type Submitted = { text: string; body: string; annotations: Annotation[] };
+
 /** What a reply was written for: the decision's round and its question (the attention message). */
 export type DraftTarget = { round: number; question: string | null };
 const sameTarget = (a: DraftTarget, b: DraftTarget) => a.round === b.round && a.question === b.question;
@@ -50,31 +66,74 @@ export const newRequestId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.
 
 export const newDraft = (requestId = newRequestId(), body = "", annotations: Annotation[] = []): Draft => ({ body, annotations, requestId, sent: "never", scope: null, reconcile: null, target: null, priorRequestIds: [] });
 
+/** A draft's notes; none on a draft from a bundle built before them. */
+export const notesOf = (draft: { annotations?: readonly Annotation[] | undefined }): Annotation[] => [...draft.annotations ?? []];
+
 /** The lines of a text as a Markdown quote: `> ` before each, a bare `>` for an empty one. */
 export const quoteLines = (text: string) => text.split(/\r?\n/).map(line => line.trimEnd() ? `> ${line.trimEnd()}` : ">").join("\n");
 
-/** The annotations a reply carries, in the description's order: those with a note. */
-export const notedAnnotations = (annotations: readonly Annotation[]) =>
-  annotations.filter(each => each.note.trim() !== "").sort((a, b) => a.start - b.start || a.end - b.end);
+/**
+ * The annotations a reply carries (those with a note), in the order they show: by where each sits
+ * in `description` now, then the ones no longer in it, by the lines they were picked from. Without
+ * a description, by the lines they were picked from.
+ */
+export function notedAnnotations(annotations: readonly Annotation[], description: string | null = null): Annotation[] {
+  return annotations.filter(each => each.note.trim() !== "")
+    .map((annotation, index) => ({ annotation, index, at: description === null ? annotation : placeAnnotation(description, annotation) }))
+    .sort((a, b) => Number(a.at === null) - Number(b.at === null)
+      || (a.at && b.at ? a.at.start - b.at.start || a.at.end - b.at.end : a.annotation.start - b.annotation.start)
+      || a.index - b.index)
+    .map(each => each.annotation);
+}
 
 /**
- * The text a reply sends. Each noted region, in the description's order: its lines as a quote, a
- * blank line, the note. Then the overall text, if any. Blocks are separated by blank lines.
- * Without notes it is the overall text exactly as written, as before annotations existed.
+ * The text a reply sends. Each noted region, in the order the notes show (see
+ * `notedAnnotations`): its lines as a quote, a blank line, the note. Then the overall text, if
+ * any. Blocks are separated by blank lines. Without notes it is the overall text exactly as
+ * written, as before annotations existed.
  */
-export function composeReply(body: string, annotations: readonly Annotation[]): string {
-  const noted = notedAnnotations(annotations);
+export function composeReply(body: string, annotations: readonly Annotation[], description: string | null = null): string {
+  const noted = notedAnnotations(annotations, description);
   if (noted.length === 0) return body;
   const blocks = noted.map(each => `${quoteLines(each.quote)}\n\n${each.note.trim()}`);
   if (body.trim()) blocks.push(body.trim());
   return blocks.join("\n\n");
 }
 
-/** The text a draft sends: its notes' quotes and notes, then its overall text. */
-export const draftText = (draft: Pick<Draft, "body"> & { annotations?: readonly Annotation[] | undefined }) => composeReply(draft.body, draft.annotations ?? []);
+/** The text a draft holds now: its notes' quotes and notes, then its overall text. */
+export const draftText = (draft: Pick<Draft, "body" | "annotations">, description: string | null = null) => composeReply(draft.body, notesOf(draft), description);
 
-/** The longest reply text the card sends: below the reply RPC's 20,000, leaving room for the answer line and quoting. */
-export const REPLY_MAX = 18_000;
+/**
+ * The text Reply sends for a draft: what it already sent, when that may be on the card (a retry
+ * sends exactly that, under the same request), else the text it holds now.
+ */
+export const outgoingText = (draft: Pick<Draft, "body" | "annotations" | "submitted">, description: string | null = null) => draft.submitted?.text ?? draftText(draft, description);
+
+/** Whether the draft holds edits made after the text it sent, which a retry does not send. */
+export function editedSinceSent(draft: Pick<Draft, "body" | "annotations" | "submitted">): boolean {
+  const sent = draft.submitted;
+  if (!sent) return false;
+  const key = (notes: readonly Annotation[]) => JSON.stringify(notes.filter(each => each.note.trim() !== "").map(each => [each.start, each.end, each.quote, each.note.trim()]));
+  return draft.body.trim() !== sent.body.trim() || key(notesOf(draft)) !== key(sent.annotations);
+}
+
+/**
+ * The Kata task view's limit on a reply: the `reply` RPC takes a body up to this long, and the
+ * answer comment it writes (answer line, then every line quoted) must fit it too. Its tests check
+ * this matches its `MAX_BODY` and its `answerComment`.
+ */
+export const REPLY_LIMIT = 20_000;
+
+/** The length of the answer comment the task view writes for `text` on card `ref` at `round`. */
+export function answerLength(ref: string, round: number, text: string): number {
+  const short = ref.slice(ref.indexOf("#") + 1);
+  const quoted = text.trim().split(/\r?\n/).map(line => line.trimEnd() ? `> ${line.trimEnd()}` : ">").join("\n");
+  // `answer r:<short>.r<round> · src button · req <8 hex>`, a line break, the quoted text.
+  return `answer r:${short}.r${round} · src button · req 00000000\n`.length + quoted.length;
+}
+
+/** Whether the reply RPC would refuse `text`, or the answer comment it makes would not fit. */
+export const replyTooLong = (ref: string, round: number, text: string) => text.length > REPLY_LIMIT || answerLength(ref, round, text) > REPLY_LIMIT;
 
 /**
  * The lines `start` to `end` of a text, joined. The description shown and the lines picked are
@@ -82,17 +141,41 @@ export const REPLY_MAX = 18_000;
  */
 export const linesOf = (text: string, start: number, end: number) => text.split(/\r?\n/).slice(Math.max(0, start - 1), Math.max(start, end)).join("\n");
 
+/** Every line where `quote`'s lines start in `text`, in order. */
+export function matchesOf(text: string, quote: string): number[] {
+  const lines = text.split(/\r?\n/);
+  const want = quote.split(/\r?\n/);
+  const found: number[] = [];
+  for (let start = 1; start + want.length - 1 <= lines.length; start++) if (want.every((line, offset) => lines[start - 1 + offset] === line)) found.push(start);
+  return found;
+}
+
 /**
- * Where an annotation sits in the description as it is now: its own lines when they still read as
- * its quote, else the first place the quote's lines appear, else nowhere (the description changed
- * under it). The reply still quotes what you picked either way.
+ * Where an annotation sits in the description as it is now: the place its quote's lines appear
+ * nearest the lines it was picked from (its own lines, when they still read the same). Nowhere
+ * when they no longer appear, or when two places are equally near, so a note never lands on
+ * another item's matching line. The reply still quotes what you picked either way.
  */
 export function placeAnnotation(text: string, annotation: Pick<Annotation, "start" | "end" | "quote">): { start: number; end: number } | null {
+  const found = matchesOf(text, annotation.quote);
+  if (found.length === 0) return null;
+  const distance = (start: number) => Math.abs(start - annotation.start);
+  const nearest = Math.min(...found.map(distance));
+  const at = found.filter(start => distance(start) === nearest);
+  if (at.length !== 1) return null;
+  return { start: at[0]!, end: at[0]! + annotation.quote.split(/\r?\n/).length - 1 };
+}
+
+/**
+ * The nearest line above `start` that opens an item: a Markdown heading or a numbered item.
+ * Picking from there makes a line that repeats under every item (`Recommended: yes.`) say which
+ * item it is.
+ */
+export function headingAbove(text: string, start: number): number | null {
   const lines = text.split(/\r?\n/);
-  const quote = annotation.quote.split(/\r?\n/);
-  const at = (start: number) => quote.every((line, offset) => lines[start - 1 + offset] === line);
-  if (annotation.end - annotation.start + 1 === quote.length && at(annotation.start)) return { start: annotation.start, end: annotation.end };
-  for (let start = 1; start + quote.length - 1 <= lines.length; start++) if (at(start)) return { start, end: start + quote.length - 1 };
+  for (let line = Math.min(start, lines.length + 1) - 1; line >= 1; line--) {
+    if (/^\s{0,3}#{1,6}\s/.test(lines[line - 1]!) || /^\s*\d+[.)]\s/.test(lines[line - 1]!)) return line;
+  }
   return null;
 }
 
@@ -106,11 +189,12 @@ const carried = (draft: Draft) => [...draft.priorRequestIds, draft.requestId].sl
 /**
  * The text or the annotations changed. The request id stays, unless a send under it certainly
  * posted nothing and the text it sends is now different: only then is it a new comment. After an
- * unknown outcome it stays even for new text, so Kata can never post two comments from one draft.
+ * unknown outcome it stays even for new text, so Kata can never post two comments from one draft;
+ * a reply's retry then sends what it sent before (`submitted`), and the edits wait.
  */
-export function editDraft(draft: Draft, body: string, nextId = newRequestId, annotations: Annotation[] = draft.annotations ?? []): Draft {
+export function editDraft(draft: Draft, body: string, nextId = newRequestId, annotations: Annotation[] = notesOf(draft)): Draft {
   const next = { ...draft, body, annotations };
-  if (draft.sent === "no" && draftText(next) !== draftText(draft)) return { ...newDraft(nextId(), body, annotations), scope: draft.scope, target: draft.target, priorRequestIds: carried(draft) };
+  if (draft.sent === "no" && draftText(next) !== draftText(draft)) return { ...newDraft(nextId(), body, annotations), scope: draft.scope, target: draft.target, priorRequestIds: carried(draft), unsent: draft.unsent };
   return next;
 }
 
@@ -149,9 +233,16 @@ export function settleDraft(draft: Draft, result: Pick<WriteResult, "posted" | "
   if (kind === "reply" && posted === "yes" && (result.status === "partial" || result.status === "unknown")) return { ...draft, sent: "posted" };
   // A reply known to be on the card stays so: a retry that fails again never forgets it.
   if (draft.sent === "posted" && posted !== "yes") return draft;
-  if (posted === "yes") return newDraft(nextId());
+  if (posted === "yes") {
+    // The answer on the card is what was sent. Edits made since were not, and are never dropped
+    // unseen: they stay as a new draft, said to be unsent. As a new reply they carry no earlier
+    // request ids, so the answer already on the card never counts as theirs.
+    if (kind === "reply" && editedSinceSent(draft)) return { ...newDraft(nextId(), draft.body, notesOf(draft)), scope: draft.scope, target: draft.target, unsent: true };
+    return newDraft(nextId());
+  }
   if (posted === "unknown" || draft.sent === "unknown") return { ...draft, sent: "unknown" };
-  return { ...draft, sent: "no" };
+  // Certainly nothing posted under this request: what it sent is no longer on hold.
+  return { ...draft, sent: "no", submitted: undefined };
 }
 
 /**
@@ -165,38 +256,20 @@ type Store = { entries: Map<string, WriteEntry>; listeners: Set<() => void> };
 /**
  * One store per page, shared by every plugin bundle that carries this module (the Kata task view
  * and Mission control): a reply started in one shows, with its request id and any send in
- * flight, in the other. The key names the store's shape; a change to WriteEntry gets a new key.
- * Where a bundle runs in its own realm, each simply keeps its own store.
+ * flight, in the other. Where a bundle runs in its own realm, each simply keeps its own store.
  *
- * @2 added `Draft.annotations`. A page that still holds an @1 store (a bundle built before them)
- * hands its drafts over once, when the first @2 bundle loads: see `carryOver`.
+ * Bundles of different versions share it too (one plugin updated before the other, or a page not
+ * reloaded since an update), so the store keeps one key and one shape, and only ever gains
+ * optional fields: every version then sees the same drafts, listeners and send lock (`busy`), and
+ * no reply can go out twice from two copies. A bundle built before a field leaves it alone (an
+ * older one sends a reply's text without its notes).
  */
-const STORE_KEY = Symbol.for("bb-kata-decision-card/writes@2");
-const OLDER_KEYS = [Symbol.for("bb-kata-decision-card/writes@1")];
-const isStore = (found: unknown): found is Store => !!found && (found as Store).entries instanceof Map && (found as Store).listeners instanceof Set;
-
-/** A draft from before annotations: the same draft, with none. */
-export const upgradeDraft = (draft: Draft): Draft => Array.isArray(draft.annotations) ? draft : { ...draft, annotations: [] };
-
-/**
- * An entry from an older store. A send it had in flight settles in that store, not this one, so
- * here its outcome is not known: the draft keeps its request id as a draft that may be posted,
- * and Reply then finds its own answer on the card rather than post it twice.
- */
-export function carryOver(entry: WriteEntry): WriteEntry {
-  const draft = upgradeDraft(entry.draft);
-  return { draft: entry.busy && draft.sent !== "posted" ? { ...draft, sent: "unknown" } : draft, busy: null, result: entry.result ?? null };
-}
-
+const STORE_KEY = Symbol.for("bb-kata-decision-card/writes@1");
 const store: Store = (() => {
-  const holder = globalThis as unknown as Record<symbol, unknown>;
+  const holder = globalThis as typeof globalThis & { [STORE_KEY]?: Store };
   const found = holder[STORE_KEY];
-  if (isStore(found)) return found;
-  const fresh: Store = { entries: new Map(), listeners: new Set() };
-  const older = OLDER_KEYS.map(key => holder[key]).find(isStore);
-  if (older) for (const [ref, entry] of older.entries) fresh.entries.set(ref, carryOver(entry));
-  holder[STORE_KEY] = fresh;
-  return fresh;
+  if (found && found.entries instanceof Map && found.listeners instanceof Set) return found;
+  return holder[STORE_KEY] = { entries: new Map(), listeners: new Set() };
 })();
 const { entries, listeners } = store;
 /** Subscribe to every change in the store, for React's useSyncExternalStore. */
@@ -214,10 +287,16 @@ const update = (ref: string, change: (entry: WriteEntry) => WriteEntry) => {
 /** The entry outside React, for tests. */
 export const readWriteEntry = (ref: string): WriteEntry => entryOf(ref);
 
-/** A new draft with this text and these annotations, bound to `scope` unless it is blank (a blank draft is bound to nothing). */
-const restart = (draft: Draft, scope: string, target: DraftTarget | null = null): Draft => {
-  const blank = draftText(draft).trim() === "";
-  return { ...newDraft(newRequestId(), draft.body, draft.annotations), scope: blank ? null : scope, target: blank ? null : target };
+/**
+ * A new request for the draft, bound to `scope` unless it is blank (a blank draft is bound to
+ * nothing). It keeps the text and notes, and what an earlier request sent that may be on the card
+ * (`submitted`): the new request sends that again, so Reply finds it as its own and posts nothing
+ * twice. Only a reply reviewed for a new round (`fresh`) sends what the draft holds now.
+ */
+const restart = (draft: Draft, scope: string, target: DraftTarget | null = null, fresh = false): Draft => {
+  const submitted = fresh ? undefined : draft.submitted;
+  const blank = outgoingText({ ...draft, submitted }).trim() === "";
+  return { ...newDraft(newRequestId(), draft.body, notesOf(draft)), submitted, unsent: draft.unsent, scope: blank ? null : scope, target: blank ? null : target };
 };
 
 /**
@@ -228,23 +307,23 @@ const restart = (draft: Draft, scope: string, target: DraftTarget | null = null)
 const change = (ref: string, next: (draft: Draft) => Pick<Draft, "body" | "annotations">, scope: string, target: DraftTarget | null) => update(ref, entry => {
   const { body, annotations } = next(entry.draft);
   const draft = editDraft(entry.draft, body, newRequestId, annotations);
-  if (draft.sent === "never" && draftText(draft).trim() === "") return { ...entry, draft: { ...draft, scope: null, target: null } };
+  if (draft.sent === "never" && outgoingText(draft).trim() === "") return { ...entry, draft: { ...draft, scope: null, target: null } };
   return { ...entry, draft: { ...draft, scope: draft.scope ?? scope, target: draft.target ?? target } };
 });
 
 export const writes = {
   /** The reply box's text changed. */
-  edit: (ref: string, body: string, scope: string, target: DraftTarget | null = null) => change(ref, draft => ({ body, annotations: draft.annotations }), scope, target),
+  edit: (ref: string, body: string, scope: string, target: DraftTarget | null = null) => change(ref, draft => ({ body, annotations: notesOf(draft) }), scope, target),
   /**
    * The annotations changed (one added, its note edited, one removed). Ignored while a send is in
    * flight: the reply box is locked then too, and the send's outcome decides what the draft becomes.
    */
   annotate: (ref: string, edit: (annotations: Annotation[]) => Annotation[], scope: string, target: DraftTarget | null = null) => {
     if (entryOf(ref).busy) return;
-    change(ref, draft => ({ body: draft.body, annotations: edit(draft.annotations) }), scope, target);
+    change(ref, draft => ({ body: draft.body, annotations: edit(notesOf(draft)) }), scope, target);
   },
   /** A reply reviewed for the card's new round or question: the same text, a new request id, bound there. */
-  retarget: (ref: string, scope: string, target: DraftTarget) => update(ref, entry => entry.busy ? entry : { ...entry, draft: { ...restart(entry.draft, scope, target), priorRequestIds: carried(entry.draft) } }),
+  retarget: (ref: string, scope: string, target: DraftTarget) => update(ref, entry => entry.busy ? entry : { ...entry, draft: { ...restart(entry.draft, scope, target, true), priorRequestIds: carried(entry.draft) } }),
   dismiss: (ref: string) => update(ref, entry => ({ ...entry, result: null })),
   /** After you checked the comments: the same text as a new reply under `scope`, with a new request id. */
   startNew: (ref: string, scope: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: { ...restart(entry.draft, scope, entry.draft.target), priorRequestIds: carried(entry.draft) } }),
@@ -253,23 +332,34 @@ export const writes = {
   discard: (ref: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: newDraft() }),
   /**
    * Send the draft once; a second send while one is in flight is ignored, and so is a blocked
-   * draft. A reply goes out only for `target`, the card as shown; `finish` lets an empty draft
-   * finish an answer already on the card.
+   * draft. A reply goes out only for `target`, the card as shown. `call` gets the draft and the
+   * exact text to send: a comment's text; a reply's `outgoingText` (what it sent before, while that
+   * may be on the card), composed in the order of `description`; and for `finish`, which only
+   * clears what an answer already on the card left, no text at all, so it is never refused for its
+   * length.
    */
-  async send(ref: string, kind: WriteKind, scope: string, call: (draft: Draft) => Promise<WriteResult>, options: { target?: DraftTarget; finish?: boolean } = {}) {
+  async send(ref: string, kind: WriteKind, scope: string, call: (draft: Draft, text: string) => Promise<WriteResult>, options: { target?: DraftTarget; finish?: boolean; description?: string | null } = {}) {
     const { draft: current, busy } = entryOf(ref);
-    const blank = draftText(current).trim() === "";
-    // A reply longer than the reply RPC takes is never sent (the box says so): the RPC would
-    // refuse it with no answer the page could tell from a lost one.
-    if (busy || (blank && !options.finish) || (kind === "reply" && draftText(current).length > REPLY_MAX)) return;
+    if (busy) return;
+    const finish = kind === "reply" && options.finish === true;
+    const text = kind !== "reply" ? current.body : finish ? "" : outgoingText(current, options.description ?? null);
+    if (!text.trim() && !finish) return;
+    // A reply the task view would refuse for its length is never sent (the box says so): the RPC
+    // would refuse it with no answer the page could tell from a lost one.
+    if (kind === "reply" && !finish && replyTooLong(ref, current.target?.round ?? options.target?.round ?? 1, text)) return;
     const block = sendBlock(current, scope, options.target ?? null);
     if (block === "moved" || block === "retarget") return;
     if (block) { update(ref, entry => ({ ...entry, draft: { ...entry.draft, reconcile: block } })); return; }
-    const sending = { ...current, scope: current.scope ?? scope, target: current.target ?? (blank ? null : options.target ?? null) };
+    const blank = outgoingText(current).trim() === "";
+    const sending: Draft = {
+      ...current, scope: current.scope ?? scope, target: current.target ?? (blank ? null : options.target ?? null),
+      // The first send of a reply's text holds it: every later send under this request sends it again.
+      ...kind === "reply" && !finish && !current.submitted ? { submitted: { text, body: current.body, annotations: notesOf(current) } } : {},
+    };
     update(ref, entry => ({ ...entry, busy: kind, draft: sending }));
     let result: WriteResult;
     try {
-      result = await call(sending);
+      result = await call(sending, text);
     } catch (error) {
       // The request may have reached the plugin and Kata before the answer was lost.
       const reason = error instanceof Error ? error.message : String(error);
@@ -306,12 +396,15 @@ export function replyMode(item: CardItem, decision: Decision, writer: Writer | n
 }
 
 /**
- * What Reply sends for a draft: the card as this read shows it (revision, flag, message, round),
- * under the draft's request ids, with the draft's text, its notes' quotes and notes first.
+ * What Reply sends: `text` (what `writes.send` hands its call) under the draft's request ids, for
+ * the card as this read shows it (revision, flag, message, round).
  */
-export function replyInputOf(item: CardItem, decision: Decision, writer: Writer, draft: Pick<Draft, "body" | "annotations" | "requestId" | "priorRequestIds">): ReplyInput {
+export function replyInputOf(item: CardItem, decision: Decision, writer: Writer, draft: Pick<Draft, "requestId" | "priorRequestIds">, text: string): ReplyInput {
   return {
-    ref: item.ref, body: draftText(draft), requestId: draft.requestId, priorRequestIds: draft.priorRequestIds, scope: writer.scope, actor: writer.actor, attentionKey: writer.attentionKey,
+    ref: item.ref, body: text, requestId: draft.requestId, priorRequestIds: draft.priorRequestIds, scope: writer.scope, actor: writer.actor, attentionKey: writer.attentionKey,
     revision: item.revision ?? 0, attention: item.attention, message: item.attention !== null ? item.attentionMessage : decision.question, round: decision.round,
   };
 }
+
+/** How many notes an item's draft holds, without starting a draft for it. */
+export const readNoteCount = (ref: string) => entries.get(ref)?.draft.annotations?.length ?? 0;

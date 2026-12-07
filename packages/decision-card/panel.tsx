@@ -2,8 +2,8 @@ import { experimental_FileLink as FileLink, Markdown, UrlLink, useBbNavigate } f
 import { Component, lazy, Suspense, useId, useState, type ReactNode } from "react";
 import type { AnnotateTarget } from "./annotate.tsx";
 import { CardGlyph as Glyph, cx } from "./glyphs.tsx";
-import { useWriteEntry } from "./react.ts";
-import { draftText, notedAnnotations, pickOption, REPLY_MAX, replyInputOf, replyMode, scopeMoved, sendBlock, writes, type Draft, type DraftTarget, type WriteKind } from "./store.ts";
+import { useNoteCount, useWriteEntry } from "./react.ts";
+import { draftText, editedSinceSent, notedAnnotations, notesOf, outgoingText, pickOption, REPLY_LIMIT, replyInputOf, replyMode, replyTooLong, scopeMoved, sendBlock, writes, type Draft, type DraftTarget, type WriteKind } from "./store.ts";
 import type { CardItem, Decision, DecisionLink, ReplyCall, Writer, WriteResult } from "./types.ts";
 
 const STATE_LABEL: Record<Decision["state"], string> = { "needs-you": "Needs you", answered: "Answered, awaiting follow-up", closed: "Closed" };
@@ -21,10 +21,12 @@ function StateBadge({ state }: { state: Decision["state"] }) {
  * A decision card: its state, the question, the options with the recommended one marked, its
  * links, and Reply while it needs you. On these cards Reply replaces Comment and Resolve.
  */
-export function DecisionPanel({ item, decision, writer, writesOff, reply }: {
+export function DecisionPanel({ item, decision, writer, writesOff, reply, description = null }: {
   item: CardItem; decision: Decision; writer: Writer | null; writesOff: string | null;
   /** Sends a reply: the task view's own `reply` RPC, called by whichever page shows the card. */
   reply: ReplyCall;
+  /** The card's description as shown below it: notes on it go out in the order they show there. */
+  description?: string | null;
 }) {
   const { draft, busy } = useWriteEntry(item.ref);
   const mode = replyMode(item, decision, writer);
@@ -65,9 +67,10 @@ export function DecisionPanel({ item, decision, writer, writesOff, reply }: {
       <ul className="space-y-1">{decision.links.map((link, index) => <li key={index} className="min-w-0 text-sm wrap-anywhere"><DecisionLinkView link={link} /></li>)}</ul>
     </div> : null}
     {decision.unreadable.length > 0 ? <p className="mt-3 text-xs text-warning-text">Could not read {decision.unreadable.join(", ")} on this card; the description below has the full text.</p> : null}
+    {draft.unsent ? <UnsentEdits itemRef={item.ref} draft={draft} busy={busy} description={description} inBox={mode === "reply"} /> : null}
     {mode === "round" ? <p className="mt-3 text-xs text-warning-text">Reply is off: the card's round cannot be read, so an answer could not name it. Answer in the decision thread.</p>
-      : mode === "finish" ? <FinishBox item={item} decision={decision} writer={writer!} target={target} reply={reply} />
-      : mode === "reply" ? <ReplyBox item={item} decision={decision} writer={writer!} target={target} reply={reply} />
+      : mode === "finish" ? <FinishBox item={item} decision={decision} writer={writer!} target={target} reply={reply} description={description} />
+      : mode === "reply" ? <ReplyBox item={item} decision={decision} writer={writer!} target={target} reply={reply} description={description} />
       : decision.state !== "needs-you" ? null
       : writesOff ? <p className="mt-3 text-xs text-warning-text">{writesOff}</p>
       : <p className="mt-3 text-xs text-muted-foreground">Read-only: set the Kata task view's <code className="font-mono">writeActor</code> to reply from here, or answer in the decision thread.</p>}
@@ -116,9 +119,32 @@ function CopyPath({ label, path }: { label: string; path: string }) {
   </span>;
 }
 
-/** Sends the draft as this card's reply, for the card as this read shows it. */
-function useReply(item: CardItem, decision: Decision, writer: Writer, target: DraftTarget, reply: ReplyCall) {
-  return (finish: boolean) => void writes.send(item.ref, "reply", writer.scope, draft => reply(replyInputOf(item, decision, writer, draft)), { target, finish });
+/**
+ * Sends the draft as this card's reply, for the card as this read shows it: the text
+ * `writes.send` picks (what it sent before, while that may be on the card), or none for a finish.
+ */
+function useReply(item: CardItem, decision: Decision, writer: Writer, target: DraftTarget, reply: ReplyCall, description: string | null) {
+  return (finish: boolean) => void writes.send(item.ref, "reply", writer.scope, (draft, text) => reply(replyInputOf(item, decision, writer, draft, text)), { target, finish, description });
+}
+
+/**
+ * Edits left after an earlier answer of this reply was posted: they were not sent. They stay here
+ * to copy or discard, and go out as a new reply only while the card's round still takes one.
+ */
+function UnsentEdits({ itemRef, draft, busy, description, inBox }: { itemRef: string; draft: Draft; busy: WriteKind | null; description: string | null; inBox: boolean }) {
+  const [copied, setCopied] = useState(false);
+  const text = draftText(draft, description);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { setCopied(false); }
+  };
+  return <div className="mt-3 rounded-lg border border-warning/40 p-3 text-xs text-warning-text" role="group" aria-label="Edits not sent">
+    <p>Your earlier answer is on the card; your later edits were not sent.{inBox ? " They are in the box below: Reply sends them as a new reply." : " The card takes no new reply for this round, so they are kept here to copy."}</p>
+    {!inBox && text.trim() ? <blockquote className="mt-2 max-h-60 overflow-y-auto whitespace-pre-wrap border-l-2 border-warning/40 pl-2 text-foreground select-text wrap-anywhere">{text}</blockquote> : null}
+    <div className="mt-2 flex flex-wrap gap-2">
+      {!inBox ? <button type="button" onClick={() => { void copy(); }} className={cx(buttonClass, "min-h-11 border border-border bg-card font-medium text-foreground hover:bg-surface-raised sm:min-h-0")}>{copied ? "Copied" : "Copy"}</button> : null}
+      <button type="button" onClick={() => writes.discard(itemRef)} disabled={busy !== null} className={cx(buttonClass, "min-h-11 text-muted-foreground hover:bg-surface-raised hover:text-foreground sm:min-h-0")}>Discard them</button>
+    </div>
+  </div>;
 }
 
 /**
@@ -127,15 +153,17 @@ function useReply(item: CardItem, decision: Decision, writer: Writer, target: Dr
  * tells the decision thread. It reuses the draft store, so a retry keeps the request id and Kata
  * posts the answer at most once; a draft written for another round or question waits for review.
  */
-function ReplyBox({ item, decision, writer, target, reply: call }: { item: CardItem; decision: Decision; writer: Writer; target: DraftTarget; reply: ReplyCall }) {
+function ReplyBox({ item, decision, writer, target, reply: call, description }: { item: CardItem; decision: Decision; writer: Writer; target: DraftTarget; reply: ReplyCall; description: string | null }) {
   const { draft, busy } = useWriteEntry(item.ref);
   const fieldId = useId();
   const block = sendBlock(draft, writer.scope, target);
-  const text = draftText(draft);
-  const notes = notedAnnotations(draft.annotations).length;
-  const tooLong = text.length > REPLY_MAX;
+  // What Reply sends: the text it sent before while that may be on the card, else the draft now.
+  const text = outgoingText(draft, description);
+  const resend = draft.submitted !== undefined;
+  const notes = resend ? notedAnnotations(draft.submitted!.annotations).length : notedAnnotations(notesOf(draft)).length;
+  const tooLong = replyTooLong(item.ref, decision.round, text);
   const ready = text.trim().length > 0 && !tooLong && busy === null && block === null;
-  const reply = useReply(item, decision, writer, target, call);
+  const reply = useReply(item, decision, writer, target, call, description);
   return <div className="mt-4 space-y-2">
     <label htmlFor={fieldId} className="flex flex-wrap items-center justify-between gap-x-2 text-xs text-muted-foreground">
       <span className="font-medium text-foreground">Your reply</span>
@@ -146,10 +174,10 @@ function ReplyBox({ item, decision, writer, target, reply: call }: { item: CardI
       placeholder={notes > 0 ? "Anything else (optional): it goes after your notes" : decision.options.length > 0 ? "Pick an option above, or write your answer" : "Write your answer"} disabled={busy !== null}
       className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-base text-foreground placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 sm:text-sm" />
     {notes > 0 ? <details className="rounded-lg border border-border bg-card px-3 py-2 text-xs">
-      <summary className="cursor-pointer text-foreground">{notes === 1 ? "1 note" : `${notes} notes`} on the description go first, each after the lines it quotes · <span className="text-muted-foreground">Preview the reply</span></summary>
+      <summary className="cursor-pointer text-foreground">{notes === 1 ? "1 note" : `${notes} notes`} on the description go first, each after the lines it quotes · <span className="text-muted-foreground">{resend ? "Preview what Reply sends again" : "Preview the reply"}</span></summary>
       <pre className="mt-2 max-h-72 overflow-y-auto whitespace-pre-wrap font-mono text-[11.5px] text-foreground wrap-anywhere">{text}</pre>
     </details> : null}
-    {tooLong ? <p className="text-xs text-warning-text">This reply is {text.length.toLocaleString("en")} characters with the lines your notes quote; Reply takes up to {REPLY_MAX.toLocaleString("en")}. Shorten it, or note fewer lines.</p> : null}
+    {tooLong ? <p className="text-xs text-warning-text">This reply is too long for a Kata comment: with the lines your notes quote, the answer line and the quoting, it must fit in {REPLY_LIMIT.toLocaleString("en")} characters. Shorten it, or note fewer lines.</p> : null}
     <DraftBlock itemRef={item.ref} writer={writer} draft={draft} busy={busy} target={target} />
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <button type="button" onClick={() => reply(false)} disabled={!ready}
@@ -165,9 +193,9 @@ function ReplyBox({ item, decision, writer, target, reply: call }: { item: CardI
  * An answer for this round is already on the card, but its flag or message is still set: Reply
  * clears what is left, under the same guards, and posts nothing.
  */
-function FinishBox({ item, decision, writer, target, reply: call }: { item: CardItem; decision: Decision; writer: Writer; target: DraftTarget; reply: ReplyCall }) {
+function FinishBox({ item, decision, writer, target, reply: call, description }: { item: CardItem; decision: Decision; writer: Writer; target: DraftTarget; reply: ReplyCall; description: string | null }) {
   const { draft, busy } = useWriteEntry(item.ref);
-  const reply = useReply(item, decision, writer, target, call);
+  const reply = useReply(item, decision, writer, target, call, description);
   const blocked = sendBlock(draft, writer.scope, target) !== null;
   const left = item.attention !== null ? "its flag is still set" : "its question is still set";
   return <div className="mt-4 space-y-2 rounded-lg border border-border bg-card p-3">
@@ -202,7 +230,7 @@ export function DraftBlock({ itemRef, writer, draft, busy, target = null, field 
         {" "}The card is now on {was.round !== target.round ? `round ${target.round}` : "a new question"}{target.question ? <>: <q className="wrap-anywhere">{target.question}</q></> : null}.
         {draft.sent === "unknown" || draft.sent === "posted" ? ` It may already be on the card as the round ${was.round} answer; check the comments.` : null}
         {field ? " Review the text above, then use it for this card as it is now, or discard it." : null}</p>
-      {!field && draftText(draft).trim() ? <blockquote className="mt-2 whitespace-pre-wrap border-l-2 border-warning/40 pl-2 text-foreground wrap-anywhere">{draftText(draft)}</blockquote> : null}
+      {!field && outgoingText(draft).trim() ? <blockquote className="mt-2 whitespace-pre-wrap border-l-2 border-warning/40 pl-2 text-foreground wrap-anywhere">{outgoingText(draft)}</blockquote> : null}
       {!field ? <p className="mt-2">Use it for this card as it is now, or discard it.</p> : null}
       <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" onClick={() => writes.retarget(itemRef, writer.scope, target)} disabled={busy !== null} className={cx(buttonClass, "min-h-11 border border-border bg-card font-medium text-foreground hover:bg-surface-raised sm:min-h-0")}>Use for {was.round !== target.round ? `round ${target.round}` : "this question"}</button>
@@ -234,8 +262,11 @@ export function DraftBlock({ itemRef, writer, draft, busy, target = null, field 
       </div>
     </div>;
   }
-  if (draft.sent === "posted") return <p className="text-[11px] text-muted-foreground">Your answer is posted; Reply finishes the remaining step without posting it again.</p>;
-  return draft.sent === "unknown" ? <p className="text-[11px] text-muted-foreground">This reply may already be posted. Sending it again reuses the same request, so Kata posts it at most once.</p> : null;
+  // Edits since the send stay on the draft; a retry sends what was sent, never them.
+  const edits = editedSinceSent(draft) ? " Your edits since then are kept but not sent with it; if it turns out to be on the card, they stay here as unsent." : "";
+  if (draft.sent === "posted") return <p className="text-[11px] text-muted-foreground">Your answer is posted; Reply finishes the remaining step without posting it again.{edits}</p>;
+  if (draft.sent === "unknown") return <p className="text-[11px] text-muted-foreground">This reply may already be posted. Sending it again sends the same reply under the same request, so Kata posts it at most once.{edits}</p>;
+  return draft.submitted ? <p className="text-[11px] text-muted-foreground">An earlier send of this reply may be on the card, so Reply sends that same text again and posts it at most once.{edits}</p> : null;
 }
 
 const OUTCOME_LABEL: Record<WriteResult["status"], string> = { ok: "Done", conflict: "Item changed", partial: "Partly written", unknown: "Outcome unknown", error: "Not written" };
@@ -313,8 +344,11 @@ export function CardText({ body, comments, commentsTruncated, ago, annotate = nu
   annotate?: AnnotateTarget | null;
 }) {
   const [view, setView] = useState<"annotate" | "rendered">("annotate");
-  const annotating = annotate !== null && !!body?.trim();
-  const toggle = annotating ? <span role="group" aria-label="Show the description" className="inline-flex rounded-md border border-border p-0.5">
+  const notes = useNoteCount(annotate?.itemRef ?? null);
+  const described = !!body?.trim();
+  // Notes stay reviewable and removable even when the description is gone.
+  const annotating = annotate !== null && (described || notes > 0);
+  const toggle = annotating && described ? <span role="group" aria-label="Show the description" className="inline-flex rounded-md border border-border p-0.5">
     {(["annotate", "rendered"] as const).map(each => <button key={each} type="button" aria-pressed={view === each} onClick={() => setView(each)}
       className={cx("min-h-8 rounded px-2.5 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-6", view === each ? "bg-surface-raised text-foreground" : "text-muted-foreground hover:text-foreground")}>
       {each === "annotate" ? "Annotate" : "Rendered"}
@@ -322,9 +356,9 @@ export function CardText({ body, comments, commentsTruncated, ago, annotate = nu
   </span> : null;
   return <>
     <CardSection title="Description" aside={toggle}>
-      {annotating && view === "annotate"
-        ? <AnnotateBoundary fallback={<Markdown content={body!} className="text-sm" />}>
-          <Suspense fallback={<Markdown content={body!} className="text-sm" />}><AnnotatedBody body={body!} annotate={annotate!} /></Suspense>
+      {annotating && (view === "annotate" || !described)
+        ? <AnnotateBoundary fallback={described ? <Markdown content={body!} className="text-sm" /> : <p className="text-xs text-muted-foreground">No description.</p>}>
+          <Suspense fallback={described ? <Markdown content={body!} className="text-sm" /> : null}><AnnotatedBody body={body ?? ""} annotate={annotate!} /></Suspense>
         </AnnotateBoundary>
         : body?.trim() ? <Markdown content={body} className="text-sm" /> : <p className="text-xs text-muted-foreground">No description.</p>}
     </CardSection>

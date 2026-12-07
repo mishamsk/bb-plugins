@@ -230,5 +230,5 @@ function BoardCopy({ entry, why, retry = null }: { entry: DecisionEntry; why: st
 /** The card, with Reply only when the task view says it can reply now and this read has a writer. */
 function GatedPanel({ view, canReply, reply }: { view: Extract<CardView, { kind: "card" }>; canReply: boolean; reply: ReplyCall }) {
   const { writer, why } = replyGate(view, canReply);
-  return <DecisionPanel item={view.detail.item} decision={view.detail.decision!} writer={writer} writesOff={why} reply={reply} />;
+  return <DecisionPanel item={view.detail.item} decision={view.detail.decision!} writer={writer} writesOff={why} reply={reply} description={view.detail.body} />;
 }

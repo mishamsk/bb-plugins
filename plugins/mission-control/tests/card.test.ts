@@ -55,10 +55,10 @@ test("the modal reads the whole card from the task view, and says why when it ca
 });
 
 /** What the card's Reply sends for the fixture's card, as the shared reply box builds it. */
-function send(ref: string, reply: (input: ReplyInput) => Promise<WriteResult>, finish = false) {
+function send(ref: string, reply: (input: ReplyInput) => Promise<WriteResult>, finish = false, description: string | null = null) {
   const card = fixture();
   const target: DraftTarget = { round: card.decision!.round, question: card.decision!.question };
-  return writes.send(ref, "reply", card.writer!.scope, draft => reply(replyInputOf({ ...card.item!, ref }, card.decision!, card.writer!, draft)), { target, finish });
+  return writes.send(ref, "reply", card.writer!.scope, (draft, text) => reply(replyInputOf({ ...card.item!, ref }, card.decision!, card.writer!, draft, text)), { target, finish, description });
 }
 const typed = (ref: string, body: string) => writes.edit(ref, body, fixture().writer!.scope, { round: 1, question: fixture().decision!.question });
 
@@ -210,7 +210,7 @@ test("Reply with notes on the description sends one reply: each note after the l
   writes.annotate("acme#r9", note(4, 5, "A week is too long; three days."), "scope-1", target);
   writes.annotate("acme#r9", note(3, 3, "Include support."), "scope-1", target);
   typed("acme#r9", "A");
-  await send("acme#r9", reply);
+  await send("acme#r9", reply, false, body);
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.input.body, [
     "> 1. Stage one: internal", "", "Include support.", "",
@@ -220,4 +220,22 @@ test("Reply with notes on the description sends one reply: each note after the l
   // The rest of the request is the reply as before; the posted answer consumes the notes too.
   assert.deepEqual([calls[0]!.input.round, calls[0]!.input.priorRequestIds, calls[0]!.input.message], [1, [], "Ship the rollout in two stages?"]);
   assert.deepEqual(readWriteEntry("acme#r9").draft.annotations, []);
+});
+
+test("a retry after a lost answer sends the same reply even after a note edit, and the edit stays as unsent", async () => {
+  const ok: WriteResult = { status: "ok", step: null, posted: "yes", notified: "yes", message: "Replied: answer posted and the flag cleared. The decision thread was told.", fresh: null };
+  const answers: (() => unknown)[] = [() => { throw new Error("timed out"); }, () => ok];
+  const { call, calls } = fakeTaskView({ reply: () => answers.shift()!() });
+  const reply = replyVia(call, () => {});
+  const body = "## Rollout\n\n1. Stage one: internal";
+  const target = { round: 1, question: fixture().decision!.question };
+  writes.annotate("acme#r10", list => [...list, { id: "n1", start: 3, end: 3, quote: linesOf(body, 3, 3), note: "Yes." }], "scope-1", target);
+  await send("acme#r10", reply, false, body);
+  writes.annotate("acme#r10", list => list.map(each => ({ ...each, note: "Actually no." })), "scope-1", target);
+  await send("acme#r10", reply, false, body);
+  // Both sends carry the same body and request: Kata posts it at most once, and never the edit.
+  assert.deepEqual(calls.map(each => each.input.body), ["> 1. Stage one: internal\n\nYes.", "> 1. Stage one: internal\n\nYes."]);
+  assert.equal(calls[1]!.input.requestId, calls[0]!.input.requestId);
+  const left = readWriteEntry("acme#r10").draft;
+  assert.deepEqual([left.unsent, left.annotations?.[0]?.note], [true, "Actually no."]);
 });

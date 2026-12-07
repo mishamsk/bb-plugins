@@ -13,10 +13,15 @@ reads (`types.ts`). It writes nothing:
 a page passes the card a `reply` function, which always calls the task view's
 `reply` RPC.
 
-Drafts live in one store per page, kept on `globalThis` under a versioned
-key, so both plugins' bundles share it: a reply started in one page shows in
-the other with the same request id. Change the key when `WriteEntry` changes
-shape.
+Drafts live in one store per page, kept on `globalThis` under one key
+(`bb-kata-decision-card/writes@1`), so both plugins' bundles share it: a reply
+started in one page shows in the other with the same request id. Bundles of
+different versions share it too (one plugin updated before the other, or a
+page not reloaded since an update), so they see the same drafts, listeners and
+send lock, and a reply never goes out twice from two copies. Never change the
+key or the meaning of a field; add only optional fields, which an older bundle
+leaves alone (notes, `annotations`, and a reply's held text, `submitted`, came
+this way).
 
 **Reinstall both plugins whenever this package changes.** Both bundles share
 one draft store per page, and the store's key names only its shape, not its

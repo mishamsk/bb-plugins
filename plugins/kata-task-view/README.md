@@ -102,10 +102,22 @@ then **Add note**. Notes are part of the reply draft: Reply sends one reply
 whose text is, for each noted region in the description's order, its lines
 quoted with `> `, a blank line and your note, then whatever you typed in the
 reply box, blocks separated by blank lines. A note left empty is not sent;
-**Preview the reply** under the box shows the exact text. A note keeps quoting
-the lines you picked even if the description changes; when they are gone from
-it, the note is listed under the description and still sent. Without notes the
-reply is the box's text exactly, as before.
+**Preview the reply** under the box shows the exact text. When the picked text
+appears more than once (a line repeated under every item), the pick bar says
+so and offers **Include heading**, which starts the pick at the item's heading
+or numbered line. A note keeps quoting the lines you picked even if the
+description changes: it moves to the nearest place they still appear, and when
+they are gone or appear in two places equally near, it is listed under the
+description, still sent after the others, and can be edited or removed there.
+Without notes the reply is the box's text exactly, as before.
+
+A reply whose outcome is unknown is held as sent: a retry sends exactly that
+text again under the same request, never edits made since. Those edits stay on
+the draft; if the earlier reply turns out to be on the card, the card says
+"Your earlier answer is on the card; your later edits were not sent" and keeps
+them to copy, or to send as a new reply while the round still takes one.
+**Reply: finish** sends no text, so it is never refused for length; Reply's
+length check measures the comment Kata gets (answer line and quoting).
 
 Reply writes as Resolve does, with these differences:
 
