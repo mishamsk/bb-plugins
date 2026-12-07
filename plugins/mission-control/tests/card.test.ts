@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { entryOf, readWriteEntry, writes, type DraftTarget } from "bb-kata-decision-card/store.ts";
+import { entryOf, linesOf, readWriteEntry, replyInputOf, writes, type DraftTarget } from "bb-kata-decision-card/store.ts";
 import type { ReplyInput, WriteResult } from "bb-kata-decision-card/types.ts";
 import { cardDetailSchema, loadCard, nextView, replyGate, replyVia, type CallTaskView, type CardDetail, type CardView } from "../ui/card.ts";
 
@@ -58,10 +58,7 @@ test("the modal reads the whole card from the task view, and says why when it ca
 function send(ref: string, reply: (input: ReplyInput) => Promise<WriteResult>, finish = false) {
   const card = fixture();
   const target: DraftTarget = { round: card.decision!.round, question: card.decision!.question };
-  return writes.send(ref, "reply", card.writer!.scope, ({ body, requestId, priorRequestIds }) => reply({
-    ref, body, requestId, priorRequestIds, scope: card.writer!.scope, actor: card.writer!.actor, attentionKey: card.writer!.attentionKey,
-    revision: card.item!.revision ?? 0, attention: card.item!.attention, message: card.item!.attentionMessage, round: target.round,
-  }), { target, finish });
+  return writes.send(ref, "reply", card.writer!.scope, draft => reply(replyInputOf({ ...card.item!, ref }, card.decision!, card.writer!, draft)), { target, finish });
 }
 const typed = (ref: string, body: string) => writes.edit(ref, body, fixture().writer!.scope, { round: 1, question: fixture().decision!.question });
 
@@ -198,4 +195,29 @@ test("the modal yields keys only to bb overlays that are open, and focus falls b
   assert.deepEqual([list.focused, tile.focused], [true, undefined]);
   focusBoard(board({ "[data-focus='needs-you-tile']": tile }), null);
   assert.equal(tile.focused, true);
+});
+
+test("Reply with notes on the description sends one reply: each note after the lines it quotes, then the reply", async () => {
+  const ok: WriteResult = { status: "ok", step: null, posted: "yes", notified: "yes", message: "Replied: answer posted and the flag cleared. The decision thread was told.", fresh: null };
+  const { call, calls } = fakeTaskView({ reply: () => ok });
+  const reply = replyVia(call, () => {});
+  const body = "## Rollout\n\n1. Stage one: internal\n2. Stage two: everyone\n   after a week";
+  const target = { round: 1, question: fixture().decision!.question };
+  const note = (start: number, end: number, text: string) => (list: Parameters<Parameters<typeof writes.annotate>[1]>[0]) =>
+    [...list, { id: `n${start}`, start, end, quote: linesOf(body, start, end), note: text }];
+
+  // Two notes, the later lines first, and an option picked in the reply box.
+  writes.annotate("acme#r9", note(4, 5, "A week is too long; three days."), "scope-1", target);
+  writes.annotate("acme#r9", note(3, 3, "Include support."), "scope-1", target);
+  typed("acme#r9", "A");
+  await send("acme#r9", reply);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.input.body, [
+    "> 1. Stage one: internal", "", "Include support.", "",
+    "> 2. Stage two: everyone", ">    after a week", "", "A week is too long; three days.", "",
+    "A",
+  ].join("\n"));
+  // The rest of the request is the reply as before; the posted answer consumes the notes too.
+  assert.deepEqual([calls[0]!.input.round, calls[0]!.input.priorRequestIds, calls[0]!.input.message], [1, [], "Ship the rollout in two stages?"]);
+  assert.deepEqual(readWriteEntry("acme#r9").draft.annotations, []);
 });

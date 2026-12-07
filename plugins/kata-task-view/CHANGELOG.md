@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+Author: @mishamsk
+
+- Annotate a decision card's description before you reply: on a card you can reply to it shows as numbered source lines in bb's code view (Pierre, through bb's shared copy), with an **Annotate / Rendered** toggle. Tap or drag the line numbers (phones included) to pick a line or a range, then **Add note**. Reply still sends one reply through the same `reply` RPC: each noted region in the description's order, quoted, then its note, then the reply box's text. **Preview the reply** shows the exact text; a reply that would be too long for the RPC says so and is not sent. Without notes the text is the box's, exactly as before. The answer line, the RPC contract and the idempotency rules are unchanged; changing a note counts as changing the text.
+- Notes live on the reply draft, so they survive leaving the card and show in Mission control's modal too. The shared draft store moves to a new key (`writes@2`); drafts from the earlier one carry over, without notes, and one whose send was still in flight there comes over as possibly posted. Reinstall both plugins together.
+- The code view loads as its own chunk, only when a card you can reply to shows its description; if it cannot load, the description shows as before and Reply works without notes.
+
 ## 0.3.0
 
 Author: @mishamsk

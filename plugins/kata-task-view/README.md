@@ -93,8 +93,21 @@ cannot be read is named and left out, so the body always shows:
 
 On a decision card **Reply** replaces Comment and Resolve. Type an answer, or
 tap an option to put its key in the box (`B`, or `B: <your text>` when you
-wrote something), then Reply. It writes as Resolve does, with these
-differences:
+wrote something), then Reply.
+
+On a card you can reply to, the description shows as numbered source lines
+(bb's code view, with light Markdown highlighting) under an **Annotate /
+Rendered** toggle. Tap or drag the line numbers to pick one line or a range,
+then **Add note**. Notes are part of the reply draft: Reply sends one reply
+whose text is, for each noted region in the description's order, its lines
+quoted with `> `, a blank line and your note, then whatever you typed in the
+reply box, blocks separated by blank lines. A note left empty is not sent;
+**Preview the reply** under the box shows the exact text. A note keeps quoting
+the lines you picked even if the description changes; when they are gone from
+it, the note is listed under the description and still sent. Without notes the
+reply is the box's text exactly, as before.
+
+Reply writes as Resolve does, with these differences:
 
 1. The preflight is `kata show <ref> --json`: the item must still be an open
    decision card, at the revision, flag, message and round the page showed.

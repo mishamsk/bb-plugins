@@ -36,7 +36,9 @@ A flagged item in the board's project that also has the
 board shows it under **Needs you**, grouped by initiative, not under Blocked,
 with a Review & reply button that opens the whole card in a modal over the
 board and answers it through the Kata task view's reply (read-only when that
-view cannot reply). The label must match the task view's `decisionLabel`.
+view cannot reply). The user may attach notes to lines of the card's
+description; the answer comment then quotes each region before its note. The
+label must match the task view's `decisionLabel`.
 
 You do not need to flag a pending question or approval in your own thread: the
 board already shows coordinator threads that wait for input, failed, or end

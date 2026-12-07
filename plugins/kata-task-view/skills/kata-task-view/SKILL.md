@@ -67,7 +67,11 @@ with another identity turns writes off). Writes run as that actor:
   `initiativeProject`) instead of Comment and Resolve: an answer comment
   whose first line is `answer r:<short>.r<round> · src button · req <tag>`
   (the tag names the request; parse the line by its prefix), followed by
-  the user's text quoted with `> `; then the two clears, as in Resolve, only
+  the user's text quoted with `> `. The user can attach notes to lines of
+  the card's description: the text then starts, for each noted region, with
+  those lines quoted (`> `, so `> > ` in the comment), a blank line and the
+  note about them, before any overall reply; read each note against the
+  lines just above it. Then the two clears, as in Resolve, only
   if the card is still open, on the same round and unchanged. A round gets
   one answer: when a comment starting `answer r:<short>.r<round>` is already
   there (yours from chat, or an earlier Reply), Reply posts nothing and only

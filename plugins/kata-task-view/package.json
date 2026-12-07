@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-kata-task-view",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "author": "mishamsk",
   "license": "MIT",
@@ -47,9 +47,10 @@
   },
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.216",
+    "@pierre/diffs": "1.2.12",
+    "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
-    "@types/better-sqlite3": "^7.6.12",
     "better-sqlite3": "^12.0.0",
     "cron-parser": "^5.5.0",
     "hono": "^4.11.9",

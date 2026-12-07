@@ -1,6 +1,6 @@
 import { UrlLink, useSdk } from "@get-bb/plugin-sdk/app";
 import { CardGlyph } from "bb-kata-decision-card/glyphs.tsx";
-import { CardText, DecisionPanel, WriteOutcome } from "bb-kata-decision-card/panel.tsx";
+import { annotateTarget, CardText, DecisionPanel, WriteOutcome } from "bb-kata-decision-card/panel.tsx";
 import { useWriteEntry } from "bb-kata-decision-card/react.ts";
 import type { ReplyCall } from "bb-kata-decision-card/types.ts";
 import { Component, useCallback, useEffect, useId, useMemo, useRef, useState, type ErrorInfo, type KeyboardEvent, type ReactNode } from "react";
@@ -196,7 +196,8 @@ export function CardModal({ entry, links, onClose, onReplied }: {
               {view.detail.decision
                 ? <GatedPanel view={view} canReply={links.reply} reply={reply} />
                 : <p className="mx-5 mb-4 rounded-lg border border-warning/40 p-3 text-xs text-warning-text">The Kata task view does not read this item as a decision card, so it cannot be answered here. Check that both plugins use the same <code className="font-mono">decisionLabel</code>.</p>}
-              <CardText body={view.detail.body} comments={view.detail.comments} commentsTruncated={view.detail.commentsTruncated} ago={at => ago(at, now)} />
+              <CardText body={view.detail.body} comments={view.detail.comments} commentsTruncated={view.detail.commentsTruncated} ago={at => ago(at, now)}
+                annotate={annotateTarget(view.detail.item, view.detail.decision, replyGate(view, links.reply).writer)} />
             </div>}
         </ModalBoundary>
       </div>

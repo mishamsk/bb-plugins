@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Decision, Item, Writer, WriteResult } from "../contract.ts";
-import { editDraft, newDraft, pickOption, readWriteEntry, replyMode, sendBlock, settleDraft, targetChange, targetOf, writes, type Draft } from "../ui/draft.ts";
+import { composeReply, draftText, editDraft, linesOf, newDraft, pickOption, placeAnnotation, readWriteEntry, REPLY_MAX, replyMode, sendBlock, settleDraft, targetChange, targetOf, writes, type Draft } from "../ui/draft.ts";
 
 const ok: WriteResult = { status: "ok", step: null, posted: "yes", message: "Comment posted.", fresh: null };
 const nothing: WriteResult = { status: "error", step: "comment", posted: "no", message: "Nothing was written.", fresh: null };
@@ -179,4 +179,47 @@ test("a decision card offers Reply, Finish, or nothing, from what the read shows
   // A message of only spaces reads as no question, but its key is still there to clear: Finish stays.
   assert.equal(replyMode({ ...card, attention: null, attentionMessage: null }, { ...decision, state: "answered", question: null, answered: true }, writer), "finish");
   assert.equal(replyMode(card, { ...decision, unreadable: ["decision.round"] }, writer), "round");
+});
+
+test("a reply with notes on the description sends each note after the lines it quotes, then the reply", async () => {
+  const description = "## Decisions\n\n1. Ship on Friday\n2. Keep the old API\n   for one more release\n3. Drop the beta flag";
+  const note = (id: string, start: number, end: number, text: string) => ({ id, start, end, quote: linesOf(description, start, end), note: text });
+  // Notes compose in the description's order, whatever order they were written in; a multi-line
+  // region quotes every line, and an empty line inside one keeps the quote going.
+  const notes = [note("n2", 4, 5, "Agree.\nBut set a date."), note("n1", 3, 3, "Make it Monday."), note("n3", 1, 2, "  ")];
+  assert.equal(composeReply("B, and see my notes.", notes), [
+    "> 1. Ship on Friday", "", "Make it Monday.", "",
+    "> 2. Keep the old API", ">    for one more release", "", "Agree.\nBut set a date.", "",
+    "B, and see my notes.",
+  ].join("\n"));
+  assert.equal(composeReply("", [note("n4", 1, 2, "Fine.")]), "> ## Decisions\n>\n\nFine.");
+  // No notes (or only empty ones): the reply box's text exactly, as before annotations.
+  assert.equal(composeReply("  B \n", []), "  B \n");
+  assert.equal(composeReply("B", [note("n3", 1, 2, "")]), "B");
+
+  // Notes live on the draft: they bind it like text does, a send that certainly posted nothing
+  // gives changed notes a new request id, and the reply RPC gets the composed text.
+  const target = { round: 1, question: "Ship it?" };
+  writes.annotate("plans#n1", list => [...list, note("n1", 3, 3, "Make it Monday.")], "scope-a", target);
+  assert.deepEqual([readWriteEntry("plans#n1").draft.scope, draftText(readWriteEntry("plans#n1").draft)], ["scope-a", "> 1. Ship on Friday\n\nMake it Monday."]);
+  const sent: Draft[] = [];
+  await writes.send("plans#n1", "reply", "scope-a", async request => { sent.push(request); return nothing; }, { target });
+  writes.annotate("plans#n1", list => list.map(each => ({ ...each, note: "Make it Tuesday." })), "scope-a", target);
+  assert.notEqual(readWriteEntry("plans#n1").draft.requestId, sent[0]!.requestId);
+  assert.deepEqual(readWriteEntry("plans#n1").draft.priorRequestIds, [sent[0]!.requestId]);
+  // A posted reply consumes its notes with its text.
+  await writes.send("plans#n1", "reply", "scope-a", async request => { sent.push(request); return ok; }, { target });
+  assert.deepEqual([draftText(sent[1]!), readWriteEntry("plans#n1").draft.annotations], ["> 1. Ship on Friday\n\nMake it Tuesday.", []]);
+  // Only notes left empty: nothing to send, and the draft is bound to nothing.
+  writes.annotate("plans#n2", list => [...list, note("n5", 1, 1, "")], "scope-a", target);
+  await writes.send("plans#n2", "reply", "scope-a", async request => { sent.push(request); return ok; }, { target });
+  assert.deepEqual([sent.length, readWriteEntry("plans#n2").draft.scope], [2, null]);
+  // A reply too long for the reply RPC never goes out.
+  writes.annotate("plans#n2", list => [...list, { ...note("n6", 1, 1, "x".repeat(REPLY_MAX)) }], "scope-a", target);
+  await writes.send("plans#n2", "reply", "scope-a", async request => { sent.push(request); return ok; }, { target });
+  assert.equal(sent.length, 2);
+
+  // A note keeps its place when the description moves its lines, and is detached when they go.
+  assert.deepEqual(placeAnnotation(`Intro\n${description}`, note("n2", 4, 5, "")), { start: 5, end: 6 });
+  assert.equal(placeAnnotation("Something else", note("n2", 4, 5, "")), null);
 });

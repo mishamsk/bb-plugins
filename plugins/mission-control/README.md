@@ -107,7 +107,10 @@ it is acted on.
 phone), so you answer it without leaving the page. The modal shows the whole
 card as the [Kata task view](../kata-task-view) reads it: its question,
 options with the recommended one marked, recommendation, links, description
-and comments, and the same reply box as the task view. Mission control writes
+and comments, and the same reply box as the task view, including notes on
+lines of the description: tap or drag its line numbers, add a note, and Reply
+sends each note after the lines it quotes, then your reply (see the task
+view's README). Mission control writes
 nothing itself: the modal reads the card through the task view's `detail` RPC
 and answers through its `reply` RPC, so the task view's preflight, answer
 line, idempotency and notice to the thread that routes your decisions all

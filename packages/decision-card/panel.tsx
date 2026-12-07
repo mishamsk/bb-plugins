@@ -1,8 +1,9 @@
 import { experimental_FileLink as FileLink, Markdown, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { useId, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useId, useState, type ReactNode } from "react";
+import type { AnnotateTarget } from "./annotate.tsx";
 import { CardGlyph as Glyph, cx } from "./glyphs.tsx";
 import { useWriteEntry } from "./react.ts";
-import { pickOption, replyMode, scopeMoved, sendBlock, writes, type Draft, type DraftTarget, type WriteKind } from "./store.ts";
+import { draftText, notedAnnotations, pickOption, REPLY_MAX, replyInputOf, replyMode, scopeMoved, sendBlock, writes, type Draft, type DraftTarget, type WriteKind } from "./store.ts";
 import type { CardItem, Decision, DecisionLink, ReplyCall, Writer, WriteResult } from "./types.ts";
 
 const STATE_LABEL: Record<Decision["state"], string> = { "needs-you": "Needs you", answered: "Answered, awaiting follow-up", closed: "Closed" };
@@ -117,10 +118,7 @@ function CopyPath({ label, path }: { label: string; path: string }) {
 
 /** Sends the draft as this card's reply, for the card as this read shows it. */
 function useReply(item: CardItem, decision: Decision, writer: Writer, target: DraftTarget, reply: ReplyCall) {
-  return (finish: boolean) => void writes.send(item.ref, "reply", writer.scope, ({ body, requestId, priorRequestIds }) => reply({
-    ref: item.ref, body, requestId, priorRequestIds, scope: writer.scope, actor: writer.actor, attentionKey: writer.attentionKey,
-    revision: item.revision ?? 0, attention: item.attention, message: item.attention !== null ? item.attentionMessage : decision.question, round: decision.round,
-  }), { target, finish });
+  return (finish: boolean) => void writes.send(item.ref, "reply", writer.scope, draft => reply(replyInputOf(item, decision, writer, draft)), { target, finish });
 }
 
 /**
@@ -133,7 +131,10 @@ function ReplyBox({ item, decision, writer, target, reply: call }: { item: CardI
   const { draft, busy } = useWriteEntry(item.ref);
   const fieldId = useId();
   const block = sendBlock(draft, writer.scope, target);
-  const ready = draft.body.trim().length > 0 && busy === null && block === null;
+  const text = draftText(draft);
+  const notes = notedAnnotations(draft.annotations).length;
+  const tooLong = text.length > REPLY_MAX;
+  const ready = text.trim().length > 0 && !tooLong && busy === null && block === null;
   const reply = useReply(item, decision, writer, target, call);
   return <div className="mt-4 space-y-2">
     <label htmlFor={fieldId} className="flex flex-wrap items-center justify-between gap-x-2 text-xs text-muted-foreground">
@@ -142,8 +143,13 @@ function ReplyBox({ item, decision, writer, target, reply: call }: { item: CardI
     </label>
     {/* 16px text on phones, so iOS does not zoom into the box. */}
     <textarea id={fieldId} value={draft.body} onChange={event => writes.edit(item.ref, event.target.value, writer.scope, target)} rows={3} maxLength={18_000}
-      placeholder={decision.options.length > 0 ? "Pick an option above, or write your answer" : "Write your answer"} disabled={busy !== null}
+      placeholder={notes > 0 ? "Anything else (optional): it goes after your notes" : decision.options.length > 0 ? "Pick an option above, or write your answer" : "Write your answer"} disabled={busy !== null}
       className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-base text-foreground placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 sm:text-sm" />
+    {notes > 0 ? <details className="rounded-lg border border-border bg-card px-3 py-2 text-xs">
+      <summary className="cursor-pointer text-foreground">{notes === 1 ? "1 note" : `${notes} notes`} on the description go first, each after the lines it quotes · <span className="text-muted-foreground">Preview the reply</span></summary>
+      <pre className="mt-2 max-h-72 overflow-y-auto whitespace-pre-wrap font-mono text-[11.5px] text-foreground wrap-anywhere">{text}</pre>
+    </details> : null}
+    {tooLong ? <p className="text-xs text-warning-text">This reply is {text.length.toLocaleString("en")} characters with the lines your notes quote; Reply takes up to {REPLY_MAX.toLocaleString("en")}. Shorten it, or note fewer lines.</p> : null}
     <DraftBlock itemRef={item.ref} writer={writer} draft={draft} busy={busy} target={target} />
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <button type="button" onClick={() => reply(false)} disabled={!ready}
@@ -196,7 +202,7 @@ export function DraftBlock({ itemRef, writer, draft, busy, target = null, field 
         {" "}The card is now on {was.round !== target.round ? `round ${target.round}` : "a new question"}{target.question ? <>: <q className="wrap-anywhere">{target.question}</q></> : null}.
         {draft.sent === "unknown" || draft.sent === "posted" ? ` It may already be on the card as the round ${was.round} answer; check the comments.` : null}
         {field ? " Review the text above, then use it for this card as it is now, or discard it." : null}</p>
-      {!field && draft.body.trim() ? <blockquote className="mt-2 whitespace-pre-wrap border-l-2 border-warning/40 pl-2 text-foreground wrap-anywhere">{draft.body}</blockquote> : null}
+      {!field && draftText(draft).trim() ? <blockquote className="mt-2 whitespace-pre-wrap border-l-2 border-warning/40 pl-2 text-foreground wrap-anywhere">{draftText(draft)}</blockquote> : null}
       {!field ? <p className="mt-2">Use it for this card as it is now, or discard it.</p> : null}
       <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" onClick={() => writes.retarget(itemRef, writer.scope, target)} disabled={busy !== null} className={cx(buttonClass, "min-h-11 border border-border bg-card font-medium text-foreground hover:bg-surface-raised sm:min-h-0")}>Use for {was.round !== target.round ? `round ${target.round}` : "this question"}</button>
@@ -266,15 +272,61 @@ export function CardSection({ title, aside, children }: { title: string; aside?:
 
 export type CardComment = { author: string; body: string; at: string | null };
 
-/** The item's body as Markdown, and its comments (where an answer for the round shows). */
-export function CardText({ body, comments, commentsTruncated, ago }: {
+/**
+ * The annotate view, in a chunk of its own: it needs bb's code view (Pierre), which bb then
+ * fetches only when a card you can reply to shows its description, not for every page load.
+ */
+const AnnotatedBody = lazy(() => import("./annotate.tsx").then(module => ({ default: module.AnnotatedBody })));
+
+/** Shows the description as Markdown when the annotate view cannot load or crashes, saying so. */
+class AnnotateBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  override render() {
+    if (!this.state.failed) return this.props.children;
+    return <>
+      <p className="mb-2 text-[11px] text-warning-text">The annotate view could not load here, so notes on lines are off. Your reply above still works.</p>
+      {this.props.fallback}
+    </>;
+  }
+}
+
+/**
+ * Where notes on a card's description go, or null: only a card you can reply to now takes them,
+ * and they go into its reply draft. `writer` is the one the page passes the card.
+ */
+export function annotateTarget(item: CardItem, decision: Decision | null, writer: Writer | null): AnnotateTarget | null {
+  if (!decision || !writer || replyMode(item, decision, writer) !== "reply") return null;
+  return { itemRef: item.ref, writer, target: { round: decision.round, question: decision.question } };
+}
+
+/**
+ * The item's body and its comments (where an answer for the round shows). The body shows as
+ * Markdown; on a card you can reply to, it also shows as source lines to annotate (the default
+ * there), and a toggle switches between the two.
+ */
+export function CardText({ body, comments, commentsTruncated, ago, annotate = null }: {
   body: string | null; comments: readonly CardComment[]; commentsTruncated: boolean;
   /** Formats a comment's time ("4m ago"). */
   ago: (at: string | null) => string;
+  /** Where notes on the body go (see `annotateTarget`); null shows the body only as Markdown. */
+  annotate?: AnnotateTarget | null;
 }) {
+  const [view, setView] = useState<"annotate" | "rendered">("annotate");
+  const annotating = annotate !== null && !!body?.trim();
+  const toggle = annotating ? <span role="group" aria-label="Show the description" className="inline-flex rounded-md border border-border p-0.5">
+    {(["annotate", "rendered"] as const).map(each => <button key={each} type="button" aria-pressed={view === each} onClick={() => setView(each)}
+      className={cx("min-h-8 rounded px-2.5 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-6", view === each ? "bg-surface-raised text-foreground" : "text-muted-foreground hover:text-foreground")}>
+      {each === "annotate" ? "Annotate" : "Rendered"}
+    </button>)}
+  </span> : null;
   return <>
-    <CardSection title="Description">
-      {body?.trim() ? <Markdown content={body} className="text-sm" /> : <p className="text-xs text-muted-foreground">No description.</p>}
+    <CardSection title="Description" aside={toggle}>
+      {annotating && view === "annotate"
+        ? <AnnotateBoundary fallback={<Markdown content={body!} className="text-sm" />}>
+          <Suspense fallback={<Markdown content={body!} className="text-sm" />}><AnnotatedBody body={body!} annotate={annotate!} /></Suspense>
+        </AnnotateBoundary>
+        : body?.trim() ? <Markdown content={body} className="text-sm" /> : <p className="text-xs text-muted-foreground">No description.</p>}
     </CardSection>
     <CardSection title="Comments" aside={comments.length ? `${comments.length}${commentsTruncated ? "+" : ""}` : null}>
       {comments.length > 0 ? <ol className="space-y-3">{comments.map((comment, index) => <li key={index} className="rounded-lg bg-surface-recessed/60 px-3 py-2">

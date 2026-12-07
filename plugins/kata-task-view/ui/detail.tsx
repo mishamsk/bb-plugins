@@ -1,5 +1,5 @@
 import { experimental_useRpcQuery as useRpcQuery, UrlLink, useRpc } from "@get-bb/plugin-sdk/app";
-import { CardSection as Section, CardText, DecisionPanel, DraftBlock, WriteOutcome } from "bb-kata-decision-card/panel.tsx";
+import { annotateTarget, CardSection as Section, CardText, DecisionPanel, DraftBlock, WriteOutcome } from "bb-kata-decision-card/panel.tsx";
 import type { ReplyCall } from "bb-kata-decision-card/types.ts";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { rpcContract, type Item, type Writer } from "../contract.ts";
@@ -148,7 +148,8 @@ export function DetailPane({ itemRef, onClose, onOpen, now }: {
         {item.blockedBy.length > 0 ? <Section title="Blocked by">
           <ul className="space-y-1">{item.blockedBy.map(peer => <li key={peer.ref}><RefButton refText={peer.ref} title={peer.title} onOpen={onOpen} /></li>)}</ul>
         </Section> : null}
-        <CardText body={detail?.body ?? null} comments={detail?.comments ?? []} commentsTruncated={detail?.commentsTruncated ?? false} ago={at => ago(at, now)} />
+        <CardText body={detail?.body ?? null} comments={detail?.comments ?? []} commentsTruncated={detail?.commentsTruncated ?? false} ago={at => ago(at, now)}
+          annotate={detail ? annotateTarget(item, detail.decision, item.status !== "closed" ? detail.writer : null) : null} />
         {detail && detail.links.length > 0 ? <Section title="Links">
           <ul className="space-y-1">{detail.links.map(link => <li key={`${link.type}:${link.direction}:${link.ref}`} className="flex items-baseline gap-2 text-xs">
             <span className="w-20 shrink-0 text-muted-foreground">{linkLabel(link.type, link.direction)}</span>
