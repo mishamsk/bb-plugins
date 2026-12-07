@@ -194,7 +194,7 @@ export function CardModal({ entry, links, onClose, onReplied }: {
               {view.detail.state === "error" && view.detail.error ? <div className="mx-5 mb-4"><ErrorBanner tone="warning" title={`Kata could not be read · showing the card from ${ago(view.detail.fetchedAt, now)}`}>{view.detail.error.message}</ErrorBanner></div> : null}
               <div ref={outcomeRef} className="scroll-mt-4"><WriteOutcome itemRef={view.detail.item.ref} /></div>
               {view.detail.decision
-                ? <GatedPanel view={view} canReply={links.reply} reply={reply} />
+                ? <GatedPanel view={view} canReply={links.reply} reply={reply} onAnnotateOpen={onClose} />
                 : <p className="mx-5 mb-4 rounded-lg border border-warning/40 p-3 text-xs text-warning-text">The Kata task view does not read this item as a decision card, so it cannot be answered here. Check that both plugins use the same <code className="font-mono">decisionLabel</code>.</p>}
               <CardText body={view.detail.body} comments={view.detail.comments} commentsTruncated={view.detail.commentsTruncated} ago={at => ago(at, now)}
                 annotate={annotateTarget(view.detail.item, view.detail.decision, replyGate(view, links.reply).writer)} />
@@ -227,8 +227,12 @@ function BoardCopy({ entry, why, retry = null }: { entry: DecisionEntry; why: st
   </div>;
 }
 
-/** The card, with Reply only when the task view says it can reply now and this read has a writer. */
-function GatedPanel({ view, canReply, reply }: { view: Extract<CardView, { kind: "card" }>; canReply: boolean; reply: ReplyCall }) {
+/**
+ * The card, with Reply only when the task view says it can reply now and this read has a writer.
+ * Annotate on a linked document closes the modal once bb takes the open, so bb's file preview is
+ * not behind it; the viewer keeps the card the open came from.
+ */
+function GatedPanel({ view, canReply, reply, onAnnotateOpen }: { view: Extract<CardView, { kind: "card" }>; canReply: boolean; reply: ReplyCall; onAnnotateOpen: () => void }) {
   const { writer, why } = replyGate(view, canReply);
-  return <DecisionPanel item={view.detail.item} decision={view.detail.decision!} writer={writer} writesOff={why} reply={reply} description={view.detail.body} />;
+  return <DecisionPanel item={view.detail.item} decision={view.detail.decision!} writer={writer} writesOff={why} reply={reply} description={view.detail.body} onAnnotateOpen={onAnnotateOpen} />;
 }

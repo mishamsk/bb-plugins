@@ -1,4 +1,5 @@
-import type { CardItem, Decision, ReplyInput, Writer, WriteResult } from "./types.ts";
+import { docKey, linkIndexOf } from "./linked.ts";
+import type { CardItem, Decision, DecisionLink, ReplyInput, Writer, WriteResult } from "./types.ts";
 
 /**
  * A note on lines `start` to `end` (1-based, inclusive) of the card's description. It keeps the
@@ -9,24 +10,30 @@ export type Annotation = {
   id: string; start: number; end: number; quote: string; note: string;
   /**
    * Set on a note about a document the card links (see `NoteSource`), unset on one about the
-   * description. Optional, under the store's rule: a bundle built before it sees such a note as one
-   * on the description whose lines are gone, and quotes its excerpt.
+   * description. Optional, under the store's rule. Such a note's `quote` holds its reference line
+   * and quoted excerpt, so a bundle built before sources (which reads it as a description note
+   * whose lines are gone) still sends the reference.
    */
   source?: NoteSource | undefined;
 };
 
+/** A linked document: a thread's stored file (path relative to its storage) or an absolute path on a host. */
+export type NoteDoc = { kind: "thread-storage"; threadId: string; path: string } | { kind: "host"; hostId: string | null; path: string };
+
 /**
- * Where a note on a linked document points, kept compact: the link and file, and a place in it
- * (Markdown lines, `start`–`end` of the note, or an HTML element's CSS selector). The note's
- * `quote` is a short excerpt of the selected text, never the document.
+ * Where a note on a linked document points, kept compact: the file, and a place in it (Markdown
+ * lines, `start`–`end` of the note, or an HTML element's CSS selector), with a short excerpt of
+ * the selected text, never the document.
  */
 export type NoteSource = {
   /** The link's label on the card. */
   label: string;
-  /** The file: relative to the thread's storage for a thread-storage link, else absolute. */
-  path: string;
-  /** The link's position in the card's links: notes go out grouped by file, in link order. */
+  /** The file. Notes go out grouped by it, in the order of the card's links. */
+  doc: NoteDoc;
+  /** The link's position when the note was made: the order when the card's links are not at hand. */
   link: number;
+  /** The selected text, on one line and cut short (`excerptOf`). */
+  excerpt: string;
   /**
    * `lines`: the excerpt is lines `start`–`end` of the Markdown source. `selector`: it is in the
    * element `selector` names. `excerpt`: no place was found (`why` says why), only the excerpt.
@@ -132,30 +139,41 @@ export function notedAnnotations(annotations: readonly Annotation[], description
  * the overall text, if any. Blocks are separated by blank lines. Without notes it is the overall text exactly as
  * written, as before annotations existed.
  */
-export function composeReply(body: string, annotations: readonly Annotation[], description: string | null = null): string {
+export function composeReply(body: string, annotations: readonly Annotation[], description: string | null = null, links: readonly DecisionLink[] | null = null): string {
   const noted = notedAnnotations(annotations, description);
-  const linked = linkedNotes(annotations);
+  const linked = linkedNotes(annotations, links);
   if (noted.length === 0 && linked.length === 0) return body;
   const blocks = noted.map(each => `${quoteLines(each.quote)}\n\n${each.note.trim()}`);
   // Then the notes on linked documents: a compact reference and the excerpt, never the document.
-  for (const each of linked) blocks.push(`> ${referenceOf(each.source!, each)}\n> "${oneLine(each.quote)}"\n\n${each.note.trim()}`);
+  for (const each of linked) blocks.push(`${quoteLines(linkedQuote(each.source!, each))}\n\n${each.note.trim()}`);
   if (body.trim()) blocks.push(body.trim());
   return blocks.join("\n\n");
 }
 
 /**
- * The notes on linked documents a reply carries (those with a note): grouped by file in the
- * card's link order, then by their lines in the file (Markdown), then in the order added.
+ * The notes on linked documents a reply carries (those with a note), grouped by file: files in the
+ * order of the card's `links` (when given; a file no longer linked, or no links, by where its link
+ * was when noted), and each file's notes in the order they were added.
  */
-export function linkedNotes(annotations: readonly Annotation[]): Annotation[] {
-  return annotations.map((annotation, index) => ({ annotation, index }))
-    .filter(({ annotation }) => annotation.source !== undefined && annotation.note.trim() !== "")
-    .sort((a, b) => a.annotation.source!.link - b.annotation.source!.link
-      || a.annotation.source!.path.localeCompare(b.annotation.source!.path)
-      || (a.annotation.source!.at.kind === "lines" && b.annotation.source!.at.kind === "lines" ? byPlace(a.annotation, b.annotation) : 0)
-      || a.index - b.index)
-    .map(each => each.annotation);
+export function linkedNotes(annotations: readonly Annotation[], links: readonly DecisionLink[] | null = null): Annotation[] {
+  const groups = new Map<string, { order: number[]; notes: Annotation[] }>();
+  for (const annotation of annotations) {
+    if (!annotation.source || annotation.note.trim() === "") continue;
+    const key = docKey(annotation.source.doc) ?? annotation.source.doc.path;
+    let group = groups.get(key);
+    if (!group) {
+      const now = links ? linkIndexOf(links, key) : -1;
+      group = { order: [now >= 0 ? 0 : 1, now >= 0 ? now : annotation.source.link, groups.size], notes: [] };
+      groups.set(key, group);
+    }
+    group.notes.push(annotation);
+  }
+  const before = (a: number[], b: number[]) => a[0]! - b[0]! || a[1]! - b[1]! || a[2]! - b[2]!;
+  return [...groups.values()].sort((a, b) => before(a.order, b.order)).flatMap(group => group.notes);
 }
+
+/** A linked-document note's quoted lines: its reference, then its excerpt in quotes. */
+export const linkedQuote = (source: NoteSource, lines: Pick<Annotation, "start" | "end">) => `${referenceOf(source, lines)}\n"${source.excerpt}"`;
 
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
@@ -166,7 +184,8 @@ const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
  */
 export function referenceOf(source: NoteSource, lines: Pick<Annotation, "start" | "end">): string {
   const label = oneLine(source.label);
-  const file = label && label !== source.path ? `${label} · ${source.path}` : source.path;
+  const path = source.doc.path;
+  const file = label && label !== path ? `${label} · ${path}` : path;
   const { at } = source;
   if (at.kind === "lines") return `${file}:${lines.start === lines.end ? `L${lines.start}` : `L${lines.start}–L${lines.end}`}`;
   if (at.kind === "selector") return `${file} @ ${at.selector}`;
@@ -174,13 +193,13 @@ export function referenceOf(source: NoteSource, lines: Pick<Annotation, "start" 
 }
 
 /** The text a draft holds now: its notes' quotes and notes, then its overall text. */
-export const draftText = (draft: Pick<Draft, "body" | "annotations">, description: string | null = null) => composeReply(draft.body, notesOf(draft), description);
+export const draftText = (draft: Pick<Draft, "body" | "annotations">, description: string | null = null, links: readonly DecisionLink[] | null = null) => composeReply(draft.body, notesOf(draft), description, links);
 
 /**
  * The text Reply sends for a draft: what it already sent, when that may be on the card (a retry
  * sends exactly that, under the same request), else the text it holds now.
  */
-export const outgoingText = (draft: Pick<Draft, "body" | "annotations" | "submitted">, description: string | null = null) => draft.submitted?.text ?? draftText(draft, description);
+export const outgoingText = (draft: Pick<Draft, "body" | "annotations" | "submitted">, description: string | null = null, links: readonly DecisionLink[] | null = null) => draft.submitted?.text ?? draftText(draft, description, links);
 
 /** Whether the draft holds edits made after the text it sent, which a retry does not send. */
 export function editedSinceSent(draft: Pick<Draft, "body" | "annotations" | "submitted">): boolean {
@@ -426,11 +445,11 @@ export const writes = {
    * clears what an answer already on the card left, no text at all, so it is never refused for its
    * length.
    */
-  async send(ref: string, kind: WriteKind, scope: string, call: (draft: Draft, text: string) => Promise<WriteResult>, options: { target?: DraftTarget; finish?: boolean; description?: string | null } = {}) {
+  async send(ref: string, kind: WriteKind, scope: string, call: (draft: Draft, text: string) => Promise<WriteResult>, options: { target?: DraftTarget; finish?: boolean; description?: string | null; links?: readonly DecisionLink[] | null } = {}) {
     const { draft: current, busy } = entryOf(ref);
     if (busy) return;
     const finish = kind === "reply" && options.finish === true;
-    const text = kind !== "reply" ? current.body : finish ? "" : outgoingText(current, options.description ?? null);
+    const text = kind !== "reply" ? current.body : finish ? "" : outgoingText(current, options.description ?? null, options.links ?? null);
     if (!text.trim() && !finish) return;
     // A reply the task view would refuse for its length is never sent (the box says so): the RPC
     // would refuse it with no answer the page could tell from a lost one.

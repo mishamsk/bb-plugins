@@ -1,6 +1,6 @@
 import { experimental_FileLink as FileLink, Markdown, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Component, lazy, Suspense, useEffect, useId, useState, type ReactNode } from "react";
-import { DOC_VIEWER_ID, docTargetOf, offerCard, openedFrom, withdrawCard } from "./linked.ts";
+import { DOC_VIEWER_ID, docTargetOf, offerCard, openedFrom, withdrawCard, type CardForNotes } from "./linked.ts";
 import type { AnnotateTarget } from "./annotate.tsx";
 import { CardGlyph as Glyph, cx } from "./glyphs.tsx";
 import { useNoteCount, useWriteEntry } from "./react.ts";
@@ -22,12 +22,14 @@ function StateBadge({ state }: { state: Decision["state"] }) {
  * A decision card: its state, the question, the options with the recommended one marked, its
  * links, and Reply while it needs you. On these cards Reply replaces Comment and Resolve.
  */
-export function DecisionPanel({ item, decision, writer, writesOff, reply, description = null }: {
+export function DecisionPanel({ item, decision, writer, writesOff, reply, description = null, onAnnotateOpen }: {
   item: CardItem; decision: Decision; writer: Writer | null; writesOff: string | null;
   /** Sends a reply: the task view's own `reply` RPC, called by whichever page shows the card. */
   reply: ReplyCall;
   /** The card's description as shown below it: notes on it go out in the order they show there. */
   description?: string | null;
+  /** Called once bb took an Annotate open, so a page over bb's panel (Mission control's modal) can get out of its way. */
+  onAnnotateOpen?: (() => void) | undefined;
 }) {
   const { draft, busy } = useWriteEntry(item.ref);
   const mode = replyMode(item, decision, writer);
@@ -35,10 +37,15 @@ export function DecisionPanel({ item, decision, writer, writesOff, reply, descri
   const target: DraftTarget = { round: decision.round, question: decision.question };
   const keys = decision.options.map(option => option.key);
   const pick = (key: string) => { if (writer && busy === null) writes.edit(item.ref, pickOption(draft.body, key, keys), writer.scope, target); };
-  // A card you can reply to offers itself to the "Annotate for card" viewer: notes made there on
-  // its linked documents join this reply, for this scope and round.
-  const offered = canReply && writer ? JSON.stringify({ ref: item.ref, title: item.title, scope: writer.scope, target, links: decision.links }) : null;
-  useEffect(() => { if (offered) offerCard(JSON.parse(offered)); else withdrawCard(item.ref); }, [offered, item.ref]);
+  // A card you can reply to is listed in the "Annotate for card" viewer's picker while it is
+  // shown; Annotate on one of its links binds that document's notes to this reply, for this scope
+  // and round. Shown without Reply, it ends those bindings too.
+  const offered = canReply && writer ? JSON.stringify({ ref: item.ref, title: item.title, scope: writer.scope, target, links: decision.links } satisfies CardForNotes) : null;
+  useEffect(() => {
+    if (!offered) { withdrawCard(item.ref, "done"); return; }
+    offerCard(JSON.parse(offered));
+    return () => withdrawCard(item.ref, "gone");
+  }, [offered, item.ref]);
   const linked = notesOf(draft).filter(each => each.source !== undefined);
   return <section aria-label="Decision" className={cx("mx-5 mb-4 min-w-0 rounded-xl border p-4", decision.state === "needs-you" ? "border-destructive/40 bg-surface-destructive/60" : "border-border bg-surface-recessed/40")}>
     <div className="flex flex-wrap items-center gap-2">
@@ -72,12 +79,12 @@ export function DecisionPanel({ item, decision, writer, writesOff, reply, descri
       <p className="mb-1 text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">Links</p>
       <ul className="space-y-1">{decision.links.map((link, index) => <li key={index} className="flex min-w-0 items-baseline gap-2 text-sm wrap-anywhere">
         <span className="min-w-0"><DecisionLinkView link={link} /></span>
-        {canReply ? <AnnotateLink itemRef={item.ref} link={link} /> : null}
+        {offered ? <AnnotateLink card={offered} link={link} onOpen={onAnnotateOpen} /> : null}
       </li>)}</ul>
     </div> : null}
-    {linked.length > 0 ? <LinkedNotes itemRef={item.ref} notes={linked} writer={writer} target={target} busy={busy} /> : null}
+    {linked.length > 0 ? <LinkedNotes itemRef={item.ref} notes={linked} links={decision.links} writer={writer} target={target} busy={busy} /> : null}
     {decision.unreadable.length > 0 ? <p className="mt-3 text-xs text-warning-text">Could not read {decision.unreadable.join(", ")} on this card; the description below has the full text.</p> : null}
-    {draft.unsent || editsLeftOnCard(draft, decision, mode) ? <UnsentEdits itemRef={item.ref} draft={draft} busy={busy} description={description} inBox={mode === "reply"} own={draft.unsent === "own"} /> : null}
+    {draft.unsent || editsLeftOnCard(draft, decision, mode) ? <UnsentEdits itemRef={item.ref} draft={draft} busy={busy} description={description} links={decision.links} inBox={mode === "reply"} own={draft.unsent === "own"} /> : null}
     {mode === "round" ? <p className="mt-3 text-xs text-warning-text">Reply is off: the card's round cannot be read, so an answer could not name it. Answer in the decision thread.</p>
       : mode === "finish" ? <FinishBox item={item} decision={decision} writer={writer!} target={target} reply={reply} description={description} />
       : mode === "reply" ? <ReplyBox item={item} decision={decision} writer={writer!} target={target} reply={reply} description={description} />
@@ -118,28 +125,43 @@ function DecisionLinkView({ link }: { link: DecisionLink }) {
  * Annotate on a linked Markdown or HTML document: opens it in the "Annotate for card" viewer,
  * where notes on selected text join this card's reply.
  */
-function AnnotateLink({ itemRef, link }: { itemRef: string; link: DecisionLink }) {
+function AnnotateLink({ card, link, onOpen }: { card: string; link: DecisionLink; onOpen: (() => void) | undefined }) {
   const navigate = useBbNavigate();
   const target = docTargetOf(link);
   if (!target) return null;
-  const open = () => { openedFrom(itemRef, target); navigate.experimental_openFilePreview({ target, location: null, opener: DOC_VIEWER_ID }); };
+  const open = () => {
+    // Each open is a new binding: it wins over a card picked in the viewer for an earlier one.
+    openedFrom(JSON.parse(card), target);
+    if (navigate.experimental_openFilePreview({ target, location: null, opener: DOC_VIEWER_ID })) onOpen?.();
+  };
   return <button type="button" onClick={open} title="Open it to select text and add notes to this reply"
     className="shrink-0 rounded px-1.5 text-[11px] font-medium text-muted-foreground hover:bg-surface-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Annotate</button>;
 }
 
-/** Notes on the card's linked documents, in the order Reply sends them: reference, excerpt, note, Remove. */
-function LinkedNotes({ itemRef, notes, writer, target, busy }: { itemRef: string; notes: Annotation[]; writer: Writer | null; target: DraftTarget; busy: WriteKind | null }) {
-  const shown = [...linkedNotes(notes), ...notes.filter(each => !each.note.trim())];
-  const remove = (id: string) => { if (writer) writes.annotate(itemRef, list => list.filter(each => each.id !== id), writer.scope, target); };
+/** Notes on the card's linked documents, in the order Reply sends them: reference, excerpt, note, Edit and Remove. */
+function LinkedNotes({ itemRef, notes, links, writer, target, busy }: { itemRef: string; notes: Annotation[]; links: DecisionLink[]; writer: Writer | null; target: DraftTarget; busy: WriteKind | null }) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const shown = [...linkedNotes(notes, links), ...notes.filter(each => !each.note.trim())];
+  const edit = (change: (list: Annotation[]) => Annotation[]) => { if (writer) writes.annotate(itemRef, change, writer.scope, target); };
+  // A note left empty is dropped: it would send nothing.
+  const done = (id: string) => { edit(list => list.filter(each => each.id !== id || each.note.trim() !== "")); setEditing(null); };
+  const small = "shrink-0 rounded px-1.5 text-[11px] text-muted-foreground hover:bg-surface-raised hover:text-foreground disabled:opacity-50";
   return <div className="mt-3" role="group" aria-label="Notes on linked documents">
     <p className="mb-1 text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">Notes on linked documents</p>
     <ul className="space-y-1.5">{shown.map(each => <li key={each.id} className="rounded-lg border border-border bg-card px-2.5 py-2 text-xs">
-      <div className="flex items-start gap-2">
+      <div className="flex items-start gap-1">
         <p className="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground wrap-anywhere">{referenceOf(each.source!, each)}</p>
-        {writer ? <button type="button" onClick={() => remove(each.id)} disabled={busy !== null} className="shrink-0 rounded px-1.5 text-[11px] text-muted-foreground hover:bg-surface-raised hover:text-foreground disabled:opacity-50">Remove</button> : null}
+        {writer ? <>
+          {editing === each.id ? <button type="button" onClick={() => done(each.id)} disabled={busy !== null} className={small}>Done</button>
+            : <button type="button" onClick={() => setEditing(each.id)} disabled={busy !== null} className={small}>Edit</button>}
+          <button type="button" onClick={() => edit(list => list.filter(note => note.id !== each.id))} disabled={busy !== null} className={small}>Remove</button>
+        </> : null}
       </div>
-      <blockquote className="mt-1 border-l-2 border-border pl-2 text-muted-foreground wrap-anywhere">“{each.quote}”</blockquote>
-      <p className="mt-1 whitespace-pre-wrap text-sm text-foreground wrap-anywhere">{each.note.trim() || <span className="text-xs text-muted-foreground">Empty note: Reply leaves it out.</span>}</p>
+      <blockquote className="mt-1 border-l-2 border-border pl-2 text-muted-foreground wrap-anywhere">“{each.source!.excerpt}”</blockquote>
+      {editing === each.id ? <textarea value={each.note} onChange={event => edit(list => list.map(note => note.id === each.id ? { ...note, note: event.target.value } : note))} autoFocus rows={2} maxLength={6_000} disabled={busy !== null}
+        aria-label="Note" onKeyDown={event => { if (event.key === "Escape" || (event.key === "Enter" && (event.metaKey || event.ctrlKey))) { event.preventDefault(); event.stopPropagation(); done(each.id); } }}
+        className="mt-1 w-full resize-y rounded-md border border-border bg-background px-2.5 py-1.5 text-base text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 sm:text-sm" />
+        : <p className="mt-1 whitespace-pre-wrap text-sm text-foreground wrap-anywhere">{each.note.trim() || <span className="text-xs text-muted-foreground">Empty note: Reply leaves it out.</span>}</p>}
     </li>)}</ul>
   </div>;
 }
@@ -164,19 +186,19 @@ function CopyPath({ label, path }: { label: string; path: string }) {
  * `writes.send` picks (what it sent before, while that may be on the card), or none for a finish.
  */
 function useReply(item: CardItem, decision: Decision, writer: Writer, target: DraftTarget, reply: ReplyCall, description: string | null) {
-  return (finish: boolean) => void writes.send(item.ref, "reply", writer.scope, (draft, text) => reply(replyInputOf(item, decision, writer, draft, text)), { target, finish, description });
+  return (finish: boolean) => void writes.send(item.ref, "reply", writer.scope, (draft, text) => reply(replyInputOf(item, decision, writer, draft, text)), { target, finish, description, links: decision.links });
 }
 
 /**
  * Edits left after an earlier answer of this reply was posted: they were not sent. They stay here
  * to copy or discard, and go out as a new reply only while the card's round still takes one.
  */
-function UnsentEdits({ itemRef, draft, busy, description, inBox, own }: { itemRef: string; draft: Draft; busy: WriteKind | null; description: string | null; inBox: boolean;
+function UnsentEdits({ itemRef, draft, busy, description, links, inBox, own }: { itemRef: string; draft: Draft; busy: WriteKind | null; description: string | null; links: DecisionLink[]; inBox: boolean;
   /** Whether the reply RPC confirmed the answer on the card is this reply's own; a card read cannot tell. */
   own: boolean;
 }) {
   const [copied, setCopied] = useState(false);
-  const text = draftText(draft, description);
+  const text = draftText(draft, description, links);
   const copy = async () => {
     try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { setCopied(false); }
   };
@@ -201,7 +223,7 @@ function ReplyBox({ item, decision, writer, target, reply: call, description }: 
   const fieldId = useId();
   const block = sendBlock(draft, writer.scope, target);
   // What Reply sends: the text it sent before while that may be on the card, else the draft now.
-  const text = outgoingText(draft, description);
+  const text = outgoingText(draft, description, decision.links);
   const resend = draft.submitted !== undefined;
   const held = resend ? draft.submitted!.annotations : notesOf(draft);
   const onLines = notedAnnotations(held).length;

@@ -115,10 +115,13 @@ You can also note what the card's linked documents say. On a card you can
 reply to, each linked Markdown or HTML file (a thread's stored file, or a file
 on `decisionFileHost`) has **Annotate**, which opens it in bb's file preview
 with the **Annotate for card** viewer: select text in the preview and add a
-note. HTML shows in a sandboxed frame that runs none of the report's scripts.
-The note joins the reply draft of the card you opened the file from (when no
-card opened it, after a reload say, pick one of the cards you can reply to
-that are shown in the page). Notes never quote the document, only a compact
+note. HTML shows as static markup in a sandboxed frame: none of the report's
+scripts run, it loads nothing (images and fonts only when embedded as data),
+and its links only move within it, so content a report builds with scripts
+(charts, generated tables) shows blank. The note joins the reply draft of the
+card whose Annotate opened the file; each Annotate binds the file anew. When
+no card opened it (after a reload, say), pick one of the cards you can reply
+to that are shown in the page; nothing is picked for you. Notes never quote the document, only a compact
 reference and a short excerpt (at most 200 characters):
 
 ```text
@@ -129,12 +132,14 @@ Not before the flag has soaked a week.
 ```
 
 A Markdown note names its source lines, found by matching the selected words
-against the file; when the words appear more than once or nowhere, it says
-`(excerpt only: …)` instead. An HTML note names the selected element with a
-short CSS selector (`Plan · /srv/plan.html @ #risks > p:nth-of-type(2)`). The
+(the first and last may be cut) against the text that shows; when the words
+appear more than once or nowhere, it says `(excerpt only: …)` instead. An HTML
+note names the block the selection starts in with a short CSS selector, checked
+to select exactly that element (or the excerpt alone when none does) (`Plan · /srv/plan.html @ #risks > p:nth-of-type(2)`). The
 card lists them under **Notes on linked documents** (reference, excerpt,
-note, Remove). Reply sends the notes on the description first, then these,
-grouped by file in the order of the card's links, then the reply box's text;
+note, Edit and Remove). Reply sends the notes on the description first, then these,
+grouped by file in the order of the card's current links (each file's notes
+in the order added), then the reply box's text;
 the preview and the length check include them. The viewer is registered with
 no file extensions, so bb never uses it for a file on its own.
 
