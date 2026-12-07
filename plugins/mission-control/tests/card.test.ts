@@ -237,5 +237,5 @@ test("a retry after a lost answer sends the same reply even after a note edit, a
   assert.deepEqual(calls.map(each => each.input.body), ["> 1. Stage one: internal\n\nYes.", "> 1. Stage one: internal\n\nYes."]);
   assert.equal(calls[1]!.input.requestId, calls[0]!.input.requestId);
   const left = readWriteEntry("acme#r10").draft;
-  assert.deepEqual([left.unsent, left.annotations?.[0]?.note], [true, "Actually no."]);
+  assert.deepEqual([left.unsent, left.annotations?.[0]?.note], ["own", "Actually no."]);
 });

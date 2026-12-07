@@ -245,7 +245,7 @@ test("a retry sends exactly what was sent; later edits are kept, and shown as un
   // It was posted: the edit is kept as an unsent draft under a new request with no earlier ones,
   // so the answer on the card never counts as its own.
   const left = readWriteEntry("plans#n1").draft;
-  assert.deepEqual([left.unsent, notesOf(left)[0]!.note, left.body, left.priorRequestIds, left.submitted, ids.includes(left.requestId)], [true, "Actually no.", "B", [], undefined, false]);
+  assert.deepEqual([left.unsent, notesOf(left)[0]!.note, left.body, left.priorRequestIds, left.submitted, ids.includes(left.requestId)], ["own", "Actually no.", "B", [], undefined, false]);
   // With no edits since the send, a posted reply consumes the draft as before.
   writes.discard("plans#n1");
   writes.edit("plans#n1", "A", "scope-a", target);
@@ -302,7 +302,7 @@ test("held text stays held until every earlier request is settled, and through a
   await send({ ...ok, status: "ok", posted: "yes" }, "plans#h1");
   assert.deepEqual(texts, ["Yes", "Yes", "Yes"]);
   // The task view found "Yes" by the earlier id: "No" is kept, said to be unsent.
-  assert.deepEqual([readWriteEntry("plans#h1").draft.body, readWriteEntry("plans#h1").draft.unsent], ["No", true]);
+  assert.deepEqual([readWriteEntry("plans#h1").draft.body, readWriteEntry("plans#h1").draft.unsent], ["No", "own"]);
   // A send that ends ok without posting (it cleared under another answer) says the earlier one is not there: released.
   writes.edit("plans#h2", "Yes", "scope-a", round1);
   await send(null, "plans#h2");
@@ -343,4 +343,31 @@ test("a fresh read that shows the earlier answer landed keeps later edits in vie
   const wide = note("w", 3, 5, "About items 1 and 2."), narrow = note("n", 4, 4, "About item 1's line.");
   assert.deepEqual(notedAnnotations([wide, narrow], description).map(each => each.id), ["n", "w"]);
   assert.deepEqual(notedAnnotations([wide, narrow]).map(each => each.id), ["n", "w"]);
+});
+
+test("edits left by an answer from elsewhere are kept as unsent, and a card read never claims whose answer it is", async () => {
+  const round1 = { round: 1, question: "Ship it?" };
+  // "Yes" lost, edited to "No", restarted under new settings; the chat answered and left the flag set.
+  writes.edit("plans#h5", "Yes", "scope-a", round1);
+  await writes.send("plans#h5", "reply", "scope-a", async () => { throw new Error("timed out"); }, { target: round1 });
+  writes.edit("plans#h5", "No", "scope-a", round1);
+  writes.startNew("plans#h5", "scope-b");
+  // Finish clears under the chat's answer: ok, posted nothing. "No" is kept as unsent, from elsewhere.
+  const texts: string[] = [];
+  await writes.send("plans#h5", "reply", "scope-b", async (_draft, text) => { texts.push(text); return { status: "ok", step: null, posted: "no", message: "Cleared under the decision thread's answer.", fresh: null }; }, { target: round1, finish: true });
+  const left = readWriteEntry("plans#h5").draft;
+  assert.deepEqual([texts, left.unsent, left.body, left.submitted, left.priorRequestIds], [[""], "other", "No", undefined, []]);
+  // Without edits, it still only lets the held text go, keeping the reply's text as before.
+  writes.edit("plans#h6", "Yes", "scope-a", round1);
+  await writes.send("plans#h6", "reply", "scope-a", async () => { throw new Error("timed out"); }, { target: round1 });
+  writes.startNew("plans#h6", "scope-b");
+  await writes.send("plans#h6", "reply", "scope-b", async () => ({ status: "ok", step: null, posted: "no", message: "Cleared.", fresh: null }), { target: round1, finish: true });
+  assert.deepEqual([readWriteEntry("plans#h6").draft.unsent, readWriteEntry("plans#h6").draft.submitted, readWriteEntry("plans#h6").draft.body], [undefined, undefined, "Yes"]);
+  // A notice derived from a card read is never marked as this reply's own answer (the panel then says
+  // "An answer for this round is already on the card"); only the RPC's confirmation is.
+  writes.edit("plans#h7", "Yes", "scope-a", round1);
+  await writes.send("plans#h7", "reply", "scope-a", async () => { throw new Error("timed out"); }, { target: round1 });
+  writes.edit("plans#h7", "No", "scope-a", round1);
+  const read = readWriteEntry("plans#h7").draft;
+  assert.deepEqual([editsLeftOnCard(read, { answered: true, round: 1 }, "none"), read.unsent], [true, undefined]);
 });

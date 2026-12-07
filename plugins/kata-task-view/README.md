@@ -118,7 +118,9 @@ checked the card for the earlier request's answer. Only a new round lets it
 go. Those edits stay on the draft; when the earlier reply turns out to be on
 the card (from a send's result, or a fresh read showing the round answered and
 the flag cleared), the card says
-"Your earlier answer is on the card; your later edits were not sent" and keeps
+"Your earlier answer is on the card; your later edits were not sent" (or
+"An answer for this round is already on the card; …" when only a card read,
+or a Finish under another answer, shows it) and keeps
 them to copy, or to send as a new reply while the round still takes one.
 **Reply: finish** sends no text, so it is never refused for length; Reply's
 length check measures the comment Kata gets (answer line and quoting).

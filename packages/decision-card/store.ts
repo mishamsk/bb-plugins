@@ -26,10 +26,11 @@ export type Draft = {
    */
   submitted?: Submitted | undefined;
   /**
-   * The edits left after an earlier answer of this reply was posted: they were not sent. They go
-   * out only as a new reply, and only while the card's round still takes one.
+   * Edits that were not sent because the round already has an answer: this reply's own earlier
+   * one (`own`, as the reply RPC confirmed), or one from elsewhere (`other`: a Finish cleared under
+   * it). They go out only as a new reply, and only while the card's round still takes one.
    */
-  unsent?: boolean | undefined;
+  unsent?: "own" | "other" | undefined;
   requestId: string;
   /**
    * What the sends under this request id did so far: none yet, certainly nothing, maybe posted,
@@ -246,9 +247,13 @@ export function settleDraft(draft: Draft, result: Pick<WriteResult, "posted" | "
     // The answer on the card is what was sent. Edits made since were not, and are never dropped
     // unseen: they stay as a new draft, said to be unsent. As a new reply they carry no earlier
     // request ids, so the answer already on the card never counts as theirs.
-    if (kind === "reply" && editedSinceSent(draft)) return { ...newDraft(nextId(), draft.body, notesOf(draft)), scope: draft.scope, target: draft.target, unsent: true };
+    if (kind === "reply" && editedSinceSent(draft)) return { ...newDraft(nextId(), draft.body, notesOf(draft)), scope: draft.scope, target: draft.target, unsent: "own" };
     return newDraft(nextId());
   }
+  // The task view checked the card, found none of this reply's answers on it and cleared under
+  // another (a Finish): the held text was never posted, and edits since were not sent either. They
+  // are kept as unsent before the held text is let go.
+  if (kind === "reply" && posted === "no" && result.status === "ok" && editedSinceSent(draft)) return { ...newDraft(nextId(), draft.body, notesOf(draft)), scope: draft.scope, target: draft.target, unsent: "other" };
   if (posted === "unknown" || draft.sent === "unknown") return { ...draft, sent: "unknown" };
   // Certainly nothing posted under this request. Text held from an earlier request stays held
   // until the task view has checked the card for that request's answer and found none: only a send

@@ -67,7 +67,7 @@ export function DecisionPanel({ item, decision, writer, writesOff, reply, descri
       <ul className="space-y-1">{decision.links.map((link, index) => <li key={index} className="min-w-0 text-sm wrap-anywhere"><DecisionLinkView link={link} /></li>)}</ul>
     </div> : null}
     {decision.unreadable.length > 0 ? <p className="mt-3 text-xs text-warning-text">Could not read {decision.unreadable.join(", ")} on this card; the description below has the full text.</p> : null}
-    {draft.unsent || editsLeftOnCard(draft, decision, mode) ? <UnsentEdits itemRef={item.ref} draft={draft} busy={busy} description={description} inBox={mode === "reply"} /> : null}
+    {draft.unsent || editsLeftOnCard(draft, decision, mode) ? <UnsentEdits itemRef={item.ref} draft={draft} busy={busy} description={description} inBox={mode === "reply"} own={draft.unsent === "own"} /> : null}
     {mode === "round" ? <p className="mt-3 text-xs text-warning-text">Reply is off: the card's round cannot be read, so an answer could not name it. Answer in the decision thread.</p>
       : mode === "finish" ? <FinishBox item={item} decision={decision} writer={writer!} target={target} reply={reply} description={description} />
       : mode === "reply" ? <ReplyBox item={item} decision={decision} writer={writer!} target={target} reply={reply} description={description} />
@@ -131,14 +131,17 @@ function useReply(item: CardItem, decision: Decision, writer: Writer, target: Dr
  * Edits left after an earlier answer of this reply was posted: they were not sent. They stay here
  * to copy or discard, and go out as a new reply only while the card's round still takes one.
  */
-function UnsentEdits({ itemRef, draft, busy, description, inBox }: { itemRef: string; draft: Draft; busy: WriteKind | null; description: string | null; inBox: boolean }) {
+function UnsentEdits({ itemRef, draft, busy, description, inBox, own }: { itemRef: string; draft: Draft; busy: WriteKind | null; description: string | null; inBox: boolean;
+  /** Whether the reply RPC confirmed the answer on the card is this reply's own; a card read cannot tell. */
+  own: boolean;
+}) {
   const [copied, setCopied] = useState(false);
   const text = draftText(draft, description);
   const copy = async () => {
     try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { setCopied(false); }
   };
   return <div className="mt-3 rounded-lg border border-warning/40 p-3 text-xs text-warning-text" role="group" aria-label="Edits not sent">
-    <p>Your earlier answer is on the card; your later edits were not sent.{inBox ? " They are in the box below: Reply sends them as a new reply." : " The card takes no new reply for this round, so they are kept here to copy."}</p>
+    <p>{own ? "Your earlier answer is on the card" : "An answer for this round is already on the card"}; your later edits were not sent.{inBox ? " They are in the box below: Reply sends them as a new reply." : " The card takes no new reply for this round, so they are kept here to copy."}</p>
     {!inBox && text.trim() ? <blockquote className="mt-2 max-h-60 overflow-y-auto whitespace-pre-wrap border-l-2 border-warning/40 pl-2 text-foreground select-text wrap-anywhere">{text}</blockquote> : null}
     <div className="mt-2 flex flex-wrap gap-2">
       {!inBox ? <button type="button" onClick={() => { void copy(); }} className={cx(buttonClass, "min-h-11 border border-border bg-card font-medium text-foreground hover:bg-surface-raised sm:min-h-0")}>{copied ? "Copied" : "Copy"}</button> : null}
