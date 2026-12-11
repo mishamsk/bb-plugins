@@ -235,8 +235,13 @@ async function defaultContains(cwd: string, branch: string, oid: string, origin:
     if (process.env.GIT_GRAFT_FILE) return false;
     const graftPath = (await run("git", ["rev-parse", "--git-path", "info/grafts"], cwd, signal)).trim();
     if (await pathExists(isAbsolute(graftPath) ? graftPath : join(cwd, graftPath))) return false;
-    // Merged locally, whether or not that merge was pushed.
-    if (branch !== origin.name && await isAncestor(`refs/heads/${origin.name}`)) return true;
+    // Merged locally, whether or not that merge was pushed. The local default is read as an exact, non-symbolic ref, so
+    // a symbolic ref, a case-folding filesystem or a revision expression in origin's name never resolves to `branch`.
+    if (branch !== origin.name) {
+      const local = (await run("git", ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", `refs/heads/${origin.name}`], cwd, signal))
+        .split("\n").map(line => line.split("\0")).find(([name]) => name === `refs/heads/${origin.name}`);
+      if (local && !local[2] && local[1] && await isAncestor(local[1])) return true;
+    }
     if (!(await hasTip())) {
       // Objects only: no ref mapping, FETCH_HEAD, pruning, tags or submodules, so no local ref changes.
       await run("git", ["fetch", "--quiet", "--no-tags", "--no-prune", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=",
