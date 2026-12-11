@@ -82,7 +82,7 @@ export default function plugin(bb: BbPluginApi) {
   /**
    * Unpublished branches are usually merged by pushing them straight to the default branch, so the hourly sweep
    * re-checks them. A branch is deleted only while it is still at the item's recorded tip, checked out nowhere,
-   * contained in origin's default branch, and its pull request allows it by the retire rules; a gone branch drops its item.
+   * contained in the default branch locally or on origin, and its pull request allows it by the retire rules; a gone branch drops its item.
    * Each run is time-bounded; items it does not reach wait for the next run.
    */
   let sweeping = false;

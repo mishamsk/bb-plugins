@@ -221,34 +221,42 @@ async function originDefault(cwd: string, signal?: AbortSignal): Promise<Default
   }
 }
 
-/** Whether `origin` (from `originDefault`) contains `oid`; any doubt is false. */
-async function defaultContains(cwd: string, oid: string, origin: DefaultTip, signal?: AbortSignal): Promise<boolean> {
+/**
+ * Whether `branch` at `oid` is contained in the local default branch (named by `origin`, from `originDefault`) or in
+ * origin's default branch tip; any doubt is false. The default branch itself is only ever judged against origin.
+ */
+async function defaultContains(cwd: string, branch: string, oid: string, origin: DefaultTip, signal?: AbortSignal): Promise<boolean> {
   const hasTip = () => run("git", ["cat-file", "-e", `${origin.tip}^{commit}`], cwd, signal).then(() => true, () => false);
+  // Grafts and replace refs can fake ancestry: the check ignores both. Exit 1 (not an ancestor) and any error are false.
+  const isAncestor = (target: string) => run("git", ["merge-base", "--is-ancestor", oid, target], cwd, signal, undefined,
+    { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" }).then(() => true, error => { if (signal?.aborted) throw error; return false; });
   try {
+    // A repository with a graft file is never judged merged.
+    if (process.env.GIT_GRAFT_FILE) return false;
+    const graftPath = (await run("git", ["rev-parse", "--git-path", "info/grafts"], cwd, signal)).trim();
+    if (await pathExists(isAbsolute(graftPath) ? graftPath : join(cwd, graftPath))) return false;
+    // Merged locally, whether or not that merge was pushed.
+    if (branch !== origin.name && await isAncestor(`refs/heads/${origin.name}`)) return true;
     if (!(await hasTip())) {
       // Objects only: no ref mapping, FETCH_HEAD, pruning, tags or submodules, so no local ref changes.
       await run("git", ["fetch", "--quiet", "--no-tags", "--no-prune", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=",
         "origin", `refs/heads/${origin.name}`], cwd, remoteSignal(signal), undefined, remoteEnv);
       if (!(await hasTip())) return false;
     }
-    // Grafts and replace refs can fake ancestry: a repository with a graft file is never judged merged, and the
-    // check ignores both. Exit 1 (not an ancestor) and any error keep the branch.
-    if (process.env.GIT_GRAFT_FILE) return false;
-    const graftPath = (await run("git", ["rev-parse", "--git-path", "info/grafts"], cwd, signal)).trim();
-    if (await pathExists(isAbsolute(graftPath) ? graftPath : join(cwd, graftPath))) return false;
-    await run("git", ["merge-base", "--is-ancestor", oid, origin.tip], cwd, signal, undefined,
-      { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" });
-    return true;
+    return await isAncestor(origin.tip);
   } catch (error) {
     if (signal?.aborted) throw error;
     return false;
   }
 }
 
-/** Whether origin's default branch, as origin reports it now, contains `oid`; null when origin cannot be read. */
-export async function defaultBranchContains(cwd: string, oid: string, signal?: AbortSignal): Promise<boolean | null> {
+/**
+ * Whether the default branch, as origin names it now, contains `branch` at `oid`, locally or at origin's current tip;
+ * null when origin cannot be read.
+ */
+export async function defaultBranchContains(cwd: string, branch: string, oid: string, signal?: AbortSignal): Promise<boolean | null> {
   const origin = await originDefault(cwd, signal);
-  return origin ? defaultContains(cwd, oid, origin, signal) : null;
+  return origin ? defaultContains(cwd, branch, oid, origin, signal) : null;
 }
 
 async function localTip(repoPath: string, branch: string, signal?: AbortSignal) {
@@ -258,17 +266,18 @@ async function isCheckedOut(repoPath: string, branch: string, signal?: AbortSign
   return (await worktreeEntries(repoPath, signal)).some(entry => entry.branch === branch);
 }
 
-/** `checkMerged` also asks whether origin's default branch contains the local tip; otherwise `merged` is null. */
+/** `checkMerged` also asks whether the default branch, locally or on origin, contains the local tip; otherwise `merged` is null. */
 export async function branchState(input: { repoPath: string; branch: string; checkMerged?: boolean }, signal?: AbortSignal): Promise<BranchState> {
   const oid = await localTip(input.repoPath, input.branch, signal);
   const checkedOut = await isCheckedOut(input.repoPath, input.branch, signal);
   const remote = await remoteBranchTips(input.repoPath, input.branch, signal);
-  const merged = input.checkMerged && oid ? await defaultBranchContains(input.repoPath, oid, signal) : null;
+  const merged = input.checkMerged && oid ? await defaultBranchContains(input.repoPath, input.branch, oid, signal) : null;
   return { local: oid !== null, oid, checkedOut, remote: remote.state, remoteOids: remote.oids, merged };
 }
 
 /**
- * Of these branches, those still at `oid`, checked out nowhere, and contained in origin's default branch, and those gone locally.
+ * Of these branches, those still at `oid`, checked out nowhere, and contained in the default branch (locally or on origin),
+ * and those gone locally.
  * Local checks come first; origin is asked once, and only when some branch is still eligible.
  */
 export async function mergedBranches(input: { repoPath: string; branches: { branch: string; oid: string }[] }, signal?: AbortSignal) {
@@ -283,14 +292,14 @@ export async function mergedBranches(input: { repoPath: string; branches: { bran
   }
   const origin = eligible.length > 0 ? await originDefault(input.repoPath, signal) : null;
   const merged: string[] = [];
-  if (origin) for (const entry of eligible) if (await defaultContains(input.repoPath, entry.oid, origin, signal)) merged.push(entry.branch);
+  if (origin) for (const entry of eligible) if (await defaultContains(input.repoPath, entry.branch, entry.oid, origin, signal)) merged.push(entry.branch);
   return { merged, gone };
 }
 
 /**
  * Deletes a local branch only while it is unchanged since `oid` and checked out nowhere; remotes are never changed.
- * `remote` is the condition the decision relied on: gone everywhere, holding this exact tip, contained in origin's
- * default branch (re-read from origin now), or not required.
+ * `remote` is the condition the decision relied on: gone everywhere, holding this exact tip, contained in the default
+ * branch locally or on origin (re-read from origin now), or not required.
  */
 export async function deleteBranch(input: { repoPath: string; branch: string; oid: string; remote: "absent" | "matches" | "merged" | "any" }, signal?: AbortSignal) {
   const oid = await localTip(input.repoPath, input.branch, signal);
@@ -303,8 +312,8 @@ export async function deleteBranch(input: { repoPath: string; branch: string; oi
     }
     if (input.remote === "matches" && !remote.oids.includes(input.oid)) return { deleted: false, message: `Kept branch ${input.branch}: no remote has its tip.` };
   }
-  if (input.remote === "merged" && await defaultBranchContains(input.repoPath, input.oid, signal) !== true) {
-    return { deleted: false, message: `Kept branch ${input.branch}: origin's default branch could not be confirmed to contain its tip.` };
+  if (input.remote === "merged" && await defaultBranchContains(input.repoPath, input.branch, input.oid, signal) !== true) {
+    return { deleted: false, message: `Kept branch ${input.branch}: the default branch could not be confirmed to contain its tip.` };
   }
   // Checked again right before deleting. The gap to `branch -D` is tiny and the branch is checked out nowhere, so nothing
   // commits to it in practice; `branch -D` itself refuses branches a worktree uses (including a paused rebase or bisect),

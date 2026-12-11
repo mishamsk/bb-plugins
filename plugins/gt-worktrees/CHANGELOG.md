@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Author: @mishamsk
+
+- Also delete a created or fetched local branch whose tip the local default branch contains, such as lane branches merged into `main` locally and never pushed on their own, instead of listing it as unpublished. The same PR rules apply, the hourly sweep and the pre-delete re-check include the local default branch, and a branch named like the default branch is only judged against origin.
+
 ## 0.2.0
 
 Author: @mishamsk
