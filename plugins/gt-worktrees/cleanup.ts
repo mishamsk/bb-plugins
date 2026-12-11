@@ -66,8 +66,8 @@ export function decideBranch(origin: BranchOrigin, pullRequest: PullRequest, sta
   if (!state.local || !state.oid) return { action: "keep", reason: "it no longer exists locally" };
   if (state.checkedOut) return { action: "keep", reason: "it is checked out in another worktree" };
   if (pullRequest.state === "unknown") return { action: "keep", reason: "its pull request state could not be determined" };
-  // Merged by a fast-forward or rebase push to the default branch: the tip is on origin, so deleting loses nothing.
-  if (state.merged && pullRequest.state !== "open") return { action: "delete", remote: "merged", reason: "origin's default branch contains its tip" };
+  // Merged into the default branch by a fast-forward, merge or rebase push, or only locally: deleting loses nothing.
+  if (state.merged && pullRequest.state !== "open") return { action: "delete", remote: "merged", reason: "the default branch, locally or on origin, contains its tip" };
   if (pullRequest.state === "open") {
     if (!pullRequest.author) return { action: "keep", reason: "its pull request is open and its author is unknown" };
     const login = githubLogin.trim().toLowerCase();

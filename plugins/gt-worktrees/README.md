@@ -51,7 +51,7 @@ is pushed and no remote branch is deleted.
 | Branch existed locally before bb | — | never touched |
 | PR state unknown, remote unknown (unless the merged row below applies), or branch checked out elsewhere | — | kept |
 | Open PR by your configured GitHub login, by an unknown author, or with no login configured | — | kept |
-| PR state known and not open, tip already on origin's default branch (merged by fast-forward or rebase push), even if another remote is unreachable | — | deleted |
+| PR state known and not open, tip already on the local default branch or origin's (merged locally, or by a merge, fast-forward or rebase push), even if another remote is unreachable | — | deleted |
 | Open PR by someone else, remote branch not found | — | kept |
 | On a remote with the same tip (`git ls-remote`), including someone else's open PR | — | deleted |
 | On a remote with a different tip | — | kept, pending: keep / force delete |
@@ -61,12 +61,13 @@ is pushed and no remote branch is deleted.
 
 PR state comes from bb's GitHub pull request plugin, read before the worktree
 is removed; the PR head commit, author (and the fallback state) come from the
-machine's `gh`. Whether origin's default branch contains the tip comes from
-`git ls-remote --symref origin HEAD`, checked again right before deleting; if
-that commit is missing locally, the plugin fetches its objects without changing
-any local ref. An unreachable origin keeps the branch. Commits are recoverable
-only while origin's default branch keeps them: a later force-push that drops
-them is yours to undo. A repository with a Git graft file is never judged
+machine's `gh`. The default branch is the one `git ls-remote --symref origin HEAD`
+names. The tip counts as merged when the local branch of that name contains it,
+or when origin's current tip of it does; if that commit is missing locally, the
+plugin fetches its objects without changing any local ref. Both are checked
+again right before deleting. An unreachable origin keeps the branch. Commits are
+recoverable only while the default branch keeps them: a later reset or
+force-push that drops them is yours to undo. A repository with a Git graft file is never judged
 merged. Deletion is `git branch -D`, so Git also keeps a branch a worktree
 still uses, such as one paused mid-rebase. Environments created before branch origins were recorded treat
 their branch as created only if they recorded it as created.

@@ -49,7 +49,7 @@ export const branchStateSchema = z.object({
   local: z.boolean(), oid: z.string().nullable(), checkedOut: z.boolean(), remote: remoteStateSchema,
   /** The branch's tip on each remote that has it, from `git ls-remote`. */
   remoteOids: z.array(z.string()),
-  /** Whether origin's default branch contains the local tip; null when not asked or not determinable. */
+  /** Whether the default branch, locally or on origin, contains the local tip; null when not asked or not determinable. */
   merged: z.boolean().nullable(),
 }).strict();
 export const pullRequestSchema = z.object({
@@ -91,7 +91,7 @@ export const hostContract = defineRpcContract({
     input: repoBranch.extend({ oid: z.string().min(1), remote: z.enum(["absent", "matches", "merged", "any"]) }).strict(),
     output: z.object({ deleted: z.boolean(), message: z.string() }).strict(),
   },
-  /** Branches still at their `oid`, checked out nowhere, whose tip origin's default branch contains; and branches gone locally. */
+  /** Branches still at their `oid`, checked out nowhere, whose tip the default branch contains locally or on origin; and branches gone locally. */
   mergedBranches: {
     input: z.object({ repoPath: z.string().min(1), branches: z.array(z.object({ branch: z.string().min(1), oid: z.string().min(1) }).strict()) }).strict(),
     output: z.object({ merged: z.array(z.string()), gone: z.array(z.string()) }).strict(),

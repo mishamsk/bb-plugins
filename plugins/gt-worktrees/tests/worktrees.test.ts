@@ -260,7 +260,7 @@ test("remove decision table", () => {
     ["created", pr("merged", prHead), {}, "pending:branch-differs-from-pull-request"],
     ["fetched", pr("merged", prHead), {}, "pending:branch-differs-from-pull-request"],
     ["created", pr("closed"), {}, "pending:branch-differs-from-pull-request"],
-    // Fast-forwarded or rebased onto origin's default branch: nothing is lost, except an open PR is still kept.
+    // Contained in the default branch, locally or on origin: nothing is lost, except an open PR is still kept.
     ["created", pr("none"), { merged: true }, "delete:merged"],
     ["fetched", pr("closed", prHead), { merged: true, remote: "unknown" }, "delete:merged"],
     ["created", pr("open", null, "developer"), { merged: true }, "keep"],
@@ -622,6 +622,17 @@ test("a branch fast-forwarded into origin's default branch is deleted on retire"
     await git(other, "pull", "-q", "--ff-only", "origin", "main");
     await git(other, "commit", "-q", "--allow-empty", "-m", "later work");
     await git(other, "push", "-q", "origin", "main");
+    assert.deepEqual(await retire(), { status: "removed" });
+    assert.equal(await localBranch(), "");
+    assert.deepEqual(await fake.pending(), []);
+  } finally { await dispose(); }
+});
+
+test("a branch merged into the local default branch only is deleted on retire", async () => {
+  const { repo, retire, localBranch, fake, dispose } = await mergedBranchSetup();
+  try {
+    // A coordinator merges the lane into main in the main checkout and never pushes it.
+    await git(repo, "merge", "-q", "--no-ff", "-m", "merge lane", "bb/topic");
     assert.deepEqual(await retire(), { status: "removed" });
     assert.equal(await localBranch(), "");
     assert.deepEqual(await fake.pending(), []);
