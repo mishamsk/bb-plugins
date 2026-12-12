@@ -9,3 +9,5 @@ The [Justfile](Justfile) provides recipes for local development, installation, a
 ## Shared code
 
 [`packages/decision-card`](packages/decision-card) is the decision card UI that Mission control and the Kata task view both build in: the card, its reply box and the reply drafts. It is a source-only local package; each plugin depends on it with `file:../../packages/decision-card`, and its `bb.pluginTailwindContent` lets the plugin build compile its Tailwind classes.
+
+[`packages/provider-usage`](packages/provider-usage) reads bb's provider-usage contract for both plugins: the RPC names and response schemas Mission control's usage cards and the task view's Reply notice parse, machine matching, and whether a provider is held by a usage limit. Also source only, with no dependencies of its own: each plugin passes its `zod` in.

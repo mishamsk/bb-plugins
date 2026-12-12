@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+Author: @mishamsk
+
+- The card modal reads a Reply whose message the Kata task view queued until a usage limit resets (task view 0.6.0, `decisionNotifyProvider`), and shows its result: "Replied; the decision thread will be told at HH:MM (queued until <provider> limit resets)." An earlier version shows it as an outcome to check, with the same message. Install both plugins, then reload bb.
+- Provider usage is parsed with the shared `packages/provider-usage` code that the task view uses too. The usage cards, the limit banner and `usageMachines` are unchanged.
+
 ## 0.7.0
 
 Author: @mishamsk

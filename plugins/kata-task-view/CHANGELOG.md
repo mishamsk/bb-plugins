@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0
+
+Author: @mishamsk
+
+- **Install both plugins, then reload bb.** A page still running the earlier version cannot read the new result, so after a Reply whose message was queued it shows "Outcome unknown" with the message and asks to reload; the answer and the cleared flag are on the card all the same.
+- Reply holds its message while the decision thread's provider is at its usage limit. The new `decisionNotifyProvider` setting names that provider (such as `claude-code`, or `claude-code:<machine>` to read one machine's usage). When every account of it that reports usage has a window at 100% or more (the 5-hour window, or a weekly one), the `[decision reply]` message is queued on the decision thread with bb's thread queue (`sendAt`) for 2 minutes after the limit resets, and the card says "Replied; the decision thread will be told at HH:MM (queued until <provider> limit resets)." Usage is the cached usage that provider-usage plugins report, the same Mission control shows. The answer comment and the cleared flag still land at once. Usage that cannot be read within 5 seconds, a full window without a reset time, or a queue that fails sends the message now, as before. Empty (the default) always sends it now.
+- The reply result adds `notified: "queued"` and `queuedUntil` (the send time, epoch ms). The reply RPC input, the answer line, idempotency, the own-answer and held-reply rules, the shared draft store and the cache keys are unchanged.
+
 ## 0.5.0
 
 Author: @mishamsk

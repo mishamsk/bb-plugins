@@ -41,7 +41,8 @@ export type WriteResult = {
   message: string;
   reconcile?: "mismatch" | "scope" | undefined;
   wroteAs?: string | undefined;
-  notified?: "yes" | "failed" | "off" | undefined;
+  notified?: "yes" | "failed" | "off" | "queued" | undefined;
+  queuedUntil?: number | undefined;
   fresh: { revision: number; attention: string | null; attentionMessage: string | null } | null;
 };
 

@@ -77,7 +77,8 @@ const writeResultSchema = z.object({
   message: z.string(),
   reconcile: z.enum(["mismatch", "scope"]).optional(),
   wroteAs: z.string().optional(),
-  notified: z.enum(["yes", "failed", "off"]).optional(),
+  notified: z.enum(["yes", "failed", "off", "queued"]).optional(),
+  queuedUntil: z.number().optional(),
   fresh: z.object({ revision: z.number(), attention: z.string().nullable(), attentionMessage: z.string().nullable() }).loose().nullable(),
 }).loose();
 

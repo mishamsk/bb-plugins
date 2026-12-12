@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-kata-task-view",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "author": "mishamsk",
   "license": "MIT",
@@ -43,6 +43,7 @@
   },
   "dependencies": {
     "bb-kata-decision-card": "file:../../packages/decision-card",
+    "bb-provider-usage": "file:../../packages/provider-usage",
     "zod": "^4.6.6"
   },
   "devDependencies": {

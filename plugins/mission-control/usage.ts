@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { GET, LIST, onMachine, usageSchemas } from "bb-provider-usage/index.ts";
 import { z } from "zod";
 import type { ProviderUsage, UsageAccount } from "./contract.ts";
 import { mapLimit } from "./exec.ts";
@@ -7,33 +8,7 @@ import type { UsageMachine } from "./settings.ts";
 
 type Sdk = BbPluginApi["sdk"];
 
-const LIST = "provider-usage.v1.listResources";
-const GET = "provider-usage.v1.getResource";
-
-const resourceSchema = z.object({
-  id: z.string(),
-  accountKey: z.string().nullish(),
-  providerId: z.string(),
-  label: z.string(),
-  scope: z.object({ kind: z.string(), hostId: z.string().nullish(), hostName: z.string().nullish(), label: z.string().nullish() }).loose().nullish(),
-}).loose();
-const listSchema = z.object({ resources: z.array(resourceSchema) }).loose();
-const windowSchema = z.object({
-  id: z.string(), kind: z.string(), label: z.string(),
-  usedPercent: z.number().nullish(), resetsAt: z.string().nullish(),
-}).loose();
-const getSchema = z.object({
-  accountKey: z.string().nullish(),
-  observedAt: z.number().nullish(),
-  usage: z.object({
-    status: z.string(),
-    planLabel: z.string().nullish(),
-    accountEmail: z.string().nullish(),
-    message: z.string().nullish(),
-    windows: z.array(windowSchema).nullish(),
-  }).loose(),
-}).loose();
-
+const { resourceSchema, listSchema, getSchema } = usageSchemas(z);
 type Resource = z.infer<typeof resourceSchema>;
 type Reading = { pluginId: string; resource: Resource; result: z.infer<typeof getSchema> | null; error: string | null };
 
@@ -89,9 +64,8 @@ export function usageMachineAllowed(resource: Resource, machines: readonly Usage
   return applicable.some(entry => machineMatches(resource, entry));
 }
 
-const machineMatches = (resource: Resource, entry: UsageMachine) => entry.valid && resource.scope?.kind === "host"
-  && (entry.provider === null || entry.provider === resource.providerId.toLowerCase())
-  && [resource.scope.hostId, resource.scope.hostName, resource.scope.label].some(name => name?.toLowerCase() === entry.machine);
+const machineMatches = (resource: Resource, entry: UsageMachine) => entry.valid
+  && (entry.provider === null || entry.provider === resource.providerId.toLowerCase()) && onMachine(resource, entry.machine);
 
 /** usageMachines entries that are invalid or match no listed machine, as messages for the page. */
 function unmatchedEntries(resources: readonly Resource[], machines: readonly UsageMachine[]): string[] {

@@ -220,9 +220,13 @@ export const writeResultSchema = z.object({
   wroteAs: z.string().optional(),
   /**
    * Reply only: whether the thread that handles decision replies was told. `off` when
-   * `decisionNotifyThread` is empty; `failed` leaves the reply in Kata for that thread's next sweep.
+   * `decisionNotifyThread` is empty; `failed` leaves the reply in Kata for that thread's next sweep;
+   * `queued` when `decisionNotifyProvider` was at its usage limit, so the notice waits in that
+   * thread's queue until `queuedUntil`.
    */
-  notified: z.enum(["yes", "failed", "off"]).optional(),
+  notified: z.enum(["yes", "failed", "off", "queued"]).optional(),
+  /** With `notified: "queued"`: when bb sends the notice (epoch ms), shortly after the limit resets. */
+  queuedUntil: z.number().optional(),
   /** The item's attention as last read from Kata, when it was read. */
   fresh: z.object({ revision: z.number(), attention: z.string().nullable(), attentionMessage: z.string().nullable() }).strict().nullable(),
 }).strict();

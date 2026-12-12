@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { detailSchema } from "../contract.ts";
+import { z } from "zod";
+import { detailSchema, writeResultSchema, type WriteResult } from "../contract.ts";
+import { currentWriteResult } from "../ui/current.ts";
 import { SPLIT } from "../ui/layout.ts";
 
 test("the card fixture Mission control reads is exactly a detail this server sends", () => {
@@ -16,4 +18,17 @@ test("an open item takes the wide side: the list is a fixed column beside it fro
   for (const cls of ["hidden", "@min-[900px]/page:flex", "@min-[900px]/page:w-[22rem]", "@min-[1200px]/page:w-[24rem]", "@min-[900px]/page:shrink-0"]) assert.ok(list.includes(cls), cls);
   assert.ok(!list.includes("flex-1"));
   assert.deepEqual(SPLIT.detail.split(" ").filter(cls => cls === "flex-1" || cls === "min-w-0"), ["min-w-0", "flex-1"]);
+});
+
+test("a queued Reply notice reads as done here, and as its message to check on a page from before `queued`", () => {
+  const queued: WriteResult = { status: "ok", step: null, posted: "yes", notified: "queued", queuedUntil: Date.UTC(2026, 0, 9, 14, 32),
+    message: "Replied; the decision thread will be told at 14:32 (queued until claude-code limit resets).", fresh: null };
+  assert.equal(writeResultSchema.safeParse(queued).success, true);
+  assert.deepEqual(currentWriteResult(queued), queued);
+  // A page still running 0.5.0 has no `queued` (and its schema is strict, so no `queuedUntil`): it
+  // takes the answer as one in a shape it does not know, which keeps the message and asks for a reload.
+  const older = writeResultSchema.omit({ queuedUntil: true }).extend({ notified: z.enum(["yes", "failed", "off"]).optional() }).strict();
+  assert.equal(older.safeParse(queued).success, false);
+  const unknownShape = currentWriteResult({ ...queued, notified: "later" });
+  assert.deepEqual([unknownShape.status, unknownShape.posted, unknownShape.message], ["unknown", "unknown", `${queued.message} Reload to check what was written.`]);
 });

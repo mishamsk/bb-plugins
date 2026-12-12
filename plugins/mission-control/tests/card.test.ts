@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { entryOf, linesOf, readWriteEntry, replyInputOf, writes, type DraftTarget } from "bb-kata-decision-card/store.ts";
 import type { ReplyInput, WriteResult } from "bb-kata-decision-card/types.ts";
-import { cardDetailSchema, loadCard, nextView, replyGate, replyVia, type CallTaskView, type CardDetail, type CardView } from "../ui/card.ts";
+import { asWriteResult, cardDetailSchema, loadCard, nextView, replyGate, replyVia, type CallTaskView, type CardDetail, type CardView } from "../ui/card.ts";
 
 const fixtureUrl = new URL("../node_modules/bb-kata-decision-card/fixtures/detail.json", import.meta.url);
 /** A card exactly as the Kata task view's `detail` sends it (its own tests parse this file with its strict contract). */
@@ -238,4 +238,13 @@ test("a retry after a lost answer sends the same reply even after a note edit, a
   assert.equal(calls[1]!.input.requestId, calls[0]!.input.requestId);
   const left = readWriteEntry("acme#r10").draft;
   assert.deepEqual([left.unsent, left.annotations?.[0]?.note], ["own", "Actually no."]);
+});
+
+test("Mission control reads a queued Reply notice, and shows an answer it cannot read by its message", () => {
+  const queued: WriteResult = { status: "ok", step: null, posted: "yes", notified: "queued", queuedUntil: Date.UTC(2026, 0, 9, 14, 32),
+    message: "Replied; the decision thread will be told at 14:32 (queued until claude-code limit resets).", fresh: null };
+  assert.deepEqual(asWriteResult(queued), queued);
+  // What a Mission control page from before `queued` does with it: a notice value it does not know.
+  const unknownShape = asWriteResult({ ...queued, notified: "later" });
+  assert.deepEqual([unknownShape.status, unknownShape.posted, unknownShape.message], ["unknown", "unknown", `${queued.message} Reload to check what was written.`]);
 });
