@@ -10,7 +10,7 @@ import { DiskPanel } from "./disk.tsx";
 import { focusBoard, focusLost } from "./focus.ts";
 import { ago, cx, tasksLinks, useNow, type TaskViewLinks } from "./format.ts";
 import { EmptyState, ErrorBanner, IconButton, Panel, SectionLabel, SetupCard, SkeletonRows, StatTile, StatusMark } from "./primitives.tsx";
-import { UsagePanel } from "./usage.tsx";
+import { LimitStrip, UsagePanel } from "./usage.tsx";
 
 const useSnapshot = () => useRpcQuery({ contract: rpcContract, method: "missionSnapshot", input: { refresh: false } });
 
@@ -209,6 +209,8 @@ export function MissionControlPage() {
   return <div className="relative h-full">
   <div className="@container h-full overflow-y-auto" inert={reviewing !== null}>
     <div className="mx-auto w-full max-w-[96rem] space-y-6 p-4 md:p-6">
+      {/* Accounts at their 5-hour limit, first on the page: the usage cards themselves sit at the bottom. */}
+      <LimitStrip data={usage.data} />
       {snapshot.error && !data ? <ErrorBanner title="The board could not be loaded">{snapshot.error.message}</ErrorBanner> : null}
       {/* The read again still has another build's shape: say so, with Retry, rather than load forever. */}
       {incompatible ? <ErrorBanner title="The board's data does not match this version of the page">

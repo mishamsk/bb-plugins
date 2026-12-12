@@ -1,5 +1,5 @@
 import type { ProviderUsage, UsageAccount } from "../contract.ts";
-import { ago, countdown, cx, readState } from "./format.ts";
+import { ago, countdown, cx, fiveHourLimitsReached, readState, useNow } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { EmptyState, ErrorBanner, Panel, SkeletonRows } from "./primitives.tsx";
 
@@ -96,4 +96,27 @@ export function UsagePanel({ data, isLoading, isFetching, error, now, onRetry }:
         : null}
     </Panel>
   </div>;
+}
+
+const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+/**
+ * One line per account that reached its 5-hour limit, with the time until it resets. It ticks on
+ * its own so the countdown stays current, and an account leaves once its reset time passes.
+ */
+export function LimitStrip({ data }: { data: ProviderUsage | undefined }) {
+  const now = useNow(10_000);
+  const limits = data ? fiveHourLimitsReached(data.accounts, now) : [];
+  if (limits.length === 0) return null;
+  return <ul role="status" aria-label="Usage limits reached" className="space-y-1 rounded-xl border border-warning/40 bg-surface-recessed px-4 py-2.5 text-sm text-warning-text">
+    {limits.map(limit => <li key={limit.key} className="flex items-center gap-2">
+      <Glyph name="gauge" className="size-4 shrink-0" />
+      <span className="min-w-0">
+        <span className="font-medium">{limit.label}</span>
+        {limit.machines ? <span className="opacity-80"> ({limit.machines})</span> : null}
+        {" · 5-hour limit reached"}
+        {limit.resetsAt ? <> · resets in <span className="font-mono tabular-nums">{limit.resetsIn}</span> ({clock(limit.resetsAt)})</> : null}
+      </span>
+    </li>)}
+  </ul>;
 }

@@ -26,7 +26,9 @@ One page in BB's navigation for what is in flight and what needs you:
   provider messages. Known limit: a failed reading with no account key but the
   same email as exactly one card joins that card, even if it is a different
   account under the same email (say, a personal and a team plan).
-- **Disk**: free space on each of your machines, collected through Rex and dysk.
+  An account at its 5-hour limit is also listed in a strip at the top of the page,
+  with the time until the window resets.
+- **Disk**: free space on each machine's own disk, collected through Rex and dysk.
 
 When the [Kata task view](../kata-task-view) plugin is installed, each Now
 initiative's child-task bar and its **Tasks →** link, and the **Tasks →** link
@@ -302,8 +304,12 @@ nothing else is touched. The collection's time limit starts after that cleanup.
 dysk sizes come from its block counts. Used is what is not available to you,
 as `df` reports it, so the percentage and the free space agree. Bound, remote
 and unreachable mounts are dropped, and mounts of the same device are merged.
-`mounts` keeps only the listed mount points. Machine labels must be unique.
-Bars turn amber at 80% and red at 90%.
+Only the machine's own disk is shown and counted: volumes on removable or
+external disks (USB drives, and the disk image a network Time Machine backup
+mounts) and Time Machine mounts (`/Volumes/.timemachine/`,
+`/Volumes/com.apple.TimeMachine.localsnapshots/`) are dropped too. `mounts`
+keeps only the listed mount points, and shows them even on a removable disk.
+Machine labels must be unique. Bars turn amber at 80% and red at 90%.
 
 Results are cached per machine, keyed by its label, rex host and mounts. The
 page shows cached results at once and collects machines older than

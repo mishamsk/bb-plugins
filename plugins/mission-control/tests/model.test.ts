@@ -176,12 +176,19 @@ test("parses dysk output, merging a device's mounts and honoring the mount filte
     // Root-reserved blocks: 10 free but only 5 available, so 95% is used, as df reports it.
     entry("/mnt/backup", { fs: "/dev/disk2", disk: { type: "HDD" }, stats: { blocks: 100, bfree: 10, bavail: 5, bused: 90, bsize: 4096 } }),
     entry("/bind", { fs: "/dev/disk3", bound: true }), entry("/net", { fs: "host:/x", remote: true }), entry("/gone", { fs: "/dev/disk4", unreachable: true }),
+    // A network Time Machine backup: the share is remote, its disk image a local volume on a removable disk.
+    entry("/Volumes/.timemachine/nas._smb._tcp.local./ABC/timemachine", { fs: "//user@nas/timemachine", "fs-type": "smbfs", disk: null, remote: true }),
+    entry("/Volumes/Backups of Laptop", { fs: "/dev/disk5s1", disk: { type: "remov", removable: true } }),
+    entry("/Volumes/USB", { fs: "/dev/disk6s1", disk: { type: "HDD", removable: true } }),
+    entry("/Volumes/com.apple.TimeMachine.localsnapshots/Backups.backupdb/x", { fs: "com.apple.TimeMachine.2026-01-01@/dev/disk7" }),
   ])}\nprompt$`;
   assert.deepEqual(parseDysk(text).map(fs => [fs.mount, fs.diskType, fs.sizeBytes, fs.availBytes, fs.usedPercent]), [
     ["/", "SSD", 409600, 102400, 75],
     ["/mnt/backup", "HDD", 409600, 20480, 95],
   ]);
   assert.deepEqual(parseDysk(text, ["/mnt/backup"]).map(fs => fs.mount), ["/mnt/backup"]);
+  // A listed mount is shown even on a removable disk; a remote one never is.
+  assert.deepEqual(parseDysk(text, ["/Volumes/USB", "/net"]).map(fs => fs.mount), ["/Volumes/USB"]);
 });
 
 test("never presents kept data as current while a read runs or after it failed", () => {
@@ -203,4 +210,25 @@ test("Review & reply only when the task view can read and reply; Review card whe
   assert.deepEqual([none.known, none.read, none.reply, none.card, none.tasks, none.item], [true, false, false, null, null, null]);
   // Not asked yet: the modal waits rather than say the task view is missing.
   assert.deepEqual([tasksLinks(null, false).known, tasksLinks(null, false).read], [false, false]);
+});
+
+test("lists accounts at their 5-hour limit until the window resets", async () => {
+  const { fiveHourLimitsReached } = await import("../ui/format.ts");
+  const now = Date.parse("2026-01-01T12:00:00Z");
+  const window = (kind: string, usedPercent: number | null, resetsAt: string | null) => ({ id: kind, label: kind, kind, usedPercent, resetsAt });
+  const account = (key: string, windows: ReturnType<typeof window>[], machines = ["Laptop"], status = "ok") => ({
+    key, providerId: "acme", label: `Acme ${key}`, planLabel: null, status, message: null, windows, machines, failures: [], observedAt: now,
+  });
+  const limits = fiveHourLimitsReached([
+    account("a", [window("five-hour", 100, "2026-01-01T13:12:30Z"), window("weekly", 40, "2026-01-05T00:00:00Z")], ["Laptop", "Desktop"]),
+    account("b", [window("five-hour", 100, null)], ["Laptop", "Desktop", "Server"]),
+    account("c", [window("five-hour", 99, "2026-01-01T13:00:00Z")]),
+    account("d", [window("five-hour", 100, "2026-01-01T11:59:00Z")]), // reset already
+    account("e", [window("weekly", 100, "2026-01-02T00:00:00Z")]), // not the 5-hour window
+    account("f", [window("five-hour", 100, "2026-01-01T13:00:00Z")], ["Laptop"], "error"),
+  ], now);
+  assert.deepEqual(limits.map(limit => [limit.key, limit.machines, limit.resetsIn]), [
+    ["a", "Laptop · Desktop", "1h 12m"],
+    ["b", "3 machines", null],
+  ]);
 });

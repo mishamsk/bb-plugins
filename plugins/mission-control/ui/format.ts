@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { UsageAccount } from "../contract.ts";
 
 /** Re-render every `intervalMs` so relative times stay current. */
 export function useNow(intervalMs = 30_000): number {
@@ -79,4 +80,28 @@ export function tasksLinks(found: readonly string[] | null, canReply: boolean): 
     read,
     reply: read && canReply && methods.includes("reply"),
   };
+}
+
+/** An account whose 5-hour window is used up, for the strip at the top of the page. */
+export type ReachedLimit = { key: string; label: string; machines: string; resetsAt: string | null; resetsIn: string | null };
+
+/**
+ * Accounts that reached their 5-hour limit: a window of kind `five-hour` at 100% or more. One
+ * whose reset time has passed is left out (the window has reset, whatever the last read said);
+ * one without a reset time stays until a read says otherwise.
+ */
+export function fiveHourLimitsReached(accounts: readonly UsageAccount[], now = Date.now()): ReachedLimit[] {
+  return accounts.flatMap(account => {
+    if (account.status !== "ok") return [];
+    const window = account.windows.find(item => item.kind === "five-hour" && item.usedPercent !== null && item.usedPercent >= 100);
+    if (!window) return [];
+    const at = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN;
+    if (Number.isFinite(at) && at <= now) return [];
+    return [{
+      key: account.key, label: account.label,
+      machines: account.machines.length > 2 ? `${account.machines.length} machines` : account.machines.join(" · "),
+      resetsAt: Number.isFinite(at) ? window.resetsAt : null,
+      resetsIn: Number.isFinite(at) ? countdown(window.resetsAt, now) : null,
+    }];
+  });
 }

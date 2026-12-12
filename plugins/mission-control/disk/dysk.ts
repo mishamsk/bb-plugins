@@ -4,7 +4,7 @@ type DyskEntry = {
   "mount-point"?: string;
   fs?: string;
   "fs-type"?: string | null;
-  disk?: { type?: string | null } | null;
+  disk?: { type?: string | null; removable?: boolean | null } | null;
   bound?: boolean;
   remote?: boolean;
   unreachable?: boolean;
@@ -22,10 +22,23 @@ export function extractJsonList(text: string): string {
   return text.slice(start, end + 1);
 }
 
+/** macOS mounts Time Machine destinations and local snapshots under these. */
+const TIME_MACHINE_MOUNTS = ["/Volumes/.timemachine/", "/Volumes/com.apple.TimeMachine.localsnapshots/"];
+
 /**
- * Turn `dysk --json` output into filesystems: drop bound, remote and unreachable mounts and
- * mounts without stats, keep only `mounts` when given, and merge entries of the same device
- * (keeping its shortest mount point).
+ * Whether a local mount is the machine's own disk: not on a removable or external disk (USB
+ * drives, and the disk image a network Time Machine backup mounts), and not a Time Machine mount.
+ */
+function ownDisk(entry: DyskEntry, mount: string): boolean {
+  if (entry.disk?.removable === true || entry.disk?.type === "remov") return false;
+  if (entry.fs?.startsWith("com.apple.TimeMachine.")) return false;
+  return !TIME_MACHINE_MOUNTS.some(prefix => mount.startsWith(prefix));
+}
+
+/**
+ * Turn `dysk --json` output into filesystems: drop bound, remote and unreachable mounts and mounts
+ * without stats; keep only `mounts` when given, else only the machine's own disk; and merge
+ * entries of the same device (keeping its shortest mount point).
  */
 export function parseDysk(text: string, mounts?: readonly string[]): Filesystem[] {
   const list = extractJsonList(text);
@@ -38,7 +51,8 @@ export function parseDysk(text: string, mounts?: readonly string[]): Filesystem[
     const mount = entry["mount-point"];
     const stats = entry.stats;
     if (!mount || entry.bound || entry.remote || entry.unreachable || !stats) continue;
-    if (mounts && mounts.length > 0 && !mounts.includes(mount)) continue;
+    // Listed mounts are shown as asked, so an external disk can still be watched on purpose.
+    if (mounts && mounts.length > 0 ? !mounts.includes(mount) : !ownDisk(entry, mount)) continue;
     const bsize = stats.bsize ?? 0;
     const sizeBytes = (stats.blocks ?? 0) * bsize;
     if (sizeBytes <= 0) continue;
