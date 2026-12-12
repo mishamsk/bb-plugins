@@ -43,6 +43,7 @@ export type WriteResult = {
   wroteAs?: string | undefined;
   notified?: "yes" | "failed" | "off" | "queued" | undefined;
   queuedUntil?: number | undefined;
+  queuedFor?: string | undefined;
   fresh: { revision: number; attention: string | null; attentionMessage: string | null } | null;
 };
 

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { detailSchema, writeResultSchema, type WriteResult } from "../contract.ts";
 import { currentWriteResult } from "../ui/current.ts";
+import { localClock, outcomeMessage } from "bb-kata-decision-card/outcome.ts";
 import { SPLIT } from "../ui/layout.ts";
 
 test("the card fixture Mission control reads is exactly a detail this server sends", () => {
@@ -21,13 +22,17 @@ test("an open item takes the wide side: the list is a fixed column beside it fro
 });
 
 test("a queued Reply notice reads as done here, and as its message to check on a page from before `queued`", () => {
-  const queued: WriteResult = { status: "ok", step: null, posted: "yes", notified: "queued", queuedUntil: Date.UTC(2026, 0, 9, 14, 32),
-    message: "Replied; the decision thread will be told at 14:32 (queued until claude-code limit resets).", fresh: null };
+  const queuedUntil = new Date(2026, 0, 9, 14, 32).getTime();
+  const queued: WriteResult = { status: "ok", step: null, posted: "yes", notified: "queued", queuedUntil, queuedFor: "claude-code",
+    message: "Replied; the decision thread will be told when the claude-code limit resets.", fresh: null };
   assert.equal(writeResultSchema.safeParse(queued).success, true);
   assert.deepEqual(currentWriteResult(queued), queued);
+  // The card puts the send time in, in the page's own clock (the date too when it is another day).
+  assert.equal(outcomeMessage(queued, at => localClock(at, new Date(2026, 0, 9, 9, 0).getTime())), "Replied; the decision thread will be told at 14:32 (queued until claude-code limit resets).");
+  assert.equal(localClock(queuedUntil, new Date(2026, 0, 8, 9, 0).getTime()), "Jan 9 14:32");
   // A page still running 0.5.0 has no `queued` (and its schema is strict, so no `queuedUntil`): it
   // takes the answer as one in a shape it does not know, which keeps the message and asks for a reload.
-  const older = writeResultSchema.omit({ queuedUntil: true }).extend({ notified: z.enum(["yes", "failed", "off"]).optional() }).strict();
+  const older = writeResultSchema.omit({ queuedUntil: true, queuedFor: true }).extend({ notified: z.enum(["yes", "failed", "off"]).optional() }).strict();
   assert.equal(older.safeParse(queued).success, false);
   const unknownShape = currentWriteResult({ ...queued, notified: "later" });
   assert.deepEqual([unknownShape.status, unknownShape.posted, unknownShape.message], ["unknown", "unknown", `${queued.message} Reload to check what was written.`]);

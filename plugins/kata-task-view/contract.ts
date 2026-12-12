@@ -227,6 +227,8 @@ export const writeResultSchema = z.object({
   notified: z.enum(["yes", "failed", "off", "queued"]).optional(),
   /** With `notified: "queued"`: when bb sends the notice (epoch ms), shortly after the limit resets. */
   queuedUntil: z.number().optional(),
+  /** With `notified: "queued"`: the provider whose limit holds it (`decisionNotifyProvider`). */
+  queuedFor: z.string().optional(),
   /** The item's attention as last read from Kata, when it was read. */
   fresh: z.object({ revision: z.number(), attention: z.string().nullable(), attentionMessage: z.string().nullable() }).strict().nullable(),
 }).strict();

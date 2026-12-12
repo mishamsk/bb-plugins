@@ -241,8 +241,9 @@ test("a retry after a lost answer sends the same reply even after a note edit, a
 });
 
 test("Mission control reads a queued Reply notice, and shows an answer it cannot read by its message", () => {
-  const queued: WriteResult = { status: "ok", step: null, posted: "yes", notified: "queued", queuedUntil: Date.UTC(2026, 0, 9, 14, 32),
-    message: "Replied; the decision thread will be told at 14:32 (queued until claude-code limit resets).", fresh: null };
+  const queuedUntil = new Date(2026, 0, 9, 14, 32).getTime();
+  const queued: WriteResult = { status: "ok", step: null, posted: "yes", notified: "queued", queuedUntil, queuedFor: "claude-code",
+    message: "Replied; the decision thread will be told when the claude-code limit resets.", fresh: null };
   assert.deepEqual(asWriteResult(queued), queued);
   // What a Mission control page from before `queued` does with it: a notice value it does not know.
   const unknownShape = asWriteResult({ ...queued, notified: "later" });

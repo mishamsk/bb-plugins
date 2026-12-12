@@ -11,7 +11,9 @@ description's annotate view (`annotate.tsx`, loaded as its own chunk), the
 reply drafts and the reply text they compose (`store.ts`), the "Annotate for
 card" viewer for linked Markdown and HTML documents (`doc-viewer.tsx`, a
 `fileOpener` each plugin registers with no extensions) with its reference
-building and card matching (`linked.ts`), and the shapes it reads (`types.ts`). It writes nothing:
+building and card matching (`linked.ts`), the write result's text with a
+queued Reply notice's send time in the page's own clock (`outcome.ts`, whose
+phrase the task view's server also uses), and the shapes it reads (`types.ts`). It writes nothing:
 a page passes the card a `reply` function, which always calls the task view's
 `reply` RPC.
 

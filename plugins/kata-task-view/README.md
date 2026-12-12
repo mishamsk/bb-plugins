@@ -199,15 +199,20 @@ and that provider is at its usage limit, the same message is queued on the
 thread instead, with bb's thread queue (`sendAt`), for 2 minutes after the
 limit resets, and the page says "Replied; the decision thread will be told at
 HH:MM (queued until <provider> limit resets)." (with the date when it is
-another day). The usage is what provider-usage plugins report, the same
-usage Mission control shows, read from cache. The provider counts as limited
-when every account of it that reports usage has a window at 100% or more,
-such as its 5-hour or weekly window; the message waits until the first of
-those accounts is free again (all its full windows reset).
-`provider:machine` reads only that machine's usage.
+another day, in the page's own clock). The usage is what provider-usage
+plugins report, the same usage Mission control shows, read from cache.
+Readings are grouped by account, and each account's newest reading counts.
+An account is limited while its five-hour or weekly window is at 100% or more,
+until the last full one resets; a window for one model (Claude's weekly Sonnet
+window) counts only when the setting names that model
+(`claude-code:<machine>:opus`). The provider counts as limited when every
+account in scope is, and the message waits until the first of them is free.
+`provider:machine` counts only that machine's accounts, never pooled ones.
 The answer and the cleared flag land at once, as always. Usage that cannot be
-read in 5 seconds, a full window without a reset time, or a queue that fails
-sends the message now, as above.
+read in 2 seconds, any failed reading in scope, a full window without a reset
+time, or a queue that fails sends the message now, as above. Right before
+each send, queued or not, the settings are checked again: when
+`decisionNotifyThread` or the write settings changed, nothing is sent.
 
 Kata is the record and the message only a wake-up. When sending fails, bb does
 not answer within 10 seconds, or `decisionNotifyThread` or the Kata write
@@ -383,7 +388,7 @@ initiative shows its own until its settings are set.
 | `recentDays` | 7 | Window for Recent, the closed toggle and Activity (1–30). |
 | `decisionLabel` | `decision` | Label that marks decision cards in `initiativeProject`. Empty hides Decisions. Set Mission control's `decisionLabel` to the same label. |
 | `decisionNotifyThread` | | bb thread id that Reply tells about a posted answer, such as the thread that routes your decisions. Empty: nobody is told. |
-| `decisionNotifyProvider` | | Provider whose usage limit holds Reply's message, by provider id (such as `claude-code`), or `<provider>:<machine>` (a bb machine id or name) to read only that machine's usage. While it is at its limit the message is queued until 2 minutes after the reset. Empty sends it right away. |
+| `decisionNotifyProvider` | | Provider whose usage limit holds Reply's message, by provider id (such as `claude-code`). `<provider>:<machine>` (a bb machine id or name) counts only that machine's accounts; `<provider>:<machine>:<model>` or `<provider>::<model>` also counts that model's own windows (such as `opus`), which are ignored otherwise. While it is at its limit the message is queued until 2 minutes after the reset. Empty sends it right away. |
 | `decisionFileHost` | | bb host id where `file` links on decision cards open (`bb machine list`); a host named on the card is ignored. Empty shows such paths as text with Copy. |
 | `writeActor` | | Kata actor that writes run as (`--as`). Empty keeps the page read-only. When the Kata token carries an identity, it must be this actor, or writes stay off. |
 
@@ -404,7 +409,7 @@ bb plugin config $P set attentionMessageKey <key>
 bb plugin config $P set somedayKey <key>
 bb plugin config $P set writeActor <actor>
 bb plugin config $P set decisionNotifyThread <thread-id>
-bb plugin config $P set decisionNotifyProvider <provider-id>[:<machine>]
+bb plugin config $P set decisionNotifyProvider <provider-id>[:<machine>[:<model>]]
 bb plugin config $P set decisionFileHost <host-id>
 ```
 

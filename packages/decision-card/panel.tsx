@@ -5,6 +5,7 @@ import type { AnnotateTarget } from "./annotate.tsx";
 import { CardGlyph as Glyph, cx } from "./glyphs.tsx";
 import { useNoteCount, useWriteEntry } from "./react.ts";
 import { draftText, editedSinceSent, editsLeftOnCard, linkedNotes, notedAnnotations, notesOf, outgoingText, referenceOf, pickOption, REPLY_LIMIT, replyInputOf, replyMode, replyTooLong, scopeMoved, sendBlock, writes, type Annotation, type Draft, type DraftTarget, type WriteKind } from "./store.ts";
+import { outcomeMessage } from "./outcome.ts";
 import type { CardItem, Decision, DecisionLink, ReplyCall, Writer, WriteResult } from "./types.ts";
 
 const STATE_LABEL: Record<Decision["state"], string> = { "needs-you": "Needs you", answered: "Answered, awaiting follow-up", closed: "Closed" };
@@ -350,7 +351,7 @@ export function WriteOutcome({ itemRef, className = "mx-5 mb-4" }: { itemRef: st
       <p className="min-w-0 flex-1">
         {/* A reply's message starts with "Replied" itself. */}
         {result.notified && result.status === "ok" && !result.wroteAs ? null : <span className="font-medium">{result.wroteAs ? "Written as another actor" : OUTCOME_LABEL[result.status]}: </span>}
-        {result.message}
+        {outcomeMessage(result)}
         {result.status === "conflict" && result.fresh ? <span className="block opacity-80">Kata now has revision {result.fresh.revision}{result.fresh.attention ? `, ${result.fresh.attention}` : ", no attention flag"}.</span> : null}
       </p>
       <button type="button" onClick={() => writes.dismiss(itemRef)} aria-label="Dismiss" className="-my-0.5 shrink-0 rounded p-0.5 opacity-70 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">

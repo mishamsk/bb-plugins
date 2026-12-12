@@ -40,7 +40,7 @@ export const settingsDescriptors = {
   recentDays: { type: "number", label: "Recent window (days)", description: "How far back Recent and the closed toggle look.", default: 7, experimental_schema: int(1, 30) },
   decisionLabel: { type: "string", label: "Decision label", description: "Label that marks decision cards in the initiative project. The Decisions tab lists them even when that project is excluded. Empty turns Decisions off.", default: "decision" },
   decisionNotifyThread: { ...text("Decision notify thread", "bb thread id told when you answer a decision card with Reply, such as the thread that routes your decisions. Empty: nobody is told; the reply stays on the card."), experimental_schema: z.string().refine(value => /^[A-Za-z0-9_-]*$/.test(value.trim()), "Use a bb thread id such as thr_abc123") },
-  decisionNotifyProvider: { ...text("Decision notify provider", "Provider whose usage limit holds the Reply notice, by provider id such as claude-code: while one of its usage windows is full (100%), the notice is queued on the decision thread until 2 minutes after the reset. Use provider:machine (a bb machine id or name) to read only that machine's usage. Empty sends the notice right away, as does usage that cannot be read."), experimental_schema: z.string().refine(value => !value.trim() || parseProviderTarget(value) !== null, "Use a provider id such as claude-code, or provider:machine") },
+  decisionNotifyProvider: { ...text("Decision notify provider", "Provider whose usage limit holds the Reply notice, by provider id such as claude-code: while its five-hour or weekly window is full (100%), the notice is queued on the decision thread until 2 minutes after the reset. provider:machine reads only that machine's accounts (a bb machine id or name); provider:machine:model, or provider::model, also counts that model's own windows (such as opus), which are ignored otherwise. Empty sends the notice right away, as does usage that cannot be read."), experimental_schema: z.string().refine(value => !value.trim() || parseProviderTarget(value) !== null, "Use a provider id such as claude-code, optionally with :machine and :model") },
   decisionFileHost: text("Decision file host", "bb host id that file links on decision cards open on when a link names none. Empty shows such paths as text to copy."),
   writeActor: { ...text("Write actor", "Kata actor that comments and resolves are posted as (--as). Empty keeps the page read-only. When the Kata token carries an identity, it must be this actor, or writes stay off."), experimental_schema: actorSchema },
 } as const;
@@ -104,15 +104,22 @@ export function parseConfig(raw: RawSettings): Config {
   };
 }
 
-/** A provider to watch for usage limits, and optionally the one machine whose usage counts (both lowercase). */
-export type ProviderTarget = { provider: string; machine: string | null };
+/**
+ * A provider to watch for usage limits, optionally the one machine whose usage counts, and the
+ * model whose own windows count too (all lowercase).
+ */
+export type ProviderTarget = { provider: string; machine: string | null; model: string | null };
 
-/** Parse `provider` or `provider:machine`; blank or malformed is null (not watched). */
+/**
+ * Parse `provider`, `provider:machine`, `provider:machine:model` or `provider::model`; blank or
+ * malformed is null (not watched).
+ */
 export function parseProviderTarget(value: unknown): ProviderTarget | null {
-  const match = /^([A-Za-z0-9._-]+)(?::(.+))?$/.exec(str(value));
-  if (!match) return null;
-  const machine = match[2]?.trim().toLowerCase() ?? null;
-  return machine === "" ? null : { provider: match[1]!.toLowerCase(), machine };
+  const [provider = "", machine, model, ...rest] = str(value).split(":").map(part => part.trim().toLowerCase());
+  if (!/^[a-z0-9._-]+$/.test(provider) || rest.length > 0) return null;
+  if (machine === "" && model === undefined) return null;
+  if (model === "") return null;
+  return { provider, machine: machine || null, model: model ?? null };
 }
 
 /** Settings the page cannot work without. */

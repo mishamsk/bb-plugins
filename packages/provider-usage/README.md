@@ -13,11 +13,14 @@ provider usage), for two plugins in this repository:
 
 `index.ts` holds the RPC names, `usageSchemas(z)` (the response schemas, built
 from the caller's zod), `onMachine` (a host-scoped resource on a bb machine,
-by id or name), and the limit rules: an account is limited while any window
-is at 100% or more, until the last of those windows resets (`windowsLimit`); a
-provider is limited only when every account that reports usage is, until the
-first of them is free (`combineLimits`); a full window without a reset time,
-or no successful reading, is `unknown`.
+by id or name), and the limit rules (`readProviderLimit`): readings are
+grouped by account and each account's newest counts; with a machine, only
+that machine's accounts do. An account is limited while a window that applies
+is at 100% or more, until the last of them resets (`windowsLimit`): general
+windows always apply, a model's own window only for that model
+(`windowApplies`). A provider is limited only when every account in scope is,
+until the first of them is free (`combineLimits`). A full window without a
+reset time, any reading that is not ok, or no reading is `unknown`.
 
 It is source only, with no dependencies: `zod` is passed in and
 `@get-bb/plugin-sdk` is a type import, so each plugin's `tsconfig.json`

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { queuedPhrase } from "bb-kata-decision-card/outcome.ts";
 import { readProviderLimit, type ProviderLimit } from "bb-provider-usage/index.ts";
 import { z } from "zod";
 import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
@@ -124,7 +125,7 @@ function cachedLoader<T>(options: {
 }
 
 /** How long the reply's notice waits for bb, and for provider usage before it; tests shorten them. */
-export const timing = { notifyTimeoutMs: 10_000, usageTimeoutMs: 5_000 };
+export const timing = { notifyTimeoutMs: 10_000, usageTimeoutMs: 2_000 };
 /** A notice held by a usage limit is sent this long after the limit resets, so the provider is free by then. */
 const LIMIT_MARGIN_MS = 2 * 60_000;
 
@@ -136,13 +137,6 @@ async function within<T>(promise: Promise<T>, ms: number, what: string): Promise
   } finally {
     clearTimeout(timer);
   }
-}
-
-/** A send time on the card: HH:MM today, with the date when it is another day (a weekly limit). */
-export function clockTime(at: number, now = Date.now()): string {
-  const date = new Date(at);
-  const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-  return date.toDateString() === new Date(now).toDateString() ? time : `${date.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`;
 }
 
 export default async function plugin(bb: BbPluginApi) {
@@ -646,8 +640,15 @@ export default async function plugin(bb: BbPluginApi) {
           : `${result.message} The decision thread wasn't notified; it will see the answer on its next sweep.`,
       };
     };
-    const now = await readConfig().catch(() => null);
-    if (!now || now.decisionNotifyThread !== facts.notifyThread || scopeFor(now) !== request.scope) return soft("the settings changed after the write");
+    // Only to the thread the settings named when the write ran, and only while they still hold:
+    // checked now and again right before each send, as reading usage takes time.
+    const current = async () => {
+      const config = await readConfig().catch(() => null);
+      return config && config.decisionNotifyThread === facts.notifyThread && scopeFor(config) === request.scope ? config : null;
+    };
+    const STALE = "the settings changed after the write";
+    const now = await current();
+    if (!now) return soft(STALE);
     const short = request.ref.slice(request.ref.indexOf("#") + 1);
     const title = facts.title ? facts.title.replace(/["\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 200) : "";
     // The title is the card's own text, so it is quoted and labelled as data, never as an instruction.
@@ -662,15 +663,21 @@ export default async function plugin(bb: BbPluginApi) {
     const limit = watched ? await providerLimit(request.ref, watched) : null;
     if (watched && limit?.state === "limited") {
       const sendAt = limit.resetsAt + LIMIT_MARGIN_MS;
+      if (!await current()) return soft(STALE);
       try {
         await send(sendAt);
         bb.log.info(`kata reply ${request.ref}: decision thread notice queued until ${new Date(sendAt).toISOString()} (${watched.provider} usage limit)`);
-        const when = `will be told at ${clockTime(sendAt)} (queued until ${watched.provider} limit resets).`;
-        return { ...result, notified: "queued", queuedUntil: sendAt, message: result.status === "ok" && !result.wroteAs ? `Replied; the decision thread ${when}` : `${result.message} The decision thread ${when}` };
+        // The page says when, in its own clock: it puts the time from queuedUntil in place of "when the … resets".
+        const when = `will be told ${queuedPhrase(watched.provider)}.`;
+        return {
+          ...result, notified: "queued", queuedUntil: sendAt, queuedFor: watched.provider,
+          message: result.status === "ok" && !result.wroteAs ? `Replied; the decision thread ${when}` : `${result.message} The decision thread ${when}`,
+        };
       } catch (error) {
         bb.log.warn(`kata reply ${request.ref}: queueing the notice failed, sending it now: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+    if (watched && !await current()) return soft(STALE);
     try {
       await send();
     } catch (error) {
