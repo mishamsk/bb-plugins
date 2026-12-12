@@ -10,6 +10,7 @@ export type BoardInput = {
   next: KataList | null;
   /** `kata show` per Now and Next initiative ref; an Error marks only that initiative. */
   shows: Map<string, KataShow | Error>;
+  index?: ReturnType<typeof initiativeIndex>;
   attention: AttentionHits[];
   /** Kata entries from the last good board for attention values that could not be read now. */
   carried?: BlockedEntry[];
@@ -188,15 +189,12 @@ const BB_REASON: Partial<Record<CoordinatorStatus, string>> = {
   question: "The coordinator asked a question.",
 };
 
-/** Build the board from Kata and thread data. Pure: all I/O happens before. */
-export function buildBoard(input: BoardInput): Omit<MissionSnapshot, "state" | "missingSettings" | "error"> {
+export function initiativeIndex(input: Pick<BoardInput, "config" | "now" | "next" | "shows">) {
   const { config } = input;
   const excluded = config.excludedLabels;
-  const warnings: string[] = [];
   const nowIssues = sortByRank(input.now.issues.filter(issue => !isExcluded(issue, excluded)), config.rankKey);
   const nextIssues = sortByRank((input.next?.issues ?? []).filter(issue => !isExcluded(issue, excluded)), config.rankKey);
   const truncated = input.now.truncated || (input.next?.truncated ?? false);
-  if (truncated) warnings.push("Kata cut the list off at its row limit; some initiatives may be missing.");
 
   const lanes = new Map<string, { lane: "now" | "next"; issue: KataIssue }>();
   for (const issue of nowIssues) lanes.set(issue.qualified_id, { lane: "now", issue });
@@ -215,6 +213,17 @@ export function buildBoard(input: BoardInput): Omit<MissionSnapshot, "state" | "
     if (parent && childOf.has(parent)) return childOf.get(parent)!;
     return childOf.get(issue.qualified_id) ?? null;
   };
+
+  return { nowIssues, nextIssues, truncated, lanes, initiativeFor };
+}
+
+/** Build the board from Kata and thread data. Pure: all I/O happens before. */
+export function buildBoard(input: BoardInput): Omit<MissionSnapshot, "state" | "missingSettings" | "error"> {
+  const { config } = input;
+  const excluded = config.excludedLabels;
+  const warnings: string[] = [];
+  const { nowIssues, nextIssues, truncated, lanes, initiativeFor } = input.index ?? initiativeIndex(input);
+  if (truncated) warnings.push("Kata cut the list off at its row limit; some initiatives may be missing.");
 
   const blocked: BlockedEntry[] = [];
   const other: BlockedEntry[] = [];

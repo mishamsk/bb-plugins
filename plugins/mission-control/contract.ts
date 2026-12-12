@@ -2,7 +2,7 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 /** Tags the page's reads depend on; the server marks them stale after a refresh. */
-export const tags = { snapshot: "snapshot", badge: "badge", usage: "usage", disk: "disk" } as const;
+export const tags = { snapshot: "snapshot", prs: "prs", badge: "badge", usage: "usage", disk: "disk" } as const;
 
 /** `queued`: created but not started. `unknown`: bb could not be read, so the state is not known. */
 export const coordinatorStatusSchema = z.enum([
@@ -192,6 +192,21 @@ export const diskUsageSchema = z.object({
 }).strict();
 export type DiskUsage = z.infer<typeof diskUsageSchema>;
 
+const prLinkSchema = z.object({ ref: z.string(), url: z.string().nullable(), title: z.string() }).strict();
+const prRowSchema = z.object({
+  url: z.string(), label: z.string(), title: z.string(), state: z.enum(["Open", "Draft", "Merged", "Unknown"]),
+  at: z.number(), checks: z.string().nullable(), review: z.string().nullable(),
+  issues: z.array(z.object({ item: prLinkSchema, initiative: prLinkSchema.nullable() }).strict()),
+}).strict();
+export type PrRow = z.infer<typeof prRowSchema>;
+const prStatusSchema = z.object({
+  state: z.enum(["setup", "ok", "partial", "error", "stale"]),
+  active: z.array(prRowSchema), merged: z.array(prRowSchema), days: z.number(),
+  fetchedAt: z.number().nullable(), failed: z.number(), truncated: z.boolean(),
+  incompleteAncestry: z.boolean(), retryAt: z.number().nullable(),
+}).strict();
+export type PrStatus = z.infer<typeof prStatusSchema>;
+
 /** `null` (what `bb plugin rpc call` sends without an input file) reads the cache. */
 const refreshInput = z.object({ refresh: z.boolean().default(false) }).strict().nullable().transform(value => value ?? { refresh: false });
 
@@ -208,6 +223,10 @@ export const rpcContract = defineRpcContract({
     input: snapshotInput,
     output: missionSnapshotSchema,
     tags: () => [tags.snapshot],
+  },
+  prStatus: {
+    experimental_description: "Recent active and merged GitHub pull requests linked from Kata.",
+    input: refreshInput, output: prStatusSchema, tags: () => [tags.prs],
   },
   providerUsage: {
     experimental_description: "Provider usage windows for each account, merged across machines.",

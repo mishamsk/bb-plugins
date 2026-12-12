@@ -15,6 +15,7 @@ One page in BB's navigation for what is in flight and what needs you:
   threads that wait for your input, failed, or asked a question. The navigation
   badge counts these plus the cards under Needs you.
 - **Counters**: ideas waiting for triage and decay candidates.
+- **[Pull requests](#pull-requests)** shows active and recently merged GitHub PRs with checks, reviews and links to the work in Kata.
 - **Usage**: provider usage windows for each account, merged across machines
   into one card per account. A reading joins a card only on an unambiguous
   identity: the same account key, or, without one, the same account email when
@@ -204,6 +205,54 @@ state is never carried over. Such a partial board never replaces the last good
 one, except when only workers were unread, and the page never shows "All
 clear" or "Nothing is blocked" for it.
 
+## Pull requests
+
+The optional `prStatus` widget reads `work.pr_url` (one HTTPS GitHub PR URL)
+and `pr.urls` (a native JSON array of additional URLs) on implementation
+issues. It combines both lists across active projects, including closed issues,
+and skips excluded labels. It ignores close evidence. Since Kata pages
+`--all` by creation, the reader merges both cursor reads by qualified issue,
+sorts by latest update, then keeps the newest 200 issues with a warning if cut
+short. A PR appears once with all its issue links. Like Blocked, it follows
+parents across projects up to two levels to find a Now or Next initiative.
+Other covers the rest.
+
+Active includes drafts and open PRs updated in the rolling window. Merged
+uses the merge time. Closed, unmerged PRs drop out. Both groups share one
+limit, reserving one place each when possible (Active wins a single slot).
+Remaining places go to the most recent activity.
+
+### Connect GitHub
+
+All board viewers can see private PR details returned by this token.
+Restrict a fine-grained personal access token to the intended repositories
+under one owner. Use **Pull requests — Read** for [PRs and their commits](https://docs.github.com/en/rest/pulls/pulls#list-commits-on-a-pull-request)
+and [reviews](https://docs.github.com/en/rest/pulls/reviews), **Commit statuses — Read**
+for [statuses](https://docs.github.com/en/rest/commits/statuses), and the automatic
+**Metadata — Read**. No write access is needed.
+
+GitHub documents these permissions for the corresponding REST reads. Its
+[GraphQL rollup](https://docs.github.com/en/graphql/reference/commits#statuscheckrollup)
+combines statuses and check runs. The widget asks only for the last commit's
+`statusCheckRollup.state`. [Fine-grained PATs cannot call the Checks API](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens-limitations)
+and have no separate Checks grant. Verify the aggregate badge on a known
+private PR after setup. Missing fields show as unknown.
+
+Use bb's secure form on the bb server host. Replace the placeholders with
+the machine and a dedicated absolute dotenv path outside the repository.
+
+```sh
+bb secret request GITHUB_TOKEN --host <machine> --write-env <absolute-path>
+bb plugin config mission-control set githubTokenEnvFile <absolute-path>
+```
+
+Only the path and variable name belong in settings. The server reads the
+assignment on each RPC, including refresh. An unreadable or missing assignment
+shows Connect GitHub. A change of token discards cached rows. The server sends
+serial GraphQL batches of up to 20 to api.github.com and respects rate limits.
+A timeout can show dimmed cached rows with their age. Retry refreshes PRs.
+The widget reports incomplete results and hides inaccessible rows.
+
 ## Settings
 
 Every value about your setup defaults to empty; a feature whose settings are
@@ -227,7 +276,11 @@ empty hides itself. Without `kataServer`, `project`, `laneKey` and
 | `decisionLabel` | `decision` | Label that marks decision cards in `project`; flagged ones show under Needs you. Must match the Kata task view's `decisionLabel`. Empty treats them as any other flagged item. |
 | `ideaLabel`, `triageStageValue`, `decayKey` | | Optional counters. |
 | `usageMachines` | | Comma-separated bb machines to read usage from, by machine id or name. `<provider>:<machine>` limits only that provider (such as `claude-code:<machine>`) and wins over plain entries for it. Only an empty value reads every machine; an entry with an empty half, or separators alone, is rejected, and the page reports entries that match no machine. |
-| `cacheSeconds` | 60 | How long Kata, bb and usage data are cached. |
+| `githubTokenEnvFile` | empty | Absolute path to the dotenv file on the bb server. |
+| `githubTokenEnvVar` | GITHUB_TOKEN | Name of the token assignment. |
+| `prLimit` | 10 | Positive integer, shared between Active and Merged. |
+| `prMaxAgeDays` | 7 | Positive integer, rolling days of activity. |
+| `cacheSeconds` | 60 | How long Kata, GitHub, bb and usage data are cached. |
 | `rexExecutable` | `rex` | Path to rex. |
 | `rexEnv` | | Secret. Extra `KEY=VALUE` entries for rex, separated by `;`, such as the `REX_HOME` your shell sets. |
 | `diskMachines` | `[]` | JSON list of `{"label", "rexHost", "mounts"?}`. |

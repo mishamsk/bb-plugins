@@ -4,7 +4,7 @@ description: Put a Kata initiative you coordinate on the Mission control board, 
 ---
 
 Mission control is a page in bb that shows the Kata initiatives in Now and
-Next, what is blocked, provider usage and disk space. It reads Kata and bb; it
+Next, what is blocked, linked pull requests, provider usage and disk space. It reads Kata, GitHub and bb; it
 never writes to Kata. The metadata keys and values below come from the plugin's
 settings. Read them first instead of guessing:
 
@@ -65,3 +65,22 @@ unreachable; the data is the last good board, from `fetchedAt`) or `error`.
 `children`); an empty `blocked` list then does not mean nothing is blocked.
 Results are cached briefly; pass an input file containing `{"refresh":true}`
 with `--input-file` to read Kata again.
+
+## Read pull requests
+
+Run `bb plugin rpc call mission-control prStatus --json` for `active` and
+`merged`. The reader combines `work.pr_url` (main URL) and `pr.urls`
+(additional URLs as a native JSON array) from the 200 most recently updated
+matching issues, including closed work. `prLimit` defaults to 10 across both
+groups and `prMaxAgeDays` to 7 since update or merge. Check `state`, `failed`,
+`truncated`, `incompleteAncestry`, `fetchedAt` and `retryAt` before interpreting
+an empty group. Refresh uses the same input as the board.
+
+For setup, restrict a fine-grained PAT to intended repositories with read-only
+Pull requests, Commit statuses and automatic Metadata. Fine-grained PATs
+lack a separate Checks grant. Verify the last commit's aggregate checks
+badge on a known private PR. All board viewers can see private PR details.
+With authorization, use `bb secret request GITHUB_TOKEN --host <machine> --write-env <absolute-path>`
+on the bb server host. Set `githubTokenEnvFile` to that path and
+`githubTokenEnvVar` to the chosen name (default `GITHUB_TOKEN`). Never put
+the token in chat or settings. Refresh after rotation.

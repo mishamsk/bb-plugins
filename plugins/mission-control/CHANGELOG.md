@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0
+
+- Add Active and Merged pull requests between the board and Usage. The new
+  `prStatus` RPC combines Kata's `work.pr_url` and `pr.urls` with GitHub
+  checks, review and initiative links. Configure a server-side dotenv file
+  with `githubTokenEnvFile`. See [Connect GitHub](README.md#connect-github).
+
 ## 0.8.0
 
 Author: @mishamsk

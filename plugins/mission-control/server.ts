@@ -1,11 +1,13 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { rpcContract, tags, type BlockedEntry, type Coordinator, type DiskUsage, type MachineDisk, type MissionSnapshot, type UnavailablePart } from "./contract.ts";
+import { rpcContract, tags, type BlockedEntry, type Coordinator, type DiskUsage, type MachineDisk, type MissionSnapshot, type PrStatus, type UnavailablePart } from "./contract.ts";
 import type { DiskCollector } from "./disk/collector.ts";
 import { RexDyskCollector, RexSessions } from "./disk/rex-dysk.ts";
 import { mapLimit } from "./exec.ts";
 import { KataClient, KataConnections, KataError, type KataList, type KataShow } from "./kata.ts";
-import { buildBoard, isExcluded, type AttentionHits } from "./model.ts";
+import { GithubReads, readToken } from "./github.ts";
+import { emptyPrs, groupPrs, linkedPrs } from "./prs.ts";
+import { buildBoard, initiativeIndex, isExcluded, type AttentionHits } from "./model.ts";
 import { missingKataSettings, parseConfig, settingsDescriptors, type Config, type DiskMachine } from "./settings.ts";
 import { readCoordinators } from "./threads.ts";
 import { readProviderUsage } from "./usage.ts";
@@ -29,8 +31,8 @@ type DiskState = { scope: string; machines: Record<string, MachineDisk> };
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
 
 /** Everything that changes what the board shows. Hashed, as it includes the token. */
-// usageMachines is left out, so the hash, and the last good board stored under it, stays as before the setting existed.
-const kataScope = ({ usageMachines: _usage, ...config }: Config) => hash({ ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, disk: null });
+// Leave widget-only settings out to preserve the scope of the stored board.
+const kataScope = ({ usageMachines: _usage, prs: _prs, ...config }: Config) => hash({ ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, disk: null });
 /** Everything that changes how disks are collected, apart from the machines themselves. */
 const diskScope = (config: Config) => hash([config.disk.rexExecutable, config.disk.rexEnv, config.disk.dyskCommand]);
 /** Disk results are keyed by everything that identifies a machine's data, not just its label. */
@@ -174,6 +176,7 @@ export default async function plugin(bb: BbPluginApi) {
     return lastGood?.scope === scope && lastGood.value?.fetchedAt ? lastGood.value : null;
   }
 
+  const indexes = new WeakMap<MissionSnapshot, ReturnType<typeof initiativeIndex>>();
   async function fetchSnapshot(run: Run): Promise<MissionSnapshot> {
     const { config } = run;
     // The whole board has a deadline, so a slow Kata cannot hold the read for minutes.
@@ -268,11 +271,13 @@ export default async function plugin(bb: BbPluginApi) {
         return carry ? lastKnown : new Map<string, Coordinator>();
       });
       ensureCurrent(run);
+      const index = initiativeIndex({ config, now, next, shows });
       const board = buildBoard({
-        config, now, next, shows, attention, carried, carriedDecisions, threads, threadsUnavailable, unavailable,
+        index, config, now, next, shows, attention, carried, carriedDecisions, threads, threadsUnavailable, unavailable,
         counters: { triage, decay }, fetchedAt: Date.now(),
       });
       const snapshot: MissionSnapshot = { state: "ok", missingSettings: [], error: null, ...board, warnings: [...board.warnings, ...warnings] };
+      indexes.set(snapshot, index);
       if (carryUntil !== null) carriedUntil.set(snapshot, carryUntil);
       // Only a complete board, or one missing only some workers, becomes the last good one.
       const missingParts = snapshot.unavailable.filter(part => !(part === "coordinators" && workerGapsOnly));
@@ -315,6 +320,73 @@ export default async function plugin(bb: BbPluginApi) {
       return snapshot;
     });
   }
+
+  // Keep private rows in memory only. A changed or removed token retires the entire loader,
+  // including its in-flight reads, without disturbing the board or its persisted snapshot.
+  function prLoader(scope: string, token: string | null) {
+    const retired = new AbortController();
+    const github = new GithubReads();
+    let previous: PrStatus | null = null;
+    const loader = cachedLoader<PrStatus>({
+      scopeOf: () => scope, isCurrent: (run): boolean => isCurrent(run) && prs?.loader === loader,
+      onExpire: () => invalidate([tags.prs]),
+      load: async (force, run) => {
+        const { config } = run;
+        const { days, limit } = config.prs;
+        if (!token) return emptyPrs(days, "setup");
+        if (missingKataSettings(config).length) return emptyPrs(days, "error");
+        retired.signal.throwIfAborted();
+        const board = await snapshots.get(run, config.cacheMs, force);
+        ensureCurrent(run);
+        retired.signal.throwIfAborted();
+        const current = AbortSignal.any([run.signal, retired.signal]);
+        const index = indexes.get(board);
+        const signal = AbortSignal.any([current, AbortSignal.timeout(Math.max(RUN_DEADLINE_MS, config.kata.timeoutMs * 3))]);
+        const links = await linkedPrs(new KataClient(config, kataConnections), config.excludedLabels, signal, index)
+          .catch(() => null);
+        ensureCurrent(run);
+        retired.signal.throwIfAborted();
+        if (!links) return previous?.fetchedAt && (previous.active.length || previous.merged.length)
+          ? { ...previous, state: "stale", failed: 1 } : emptyPrs(days, "error");
+        const result = await github.read(token, links.targets, current, previous);
+        ensureCurrent(run);
+        const failed = result.failed + links.failed;
+        const incompleteAncestry = !index || board.truncated || board.unavailable.includes("children");
+        const groups = groupPrs(result.rows, limit, days);
+        const state = result.stale ? "stale" : failed && !result.read ? "error"
+          : failed || incompleteAncestry || links.truncated ? "partial" : "ok";
+        previous = {
+          ...groups, state, failed, days, incompleteAncestry, truncated: links.truncated, retryAt: result.retryAt,
+          fetchedAt: result.stale ? previous?.fetchedAt ?? null : state === "error" ? null : Date.now(),
+        };
+        return previous;
+      },
+    });
+    return { scope, loader, dispose() { retired.abort(new Superseded()); loader.dispose(); } };
+  }
+  let prs: ReturnType<typeof prLoader> | undefined;
+  const prStatus = (refresh: boolean) => withRun(async run => {
+    const { config } = run;
+    const token = await readToken(config.prs);
+    ensureCurrent(run);
+    const scope = hash([kataScope(config), config.prs, token]);
+    if (prs?.scope !== scope) {
+      prs?.dispose();
+      prs = prLoader(scope, token);
+    }
+    const current = prs;
+    const value = await current.loader.get(run, config.cacheMs, refresh);
+    ensureCurrent(run);
+    const latest = await readToken(config.prs);
+    if (current !== prs || token !== latest) throw new Superseded();
+    ensureCurrent(run);
+    if (refresh) invalidate([tags.prs]);
+    const groups = groupPrs([...value.active, ...value.merged], config.prs.limit, value.days);
+    if (value.state === "stale" && !groups.active.length && !groups.merged.length) {
+      return { ...value, ...groups, state: "error" as const };
+    }
+    return { ...value, ...groups };
+  });
 
   const usage = cachedLoader({
     load: (force, run) => readProviderUsage(bb.sdk, { refresh: force, signal: run.signal, machines: run.config.usageMachines, salt: usageSalt }),
@@ -471,6 +543,8 @@ export default async function plugin(bb: BbPluginApi) {
     generationAbort.abort(new Superseded());
     generationAbort = new AbortController();
     snapshots.clear();
+    prs?.dispose();
+    prs = undefined;
     usage.clear();
     suggestions.clear();
     const generation = settingsGeneration;
@@ -486,12 +560,14 @@ export default async function plugin(bb: BbPluginApi) {
   bb.onDispose(async () => {
     lifetime.abort();
     snapshots.dispose();
+    prs?.dispose();
     usage.dispose();
     clearTimeout(diskExpiry);
     await rexSessions.drain(DISPOSE_CLEANUP_MS);
   });
 
   bb.rpc.register(rpcContract, {
+    prStatus: ({ refresh }) => prStatus(refresh),
     missionSnapshot: ({ refresh, fresh }) => missionSnapshot(refresh, fresh),
     badge: async () => {
       const config = await readConfig();

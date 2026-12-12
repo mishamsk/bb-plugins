@@ -47,6 +47,15 @@ if (args[0] === "show") {
   // Like kata: the subject has no qualified_id or web_url; web_url is top level.
   const { qualified_id, web_url, ...subject } = issue(ref);
   print({ web_url, issue: { uid: "01J0000000", ...subject }, links, children: [], comments: [], labels: [] });
+} else if (metas.includes("work.pr_url")) {
+  print({ issues: [issue("tools#fix", { status: "closed", parent: { qualified_id: "tools#task2" },
+    metadata: { "work.pr_url": "https://github.com/Example/Widget/pull/1" } })] });
+} else if (metas.includes("pr.urls")) {
+  print({ issues: [
+    issue("tools#fix", { status: "closed", parent: { qualified_id: "tools#task2" },
+      metadata: { "pr.urls": ["https://github.com/example/widget/pull/1/", "https://github.com/example/widget/pull/2"] } }),
+    issue("tools#other", { metadata: { "pr.urls": ["https://github.com/example/widget/pull/1"] } }),
+  ] });
 } else if (metas.includes("lane=now")) {
   // A slow Now list lets a test change settings while a read is running.
   if (env.FAKE_KATA_SLOW_FILE && existsSync(env.FAKE_KATA_SLOW_FILE)) await new Promise(resolve => setTimeout(resolve, 400));

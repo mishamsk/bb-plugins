@@ -58,9 +58,14 @@ export const settingsDescriptors = {
   triageStageValue: text("Triage stage value", "Stage value of ideas waiting for triage."),
   decayKey: text("Decay key", "Metadata key set on decay candidates."),
 
+  githubTokenEnvFile: text("GitHub token file", "Absolute dotenv path on the bb server. Leave empty to disconnect GitHub."),
+  githubTokenEnvVar: { ...text("GitHub token variable", "Variable name in the dotenv file."), default: "GITHUB_TOKEN", experimental_schema: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/) },
+  prLimit: { type: "number", label: "Pull requests", description: "Total rows across Active and Merged.", default: 10, experimental_schema: z.number().int().positive() },
+  prMaxAgeDays: { type: "number", label: "Pull request age (days)", description: "Rolling window for updates and merges.", default: 7, experimental_schema: z.number().int().positive() },
+
   usageMachines: { ...text("Usage machines", "Comma-separated bb machines to read provider usage from, by id or name. Prefix an entry with a provider id, as in claude-code:<machine>, to limit only that provider. Empty reads every machine."), experimental_schema: usageMachinesSchema },
 
-  cacheSeconds: { type: "number", label: "Cache (seconds)", description: "How long Kata, bb and usage data are cached.", default: 60, experimental_schema: seconds(5, 3600) },
+  cacheSeconds: { type: "number", label: "Cache (seconds)", description: "How long Kata, GitHub, bb and usage data are cached.", default: 60, experimental_schema: seconds(5, 3600) },
   rexExecutable: { type: "string", label: "Rex executable", description: "Path to rex. A bare name is looked up on PATH, then in Rex's usual install locations.", default: "rex" },
   rexEnv: { type: "string", label: "Rex environment", description: "Extra KEY=VALUE entries for rex's environment, separated by ;, such as the REX_HOME your shell sets. Secret: it can hold credentials.", secret: true, experimental_schema: envSchema },
   diskMachines: { type: "string", label: "Disk machines", description: 'JSON list of {"label", "rexHost", "mounts"?}. The label is shown; rexHost is the rex host label.', default: "[]", experimental_multiline: true, experimental_schema: machinesSchema },
@@ -86,6 +91,7 @@ export type Config = {
   attentionKey: string; attentionValues: string[]; attentionMessageKey: string;
   decisionLabel: string;
   ideaLabel: string; triageStageValue: string; decayKey: string;
+  prs: { file: string; variable: string; limit: number; days: number };
   cacheMs: number;
   /** Machines usage is read from; an empty list reads every machine. */
   usageMachines: UsageMachine[];
@@ -93,6 +99,7 @@ export type Config = {
 };
 
 const str = (value: unknown, fallback = "") => typeof value === "string" ? value.trim() : fallback;
+const positive = (value: unknown, fallback: number) => typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
 const num = (value: unknown, fallback: number) => typeof value === "number" && Number.isFinite(value) ? value : fallback;
 export const commaList = (value: unknown) => str(value).split(",").map(item => item.trim()).filter(Boolean);
 
@@ -120,6 +127,10 @@ export function parseConfig(raw: RawSettings): Config {
     attentionKey: str(raw.attentionKey), attentionValues: commaList(raw.attentionValues), attentionMessageKey: str(raw.attentionMessageKey),
     decisionLabel: str(raw.decisionLabel, "decision"),
     ideaLabel: str(raw.ideaLabel), triageStageValue: str(raw.triageStageValue), decayKey: str(raw.decayKey),
+    prs: {
+      file: str(raw.githubTokenEnvFile), variable: str(raw.githubTokenEnvVar) || "GITHUB_TOKEN",
+      limit: positive(raw.prLimit, 10), days: positive(raw.prMaxAgeDays, 7),
+    },
     cacheMs: num(raw.cacheSeconds, 60) * 1000,
     usageMachines: parseUsageMachines(raw.usageMachines),
     disk: {

@@ -10,6 +10,7 @@ import { DiskPanel } from "./disk.tsx";
 import { focusBoard, focusLost } from "./focus.ts";
 import { ago, cx, tasksLinks, useNow, type TaskViewLinks } from "./format.ts";
 import { EmptyState, ErrorBanner, IconButton, Panel, SectionLabel, SetupCard, SkeletonRows, StatTile, StatusMark } from "./primitives.tsx";
+import { PrPanel } from "./prs.tsx";
 import { LimitStrip, UsagePanel } from "./usage.tsx";
 
 const useSnapshot = () => useRpcQuery({ contract: rpcContract, method: "missionSnapshot", input: { refresh: false } });
@@ -36,11 +37,12 @@ export function HeaderActions() {
     try {
       const results = await Promise.allSettled([
         rpc.call("missionSnapshot", { refresh: true }),
+        rpc.call("prStatus", { refresh: true }),
         rpc.call("providerUsage", { refresh: true }),
         rpc.call("diskUsage", { refresh: true }),
       ]);
       // Each widget shows its own failure; the header says briefly which ones did not refresh.
-      const names = ["Board", "Usage", "Disk"].filter((_, index) => results[index]!.status === "rejected");
+      const names = ["Board", "Pull requests", "Usage", "Disk"].filter((_, index) => results[index]!.status === "rejected");
       setFailed(names);
       if (names.length > 0) setTimeout(() => setFailed([]), 8000);
     } finally { setRefreshing(false); }
@@ -164,6 +166,7 @@ function useTasksLinks(): TaskViewLinks {
 export function MissionControlPage() {
   const rpc = useRpc<typeof rpcContract>();
   const snapshot = useSnapshot();
+  const prs = useRpcQuery({ contract: rpcContract, method: "prStatus", input: { refresh: false } });
   const usage = useUsage();
   const disk = useDisk();
   const now = useNow();
@@ -254,6 +257,9 @@ export function MissionControlPage() {
           </section>
         </div>
       </> : null}
+
+      <PrPanel data={prs.data} error={Boolean(prs.error)} now={now} tasks={tasksHref} item={links.item}
+        onRetry={() => void rpc.call("prStatus", { refresh: true }).catch(() => prs.refetch())} />
 
       <div className="grid gap-6 @min-[900px]:grid-cols-5">
         <section className="min-w-0 @min-[900px]:col-span-3" aria-label="Usage">
