@@ -98,25 +98,31 @@ export function UsagePanel({ data, isLoading, isFetching, error, now, onRetry }:
   </div>;
 }
 
-const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const clock = (at: string | number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 /**
  * One line per account that reached its 5-hour limit, with the time until it resets. It ticks on
- * its own so the countdown stays current, and an account leaves once its reset time passes.
+ * its own so the countdown stays current, and an account leaves once its reset time passes. When
+ * the last usage read failed, each line says when its data is from. Screen readers hear which
+ * accounts are limited when that changes, not every tick of the countdown.
  */
-export function LimitStrip({ data }: { data: ProviderUsage | undefined }) {
+export function LimitStrip({ data, failed }: { data: ProviderUsage | undefined; failed: boolean }) {
   const now = useNow(10_000);
   const limits = data ? fiveHourLimitsReached(data.accounts, now) : [];
-  if (limits.length === 0) return null;
-  return <ul role="status" aria-label="Usage limits reached" className="space-y-1 rounded-xl border border-warning/40 bg-surface-recessed px-4 py-2.5 text-sm text-warning-text">
-    {limits.map(limit => <li key={limit.key} className="flex items-center gap-2">
-      <Glyph name="gauge" className="size-4 shrink-0" />
-      <span className="min-w-0">
-        <span className="font-medium">{limit.label}</span>
-        {limit.machines ? <span className="opacity-80"> ({limit.machines})</span> : null}
-        {" · 5-hour limit reached"}
-        {limit.resetsAt ? <> · resets in <span className="font-mono tabular-nums">{limit.resetsIn}</span> ({clock(limit.resetsAt)})</> : null}
-      </span>
-    </li>)}
-  </ul>;
+  const announced = limits.length > 0 ? `5-hour limit reached: ${limits.map(limit => limit.label).join(", ")}` : "";
+  return <>
+    <p className="sr-only" aria-live="polite">{announced}</p>
+    {limits.length > 0 ? <ul aria-label="Usage limits reached" className="space-y-1 rounded-xl border border-warning/40 bg-surface-recessed px-4 py-2.5 text-sm text-warning-text">
+      {limits.map(limit => <li key={limit.key} className="flex items-start gap-2">
+        <Glyph name="gauge" className="mt-0.5 size-4 shrink-0" />
+        <span className="min-w-0 wrap-anywhere">
+          <span className="font-medium">{limit.label}</span>
+          {limit.machines ? <span className="opacity-80"> ({limit.machines})</span> : null}
+          {" · 5-hour limit reached"}
+          {limit.resetsAt ? <> · resets in <span className="font-mono tabular-nums">{limit.resetsIn}</span> ({clock(limit.resetsAt)})</> : null}
+          {failed && data ? <span className="opacity-80"> · as of {clock(data.fetchedAt)}</span> : null}
+        </span>
+      </li>)}
+    </ul> : null}
+  </>;
 }

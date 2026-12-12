@@ -210,7 +210,7 @@ export function MissionControlPage() {
   <div className="@container h-full overflow-y-auto" inert={reviewing !== null}>
     <div className="mx-auto w-full max-w-[96rem] space-y-6 p-4 md:p-6">
       {/* Accounts at their 5-hour limit, first on the page: the usage cards themselves sit at the bottom. */}
-      <LimitStrip data={usage.data} />
+      <LimitStrip data={usage.data} failed={Boolean(usage.error)} />
       {snapshot.error && !data ? <ErrorBanner title="The board could not be loaded">{snapshot.error.message}</ErrorBanner> : null}
       {/* The read again still has another build's shape: say so, with Retry, rather than load forever. */}
       {incompatible ? <ErrorBanner title="The board's data does not match this version of the page">

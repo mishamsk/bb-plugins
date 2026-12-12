@@ -4,8 +4,8 @@
 
 Author: @mishamsk
 
-- Disk shows and counts only each machine's own disk. Besides network mounts, it now drops volumes on removable or external disks (USB drives, and the disk image a network Time Machine backup mounts, such as "Backups of <machine>") and Time Machine mounts under `/Volumes/.timemachine/` and `/Volumes/com.apple.TimeMachine.localsnapshots/`. A mount listed in a machine's `mounts` is still shown, so an external disk can be watched on purpose.
-- When an account reaches its 5-hour limit, a strip at the top of the page says so, one line per account: "Codex (Laptop · Desktop) · 5-hour limit reached · resets in 1h 12m (13:20)". It counts down and drops the account once its reset time passes; without a reset time it says only "5-hour limit reached". The usage cards are unchanged.
+- Disk shows and counts only each machine's own disk. Its root storage (`/`, and on macOS `/System/Volumes/Data`) is always kept. Besides network mounts, it now drops removable media (disk images, such as the one a network Time Machine backup mounts as "Backups of <machine>", SD cards, most flash sticks), Time Machine mounts, and on macOS everything under `/Volumes/`, where external drives mount, including a plugged-in Time Machine disk. List any other disk, such as an internal second drive or an external one, in the machine's `mounts`. APFS volumes that share a container count its free space once.
+- When an account reaches its 5-hour limit, a strip at the top of the page says so, one line per account: "Codex (Laptop · Desktop) · 5-hour limit reached · resets in 1h 12m (13:20)". It counts down and drops the account once its reset time passes; without a reset time it says only "5-hour limit reached". When the last usage read failed, each line adds "as of HH:MM". Screen readers hear which accounts are limited when that changes, not each tick. The usage cards are unchanged.
 
 ## 0.6.0
 

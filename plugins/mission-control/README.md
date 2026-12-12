@@ -303,12 +303,15 @@ nothing else is touched. The collection's time limit starts after that cleanup.
 
 dysk sizes come from its block counts. Used is what is not available to you,
 as `df` reports it, so the percentage and the free space agree. Bound, remote
-and unreachable mounts are dropped, and mounts of the same device are merged.
-Only the machine's own disk is shown and counted: volumes on removable or
-external disks (USB drives, and the disk image a network Time Machine backup
-mounts) and Time Machine mounts (`/Volumes/.timemachine/`,
-`/Volumes/com.apple.TimeMachine.localsnapshots/`) are dropped too. `mounts`
-keeps only the listed mount points, and shows them even on a removable disk.
+and unreachable mounts are dropped. Only the machine's own disk is shown and
+counted: its root storage (`/`, and on macOS `/System/Volumes/Data`) is always
+kept; removable media (disk images, such as the one a network Time Machine
+backup mounts, SD cards, most flash sticks), Time Machine mounts and, on macOS,
+everything under `/Volumes/` (external drives) are dropped. Mounts that share
+free space are merged into one bar, keeping the shortest mount point: mounts of
+one device, and APFS volumes of one container. `mounts` keeps only the listed
+mount points, on any local disk; list an internal second drive or an external
+one there to watch it. Network mounts are never shown.
 Machine labels must be unique. Bars turn amber at 80% and red at 90%.
 
 Results are cached per machine, keyed by its label, rex host and mounts. The

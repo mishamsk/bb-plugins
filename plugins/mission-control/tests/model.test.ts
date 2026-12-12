@@ -166,29 +166,46 @@ test("classifies coordinator threads", () => {
   assert.equal(withWorkers({ status: "active", runtime: { displayStatus: "active" } }, null).status, "running");
 });
 
-test("parses dysk output, merging a device's mounts and honoring the mount filter", () => {
+test("parses dysk output: the machine's own disk, merged mounts and the mount filter", () => {
   const entry = (mount: string, fields: Record<string, unknown> = {}) => ({
-    "mount-point": mount, fs: "/dev/disk1", "fs-type": "apfs", disk: { type: "SSD" }, bound: false, remote: false, unreachable: false,
+    "mount-point": mount, fs: "/dev/sda1", "fs-type": "ext4", disk: { type: "SSD", removable: false }, bound: false, remote: false, unreachable: false,
     stats: { blocks: 100, bavail: 25, bused: 75, bsize: 4096 }, ...fields,
   });
   const text = `[user@host] noise before\n${JSON.stringify([
-    entry("/System/Volumes/Data"), entry("/"),
+    // Root storage counts even when its disk says removable (a machine booting from USB).
+    entry("/", { disk: { type: "remov", removable: true } }), entry("/srv/root-again"),
     // Root-reserved blocks: 10 free but only 5 available, so 95% is used, as df reports it.
-    entry("/mnt/backup", { fs: "/dev/disk2", disk: { type: "HDD" }, stats: { blocks: 100, bfree: 10, bavail: 5, bused: 90, bsize: 4096 } }),
-    entry("/bind", { fs: "/dev/disk3", bound: true }), entry("/net", { fs: "host:/x", remote: true }), entry("/gone", { fs: "/dev/disk4", unreachable: true }),
-    // A network Time Machine backup: the share is remote, its disk image a local volume on a removable disk.
-    entry("/Volumes/.timemachine/nas._smb._tcp.local./ABC/timemachine", { fs: "//user@nas/timemachine", "fs-type": "smbfs", disk: null, remote: true }),
-    entry("/Volumes/Backups of Laptop", { fs: "/dev/disk5s1", disk: { type: "remov", removable: true } }),
-    entry("/Volumes/USB", { fs: "/dev/disk6s1", disk: { type: "HDD", removable: true } }),
-    entry("/Volumes/com.apple.TimeMachine.localsnapshots/Backups.backupdb/x", { fs: "com.apple.TimeMachine.2026-01-01@/dev/disk7" }),
+    entry("/mnt/backup", { fs: "/dev/sdb1", disk: { type: "HDD", removable: false }, stats: { blocks: 100, bfree: 10, bavail: 5, bused: 90, bsize: 4096 } }),
+    entry("/media/card", { fs: "/dev/sdc1", disk: { type: "remov", removable: true } }),
+    entry("/bind", { fs: "/dev/sdd1", bound: true }), entry("/net", { fs: "host:/x", "fs-type": "nfs", remote: true }), entry("/gone", { fs: "/dev/sde1", unreachable: true }),
   ])}\nprompt$`;
   assert.deepEqual(parseDysk(text).map(fs => [fs.mount, fs.diskType, fs.sizeBytes, fs.availBytes, fs.usedPercent]), [
-    ["/", "SSD", 409600, 102400, 75],
+    ["/", "remov", 409600, 102400, 75],
     ["/mnt/backup", "HDD", 409600, 20480, 95],
   ]);
   assert.deepEqual(parseDysk(text, ["/mnt/backup"]).map(fs => fs.mount), ["/mnt/backup"]);
   // A listed mount is shown even on a removable disk; a remote one never is.
-  assert.deepEqual(parseDysk(text, ["/Volumes/USB", "/net"]).map(fs => fs.mount), ["/Volumes/USB"]);
+  assert.deepEqual(parseDysk(text, ["/media/card", "/net"]).map(fs => fs.mount), ["/media/card"]);
+});
+
+test("on macOS counts only the system disk's container, once, and leaves /Volumes out unless listed", () => {
+  const apfs = (mount: string, fs: string, fields: Record<string, unknown> = {}) => ({
+    "mount-point": mount, fs, "fs-type": "APFS", disk: { type: "SSD", removable: false }, bound: false, remote: false, unreachable: false,
+    stats: { blocks: 1000, bavail: 400, bused: 600, bsize: 4096 }, ...fields,
+  });
+  const text = JSON.stringify([
+    // One container, as `dysk --all` lists it: its free space is shared, so it counts once.
+    apfs("/", "/dev/disk3s1s1", { stats: { blocks: 1000, bavail: 400, bused: 20, bsize: 4096 } }),
+    apfs("/System/Volumes/Data", "/dev/disk3s5", { disk: { type: "remov", removable: true } }),
+    apfs("/System/Volumes/VM", "/dev/disk3s6"),
+    apfs("/Volumes/External", "/dev/disk8s1", { stats: { blocks: 5000, bavail: 4000, bused: 1000, bsize: 4096 } }),
+    // A network Time Machine backup: the share is remote, its disk image a local volume on a removable disk.
+    apfs("/Volumes/.timemachine/nas._smb._tcp.local./ABC/timemachine", "//user@nas/timemachine", { "fs-type": "smbfs", disk: null, remote: true }),
+    apfs("/Volumes/Backups of Laptop", "/dev/disk5s1", { disk: { type: "remov", removable: true }, stats: { blocks: 9000, bavail: 900, bused: 8100, bsize: 4096 } }),
+    apfs("/Volumes/com.apple.TimeMachine.localsnapshots/Backups.backupdb/x", "com.apple.TimeMachine.2026-01-01@/dev/disk7"),
+  ]);
+  assert.deepEqual(parseDysk(text).map(fs => [fs.mount, fs.availBytes]), [["/", 400 * 4096]]);
+  assert.deepEqual(parseDysk(text, ["/System/Volumes/Data", "/Volumes/External"]).map(fs => fs.mount), ["/System/Volumes/Data", "/Volumes/External"]);
 });
 
 test("never presents kept data as current while a read runs or after it failed", () => {
