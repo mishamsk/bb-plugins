@@ -1,5 +1,5 @@
 import type { PrRow, PrStatus } from "./contract.ts";
-import type { KataClient, KataIssue, KataList } from "./kata.ts";
+import { KataError, type KataClient, type KataIssue, type KataList } from "./kata.ts";
 import { type initiativeIndex, isExcluded } from "./model.ts";
 
 export type PrTarget = Pick<PrRow, "url" | "label" | "issues"> & { owner: string; repo: string; number: number };
@@ -19,13 +19,13 @@ const updated = (issue: KataIssue) => Date.parse(issue.updated_at ?? "") || 0;
 // --all only pages in creation order. Apply the cap after merging both complete cursor reads.
 export async function linkedPrs(kata: Pick<KataClient, "list">, excluded: string[], signal: AbortSignal, index?: ReturnType<typeof initiativeIndex>) {
   const issues = new Map<string, KataIssue>();
-  let truncated = false, failed = 0;
+  let truncated = false, failed = 0, malformed = 0;
   for (const key of ["work.pr_url", "pr.urls"]) {
     let list: KataList;
     try {
       list = await kata.list({ all: true, status: "all", noLabels: excluded, meta: [key] }, signal);
     } catch (error) {
-      if (signal.aborted) throw error;
+      if (signal.aborted || (error instanceof KataError && error.kind === "daemon_unavailable")) throw error;
       failed++;
       continue;
     }
@@ -45,15 +45,15 @@ export async function linkedPrs(kata: Pick<KataClient, "list">, excluded: string
       try {
         const extra: unknown = JSON.parse(issue.metadata["pr.urls"]);
         if (Array.isArray(extra)) for (const value of extra) values.push(value);
-        else failed++;
-      } catch { failed++; }
+        else malformed++;
+      } catch { malformed++; }
     }
     const ref = index?.initiativeFor(issue);
     const initiative = ref && index?.lanes.get(ref)?.issue;
     const seen = new Set<string>();
     for (const value of values) {
       const target = parsePr(value);
-      if (!target) { failed++; continue; }
+      if (!target) { malformed++; continue; }
       if (seen.has(target.url)) continue;
       seen.add(target.url);
       const entry = targets.get(target.url) ?? target;
@@ -61,11 +61,11 @@ export async function linkedPrs(kata: Pick<KataClient, "list">, excluded: string
       targets.set(target.url, entry);
     }
   }
-  return { targets: [...targets.values()], truncated: truncated || newest.length > 200, failed };
+  return { targets: [...targets.values()], truncated: truncated || newest.length > 200, failed, malformed };
 }
 
 export function emptyPrs(days: number, state: PrStatus["state"]): PrStatus {
-  return { state, days, active: [], merged: [], failed: 0, truncated: false, incompleteAncestry: false, fetchedAt: null, retryAt: null };
+  return { state, days, active: [], merged: [], failed: 0, malformed: 0, truncated: false, incompleteAncestry: false, fetchedAt: null, retryAt: null };
 }
 
 export function groupPrs(rows: PrRow[], limit: number, days: number, now = Date.now()) {

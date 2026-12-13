@@ -28,8 +28,8 @@ function Row({ row, now, tasks, item }: { row: PrRow; now: number; tasks: RefLin
       <span className={cx(badge, row.checks === "SUCCESS" && "text-success",
         (row.checks === "FAILURE" || row.checks === "ERROR") && "text-destructive-text",
         row.checks === "PENDING" && "text-warning-text")}>{checks[row.checks ?? ""] ?? "Checks unknown"}</span>
-      <span className={cx(badge, row.review === "APPROVED" && "text-success",
-        row.review === "CHANGES_REQUESTED" && "text-warning-text")}>{reviews[row.review ?? ""] ?? "Review unknown"}</span>
+      {row.review ? <span className={cx(badge, row.review === "APPROVED" && "text-success",
+        row.review === "CHANGES_REQUESTED" && "text-warning-text")}>{reviews[row.review] ?? "Review unknown"}</span> : null}
       <span>{row.state === "Merged" ? "Merged" : "Updated"} {ago(row.at, now)}</span>
     </div>
     {row.issues.map(link => <div key={link.item.ref}>
@@ -49,11 +49,14 @@ export function PrPanel({ data, error, now, tasks, item, onRetry }: {
   return <section aria-label="Pull requests">
     <SectionLabel aside={data && data.state !== "setup" ? `Last ${data.days}d` : null}>Pull requests</SectionLabel>
     {data?.state === "setup" && !error
-      ? <Panel className="px-4 py-3 text-xs text-muted-foreground"><strong>Connect GitHub</strong> · Set githubTokenEnvFile in Mission control settings.</Panel>
+      ? <Panel className="px-4 py-3 text-xs text-muted-foreground"><strong>Connect GitHub</strong> · {data.setupVariable
+        ? `Can't read a usable ${data.setupVariable} from the GitHub token file.`
+        : "Set GitHub token file in Mission control settings."}</Panel>
       : !data && !error ? <Panel><SkeletonRows rows={2} /></Panel> : <>
-        {unavailable || stale || data?.state === "partial" || wait ? <div role="status" className="mb-2 px-1 text-xs text-warning-text">
+        {unavailable || stale || data?.state === "partial" || data?.malformed || wait ? <div role="status" className="mb-2 px-1 text-xs text-warning-text">
           {unavailable ? "Pull requests unavailable. " : stale ? `Showing data from ${ago(data?.fetchedAt, now)}. ` : null}
           {data?.failed ? `${data.failed} incomplete or failed lookup${data.failed === 1 ? "" : "s"}. ` : null}
+          {data?.malformed ? `Skipped ${data.malformed} invalid PR metadata entr${data.malformed === 1 ? "y" : "ies"}. ` : null}
           {data?.truncated ? "Kata results truncated to at most 200 recently updated issues. " : null}
           {data?.incompleteAncestry ? "Some initiative links may be missing. " : null}
           {wait ? `GitHub rate limit. Retry in ${wait}.` : retry}

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,7 +9,7 @@ import type { PrRow, PrStatus } from "../contract.ts";
 import { GithubReads, readToken } from "../github.ts";
 import { issueSchema } from "../kata.ts";
 import { parseConfig } from "../settings.ts";
-import { groupPrs, linkedPrs, parsePr } from "../prs.ts";
+import { emptyPrs, groupPrs, linkedPrs, parsePr } from "../prs.ts";
 import plugin from "../server.ts";
 
 const url = "https://github.com/example/widget/pull/";
@@ -58,19 +58,22 @@ test("prStatus shares board ancestry, reads dotenv on rotation, retains only aut
   assert.equal(await readToken(config), null);
   writeFileSync(file, "OTHER=fictional\n");
   assert.equal(await readToken(config), null);
+  const log = join(dir, "kata.log"), down = join(dir, "down"), invalid = join(dir, "invalid");
   const { bb, harness } = createFakePluginHost({ pluginId: "mission-control", settings: {
+    kataEnv: `FAKE_KATA_LOG=${log};FAKE_KATA_DOWN_FILE=${down};FAKE_PR_INVALID=${invalid}`,
     project: "acme", laneKey: "lane", laneNowValue: "now", kataServer: "https://kata.example",
     kataExecutable: fileURLToPath(new URL("./fixtures/fake-kata.mjs", import.meta.url)), githubTokenEnvFile: file,
   } });
   await plugin(bb);
   t.after(() => harness.lifecycle.dispose());
   const load = (refresh = false) => harness.behavior.callRpc("prStatus", { refresh }) as Promise<PrStatus>;
-  assert.equal((await load()).state, "setup");
+  assert.equal((await load()).setupVariable, "GITHUB_TOKEN");
   writeFileSync(file, "OTHER=ignored\nexport GITHUB_TOKEN='fictional' # test\n");
   let mode = "ok";
   const calls: RequestInit[] = [];
   t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
     calls.push(init);
+    if (mode === "502" || mode === "504") return Response.json({}, { status: Number(mode) });
     if (mode === "timeout") throw new DOMException("fictional", "TimeoutError");
     if (mode === "denied") return Response.json({ message: "fictional" }, { status: 403 });
     return Response.json({ data: {
@@ -89,10 +92,23 @@ test("prStatus shares board ancestry, reads dotenv on rotation, retains only aut
   await load();
   assert.equal(calls.length, 1);
   assert.deepEqual(JSON.parse(String(calls[0].body)).variables, { o0: "example", r0: "widget", n0: 1, o1: "example", r1: "widget", n1: 2 });
+  const beforeRetry = readFileSync(log, "utf8");
   mode = "timeout";
   const stale = await load(true);
   assert.equal(stale.state, "stale");
   assert.equal(stale.fetchedAt, first.fetchedAt);
+  const extra = readFileSync(log, "utf8").slice(beforeRetry.length).trim().split("\n");
+  assert.equal(extra.length, 2);
+  assert.ok(extra.every(line => /work\.pr_url|pr\.urls/.test(line)));
+  for (mode of ["502", "504", "kata"]) {
+    if (mode === "kata") writeFileSync(down, "");
+    const kept = await load(true);
+    assert.equal(kept.state, "stale");
+    assert.equal(kept.fetchedAt, first.fetchedAt);
+    assert.deepEqual(kept.active, first.active);
+    assert.deepEqual(kept.merged, first.merged);
+  }
+  rmSync(down);
   mode = "denied";
   const denied = await load(true);
   assert.equal(denied.state, "error");
@@ -102,6 +118,11 @@ test("prStatus shares board ancestry, reads dotenv on rotation, retains only aut
   writeFileSync(file, "GITHUB_TOKEN=rotated\n");
   assert.equal((await load()).state, "ok");
   assert.equal(new Headers(calls.at(-1)?.headers).get("Authorization"), "Bearer rotated");
+  writeFileSync(invalid, "");
+  const empty = await load(true);
+  assert.equal(empty.state, "ok");
+  assert.equal(empty.malformed, 1);
+  assert.deepEqual(empty.active, []);
   writeFileSync(file, "");
   assert.equal((await load()).state, "setup");
 });
@@ -118,10 +139,76 @@ test("serial alias batches preserve partial fields, skip closed PRs and respect 
   });
   const result = await github.read("fictional", targets, signal, null);
   assert.equal(result.rows.length, 1);
-  assert.equal(result.failed, 3);
+  assert.equal(result.failed, 2);
   assert.equal(result.rows[0].checks, null);
   assert.equal(result.rows[0].review, "APPROVED");
   assert.ok(result.retryAt && result.retryAt >= now + 120_000);
   await github.read("fictional", targets, signal, null);
   assert.equal(calls, 2);
+});
+
+test("one reserved row expires and the RPC fills its slot without fetching again", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "mission-window-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "token.env");
+  writeFileSync(file, "GITHUB_TOKEN=example");
+  const { bb, harness } = createFakePluginHost({ pluginId: "mission-control", settings: {
+    project: "acme", laneKey: "lane", laneNowValue: "now", kataServer: "https://kata.example",
+    kataExecutable: fileURLToPath(new URL("./fixtures/fake-kata.mjs", import.meta.url)), githubTokenEnvFile: file,
+    prLimit: 1, prMaxAgeDays: 1,
+  } });
+  await plugin(bb);
+  t.after(() => harness.lifecycle.dispose());
+  let clock = now;
+  t.mock.method(Date, "now", () => clock);
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ data: {
+    p0: { pullRequest: { ...pr, updatedAt: new Date(now - 86_399_000).toISOString(), reviewDecision: null } },
+    p1: { pullRequest: { ...pr, state: "MERGED", mergedAt: date, reviewDecision: null } },
+  }, errors: [{ path: ["p0", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup"] },
+    { path: ["p1", "pullRequest", "reviewDecision"] }] }));
+  const load = () => harness.behavior.callRpc("prStatus", null) as Promise<PrStatus>;
+  const first = await load();
+  assert.equal(first.state, "ok");
+  assert.equal(first.failed, 0);
+  assert.equal(first.active[0].checks, null);
+  assert.equal(first.active[0].review, null);
+  assert.equal(first.merged.length, 0);
+  clock += 2000;
+  const next = await load();
+  assert.equal(next.active.length, 0);
+  assert.equal(next.merged[0].review, "UNKNOWN");
+  assert.equal(next.merged[0].checks, "SUCCESS");
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("a late secondary limit keeps skipped rows and backs off across successful first batches", async t => {
+  const github = new GithubReads();
+  const targets = Array.from({ length: 41 }, (_, i) => parsePr(url + (i + 1))!);
+  let clock = now, limited = false;
+  t.mock.method(Date, "now", () => clock);
+  const fetch = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const first = JSON.parse(String(init.body)).variables.n0;
+    if (limited && first === 21) return Response.json({}, { status: 429 });
+    return Response.json({ data: Object.fromEntries(targets.slice(0, 20).map((_, i) => ["p" + i, { pullRequest: pr }])) });
+  });
+  const good = await github.read("example", targets, signal, null);
+  const cached = { ...emptyPrs(7, "ok"), active: good.rows, fetchedAt: now };
+  const load = () => github.read("example", targets, signal, cached);
+  limited = true;
+  for (const delay of [60_000, 120_000]) {
+    const result = await load();
+    assert.equal(result.retryAt, clock + delay);
+    assert.equal(result.stale, true);
+    assert.deepEqual(result.rows, good.rows);
+    const count = fetch.mock.callCount();
+    const skipped = await load();
+    assert.deepEqual(skipped.rows, good.rows);
+    assert.equal(skipped.stale, true);
+    assert.equal(fetch.mock.callCount(), count);
+    clock += delay;
+  }
+  limited = false;
+  assert.equal((await load()).retryAt, null);
+  limited = true;
+  assert.equal((await load()).retryAt, clock + 60_000);
 });

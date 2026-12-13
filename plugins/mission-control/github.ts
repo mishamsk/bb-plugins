@@ -62,9 +62,22 @@ export class GithubReads {
     const rows: PrRow[] = [];
     let failed = 0, read = 0, stale = false;
     const cached = new Map([...previous?.active ?? [], ...previous?.merged ?? []].map(row => [row.url, row]));
+    const keep = (target: PrTarget) => {
+      failed++;
+      const prior = cached.get(target.url);
+      if (prior) {
+        rows.push({ ...prior, issues: target.issues });
+        stale = true;
+      }
+    };
+    let hitLimit = false;
     for (let offset = 0; offset < targets.length; offset += 20) {
       signal.throwIfAborted();
-      if (this.retryAt > Date.now()) { failed += targets.length - offset; break; }
+      if (this.retryAt > Date.now()) {
+        targets.slice(offset).forEach(keep);
+        hitLimit = true;
+        break;
+      }
       const batch = targets.slice(offset, offset + 20);
       const deadline = AbortSignal.timeout(12_000);
       let response: Response, body: z.infer<typeof envelope>;
@@ -76,15 +89,9 @@ export class GithubReads {
         });
         body = envelope.safeParse(await response.json().catch(() => null)).data ?? {};
         deadline.throwIfAborted();
-      } catch (error) {
+      } catch {
         signal.throwIfAborted();
-        if (deadline.aborted || (error instanceof Error && error.name === "TimeoutError")) {
-          for (const target of targets.slice(offset)) {
-            const prior = cached.get(target.url);
-            if (prior) { rows.push({ ...prior, issues: target.issues }); stale = true; }
-          }
-        }
-        failed += targets.length - offset;
+        targets.slice(offset).forEach(keep);
         break;
       }
       const quota = budget.safeParse(body.data?.rateLimit).data;
@@ -93,6 +100,7 @@ export class GithubReads {
       const limited = response.status === 429 || retry || exhausted || /rate limit/i.test(body.message ?? "")
         || body.errors?.some(error => error.type === "RATE_LIMITED" || /rate limit/i.test(error.message ?? ""));
       if (limited) {
+        hitLimit = true;
         const reset = exhausted ? Date.parse(quota?.resetAt ?? "") || Number(response.headers.get("x-ratelimit-reset")) * 1000 : 0;
         const now = Date.now();
         const wait = retry ? Number(retry) * 1000 || Date.parse(retry) - now : 0;
@@ -100,13 +108,14 @@ export class GithubReads {
         this.delay = Math.min(this.delay * 2, 3600_000);
       } else {
         this.retryAt = 0;
-        this.delay = 60_000;
       }
       if (!response.ok || !body.data) {
         if (response.status === 401 || (response.status === 403 && !limited)) {
           rows.length = 0;
           read = 0;
           failed = targets.length;
+        } else if (limited || response.status >= 500 || response.status === 408) {
+          targets.slice(offset).forEach(keep);
         } else failed += targets.length - offset;
         break;
       }
@@ -115,23 +124,27 @@ export class GithubReads {
       for (const [i, { url, label, issues }] of batch.entries()) {
         const alias = `p${i}`;
         const pr = pull.safeParse(body.data[alias]).data?.pullRequest;
-        if (!pr) { failed++; continue; }
+        const affected = errors.filter(error => error.path?.[0] === alias);
+        if (!pr) {
+          if (limited && !affected.some(error => error.type === "FORBIDDEN" || error.type === "NOT_FOUND")) keep(batch[i]);
+          else failed++;
+          continue;
+        }
         if (pr.state === "CLOSED") { read++; continue; }
         const merged = pr.state === "MERGED";
         const at = Date.parse((merged ? pr.mergedAt : pr.updatedAt) ?? "");
         if (!Number.isFinite(at)) { failed++; continue; }
         read++;
         const commit = pr.commits?.nodes?.[0]?.commit;
-        const affected = errors.filter(error => error.path?.[0] === alias);
-        if (affected.length || !pr.title || !commit || (!merged && pr.isDraft == null)) failed++;
         rows.push({
           url, label, issues, at, title: pr.title ?? "Title unknown",
           state: merged ? "Merged" : pr.isDraft == null ? "Unknown" : pr.isDraft ? "Draft" : "Open",
           checks: affected.some(error => error.path?.includes("commits")) ? null : commit?.statusCheckRollup?.state ?? null,
-          review: affected.some(error => error.path?.includes("reviewDecision")) ? null : pr.reviewDecision ?? null,
+          review: affected.some(error => error.path?.includes("reviewDecision")) ? "UNKNOWN" : pr.reviewDecision ?? null,
         });
       }
     }
+    if (!hitLimit && targets.length && read === targets.length) this.delay = 60_000;
     return { rows, failed, read, stale, retryAt: this.retryAt > Date.now() ? this.retryAt : null };
   }
 }

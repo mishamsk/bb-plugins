@@ -47,6 +47,8 @@ if (args[0] === "show") {
   // Like kata: the subject has no qualified_id or web_url; web_url is top level.
   const { qualified_id, web_url, ...subject } = issue(ref);
   print({ web_url, issue: { uid: "01J0000000", ...subject }, links, children: [], comments: [], labels: [] });
+} else if (env.FAKE_PR_INVALID && existsSync(env.FAKE_PR_INVALID) && metas.some(key => ["work.pr_url", "pr.urls"].includes(key))) {
+  print({ issues: metas.includes("pr.urls") ? [issue("tools#bad", { metadata: { "pr.urls": "invalid" } })] : [] });
 } else if (metas.includes("work.pr_url")) {
   print({ issues: [issue("tools#fix", { status: "closed", parent: { qualified_id: "tools#task2" },
     metadata: { "work.pr_url": "https://github.com/Example/Widget/pull/1" } })] });

@@ -96,6 +96,7 @@ function cachedLoader<T>(options: {
     return promise;
   };
   return {
+    pendingFor(config: Config) { return inflight?.scope === options.scopeOf(config) ? inflight.promise : null; },
     /** The cached value when it belongs to `config`'s scope. */
     currentFor(config: Config) { return cached?.scope === options.scopeOf(config) ? cached.value : null; },
     clear() { cached = null; inflight = null; clearTimeout(expiry); },
@@ -333,10 +334,12 @@ export default async function plugin(bb: BbPluginApi) {
       load: async (force, run) => {
         const { config } = run;
         const { days, limit } = config.prs;
-        if (!token) return emptyPrs(days, "setup");
+        if (!token) return { ...emptyPrs(days, "setup"), ...(config.prs.file ? { setupVariable: config.prs.variable } : {}) };
         if (missingKataSettings(config).length) return emptyPrs(days, "error");
         retired.signal.throwIfAborted();
-        const board = await snapshots.get(run, config.cacheMs, force);
+        // Retry can join a header refresh, but must not restart the board's expiry timer.
+        const existing = snapshots.pendingFor(config) ?? (force ? snapshots.currentFor(config) : null);
+        const board = await (existing ?? snapshots.get(run, config.cacheMs, false));
         ensureCurrent(run);
         retired.signal.throwIfAborted();
         const current = AbortSignal.any([run.signal, retired.signal]);
@@ -352,11 +355,12 @@ export default async function plugin(bb: BbPluginApi) {
         ensureCurrent(run);
         const failed = result.failed + links.failed;
         const incompleteAncestry = !index || board.truncated || board.unavailable.includes("children");
-        const groups = groupPrs(result.rows, limit, days);
+        // Only the reserved slot in a group can expire before a lower-ranked candidate.
+        const groups = groupPrs(result.rows, limit + 1, days);
         const state = result.stale ? "stale" : failed && !result.read ? "error"
           : failed || incompleteAncestry || links.truncated ? "partial" : "ok";
         previous = {
-          ...groups, state, failed, days, incompleteAncestry, truncated: links.truncated, retryAt: result.retryAt,
+          ...groups, state, failed, malformed: links.malformed, days, incompleteAncestry, truncated: links.truncated, retryAt: result.retryAt,
           fetchedAt: result.stale ? previous?.fetchedAt ?? null : state === "error" ? null : Date.now(),
         };
         return previous;

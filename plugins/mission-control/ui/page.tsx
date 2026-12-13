@@ -170,6 +170,9 @@ export function MissionControlPage() {
   const usage = useUsage();
   const disk = useDisk();
   const now = useNow();
+  // Ask the server to refill expired slots from its cached candidates.
+  const expired = prs.data && [...prs.data.active, ...prs.data.merged].some(row => row.at < now - prs.data!.days * 86_400_000);
+  useEffect(() => { if (expired) void prs.refetch(); }, [expired]);
   const links = useTasksLinks();
   const tasksHref = links.tasks;
   // The card open in the modal: a copy of its board entry, so it stays open after a reply takes it off the board.
