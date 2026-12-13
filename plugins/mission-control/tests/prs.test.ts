@@ -189,6 +189,9 @@ test("a late secondary limit keeps skipped rows and backs off across successful 
   const fetch = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
     const first = JSON.parse(String(init.body)).variables.n0;
     if (limited && first === 21) return Response.json({}, { status: 429 });
+    if (!limited && first === 41 && clock > now) {
+      return Response.json({ data: { p0: null }, errors: [{ path: ["p0"], type: "NOT_FOUND" }] });
+    }
     return Response.json({ data: Object.fromEntries(targets.slice(0, 20).map((_, i) => ["p" + i, { pullRequest: pr }])) });
   });
   const good = await github.read("example", targets, signal, null);
@@ -208,7 +211,10 @@ test("a late secondary limit keeps skipped rows and backs off across successful 
     clock += delay;
   }
   limited = false;
-  assert.equal((await load()).retryAt, null);
+  const recovered = await load();
+  assert.equal(recovered.retryAt, null);
+  assert.equal(recovered.failed, 1);
+  assert.equal(recovered.read, 40);
   limited = true;
   assert.equal((await load()).retryAt, clock + 60_000);
 });

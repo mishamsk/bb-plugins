@@ -75,7 +75,6 @@ export class GithubReads {
       signal.throwIfAborted();
       if (this.retryAt > Date.now()) {
         targets.slice(offset).forEach(keep);
-        hitLimit = true;
         break;
       }
       const batch = targets.slice(offset, offset + 20);
@@ -143,8 +142,9 @@ export class GithubReads {
           review: affected.some(error => error.path?.includes("reviewDecision")) ? "UNKNOWN" : pr.reviewDecision ?? null,
         });
       }
+      // A completed pass can include individual PRs that are missing or inaccessible.
+      if (!hitLimit && offset + batch.length === targets.length) this.delay = 60_000;
     }
-    if (!hitLimit && targets.length && read === targets.length) this.delay = 60_000;
     return { rows, failed, read, stale, retryAt: this.retryAt > Date.now() ? this.retryAt : null };
   }
 }
