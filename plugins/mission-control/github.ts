@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { PrRow, PrStatus } from "./contract.ts";
 import { ExecutableMissingError, resolveExecutable, runProcess, type ExecResult } from "./exec.ts";
@@ -9,17 +10,38 @@ export type GhExec = (args: string[], signal: AbortSignal) => Promise<ExecResult
 /** Homebrew's install locations, used when a bare `gh` is not on the bb server's PATH. */
 const GH_FALLBACKS = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"];
 const TIMEOUT_MS = 12_000;
+const CREDENTIAL_TIMEOUT_MS = 5_000;
 
 /**
  * Run the configured `gh` with the bb server's own login. It never prompts, and its diagnostics
  * are never shown: they can echo request details or credentials, so callers keep only the outcome.
  */
-export function ghExec(executable: string): GhExec {
+export function ghExec(executable: string, timeoutMs = TIMEOUT_MS): GhExec {
   return (args, signal) => {
     const env: NodeJS.ProcessEnv = { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1", GH_PAGER: "cat" };
     delete env.GH_DEBUG;
-    return runProcess(resolveExecutable(executable, GH_FALLBACKS, env.PATH), args, { env, timeoutMs: TIMEOUT_MS, signal, maxBytes: 4 * 1024 * 1024 });
+    return runProcess(resolveExecutable(executable, GH_FALLBACKS, env.PATH), args, { env, timeoutMs, signal, maxBytes: 4 * 1024 * 1024 });
   };
+}
+
+/** Which github.com login gh uses: a fingerprint of its token, or the setup step it is missing. */
+export type GhCredential = { fingerprint: string } | { setup: GhSetup };
+
+/**
+ * Fingerprint gh's github.com token, so cached rows and backoff belong to one login. The token is
+ * hashed in memory and dropped; it is never stored, logged or returned. Any failure reads as no login.
+ */
+export async function ghCredential(executable: string, signal: AbortSignal, exec = ghExec(executable, CREDENTIAL_TIMEOUT_MS)): Promise<GhCredential> {
+  let result: ExecResult;
+  try {
+    result = await exec(["auth", "token", "--hostname", "github.com"], signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    return { setup: error instanceof ExecutableMissingError ? "missing" : "login" };
+  }
+  const token = result.stdout.trim();
+  if (result.code !== 0 || result.timedOut || result.truncated || !token) return { setup: "login" };
+  return { fingerprint: createHash("sha256").update(token).digest("hex") };
 }
 
 /** The query and its arguments. Values are passed as typed fields, never spliced into the query. */
@@ -92,7 +114,7 @@ const pull = z.object({ pullRequest: z.object({
 export type GhSetup = "missing" | "login";
 export type GithubRead = { rows: PrRow[]; failed: number; read: number; stale: boolean; retryAt: number | null; setup?: GhSetup };
 
-/** Retained per gh executable so even an explicit refresh respects GitHub's backoff. */
+/** Retained per gh executable and login so even an explicit refresh respects GitHub's backoff. */
 export class GithubReads {
   retryAt = 0;
   private delay = 60_000;

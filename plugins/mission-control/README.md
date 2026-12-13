@@ -247,11 +247,15 @@ passed as separate fields, and a 12-second limit on each run. It reads the
 HTTP status and rate-limit headers from `--include` to respect rate limits and
 back off. A timeout or network error can show dimmed cached rows with their
 age; Retry refreshes PRs. The widget reports incomplete results and hides
-inaccessible rows. When `gh` is missing the widget says to install it on the
-bb server; when it is not logged in (exit 4, or a 401), it says to run
-`gh auth login` there, and shows no earlier rows. `gh`'s own error output is
-never shown, as it can echo request details. These states appear once Kata
-links at least one PR.
+inaccessible rows. Before each read the server runs
+`gh auth token --hostname github.com` (5-second limit) and keeps only a
+SHA-256 fingerprint of the token in memory; the token itself is never stored,
+logged or returned. Cached rows and rate-limit backoff belong to that login:
+after an account switch they start over. When `gh` is missing the widget says
+to install it on the bb server; when it is not logged in (the token read
+fails, `gh` exits 4, or GitHub answers 401), it says to run `gh auth login`
+there and drops earlier rows and backoff. `gh`'s own error output is never
+shown, as it can echo request details.
 
 ## Settings
 

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type { PrRow, PrStatus } from "../contract.ts";
 import type { ExecResult } from "../exec.ts";
-import { GithubReads } from "../github.ts";
+import { ghCredential, GithubReads } from "../github.ts";
 import { issueSchema } from "../kata.ts";
 import { emptyPrs, groupPrs, linkedPrs, parsePr } from "../prs.ts";
 import plugin from "../server.ts";
@@ -21,15 +21,20 @@ const pr = { state: "OPEN", title: "Improve search", isDraft: true, updatedAt: d
 const fakeKata = fileURLToPath(new URL("./fixtures/fake-kata.mjs", import.meta.url));
 const fakeGh = fileURLToPath(new URL("./fixtures/fake-gh.mjs", import.meta.url));
 
-/** A fake gh's directory: `respond` sets its reply, `calls` lists each run's arguments. */
+/**
+ * A fake gh's directory: `respond` sets its reply, `login` its token (null logs out), and `calls`
+ * lists each API run's arguments. It starts logged in.
+ */
 function fakeGhDir(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "mission-gh-"));
   process.env.FAKE_GH_DIR = dir;
   t.after(() => { delete process.env.FAKE_GH_DIR; rmSync(dir, { recursive: true, force: true }); });
-  const log = join(dir, "calls.log");
+  const log = join(dir, "calls.log"), token = join(dir, "token");
+  writeFileSync(token, "gho_fictionalDefault");
   return {
     dir,
     respond: (reply: object) => writeFileSync(join(dir, "reply.json"), JSON.stringify(reply)),
+    login: (value: string | null) => value === null ? rmSync(token, { force: true }) : writeFileSync(token, value),
     calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]) : [],
   };
 }
@@ -144,6 +149,73 @@ test("prStatus reads gh with typed fields, keeps rows through transient failures
   assert.equal(empty.state, "ok");
   assert.equal(empty.malformed, 1);
   assert.deepEqual(empty.active, []);
+});
+
+test("a gh logout or account switch drops cached rows and backoff", async t => {
+  const gh = fakeGhDir(t);
+  gh.login("gho_fictionalAccountOne");
+  const { bb, harness } = createFakePluginHost({ pluginId: "mission-control", settings: {
+    project: "acme", laneKey: "lane", laneNowValue: "now", kataServer: "https://kata.example",
+    kataExecutable: fakeKata, ghExecutable: fakeGh,
+  } });
+  await plugin(bb);
+  t.after(() => harness.lifecycle.dispose());
+  const seen: PrStatus[] = [];
+  const load = async () => {
+    const value = await harness.behavior.callRpc("prStatus", { refresh: true }) as PrStatus;
+    seen.push(value);
+    return value;
+  };
+  const titled = (title: string) => ({ status: 200, body: { data: { p0: { pullRequest: { ...pr, title } }, p1: { pullRequest: { ...pr, title } } } } });
+  const backOff = async (title: string) => {
+    gh.respond(titled(title));
+    assert.equal((await load()).active[0].title, title);
+    gh.respond({ status: 429, headers: { "Retry-After": "1800" }, body: {} });
+    const kept = await load();
+    assert.deepEqual([kept.state, kept.active[0].title], ["stale", title]);
+    const calls = gh.calls().length;
+    assert.equal((await load()).active[0].title, title);
+    assert.equal(gh.calls().length, calls);
+  };
+  /** A failed read after the change shows none of the earlier rows, as gh is asked again. */
+  const freshRead = async () => {
+    gh.respond({ status: 502 });
+    const calls = gh.calls().length;
+    const fresh = await load();
+    assert.equal(gh.calls().length, calls + 1);
+    assert.deepEqual([fresh.state, fresh.active, fresh.merged], ["error", [], []]);
+  };
+  await backOff("Private plan");
+  // Logged out during backoff: the login step, without the earlier rows, and gh is not asked.
+  gh.login(null);
+  const calls = gh.calls().length;
+  const out = await load();
+  assert.deepEqual([out.state, out.setup, out.active, out.merged], ["setup", "login", [], []]);
+  assert.equal(gh.calls().length, calls);
+  gh.login("gho_fictionalAccountOne");
+  await freshRead();
+  // Another account during backoff starts over too.
+  await backOff("Private plan");
+  gh.login("gho_fictionalAccountTwo");
+  await freshRead();
+  gh.respond(titled("Second account plan"));
+  assert.equal((await load()).active[0].title, "Second account plan");
+  assert.doesNotMatch(JSON.stringify(seen), /gho_/);
+});
+
+test("gh's token is fingerprinted and never returned, and a failing token read is no login", async () => {
+  const token = "gho_fictionalSecret";
+  const reply = (result: Partial<ExecResult>) => async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, truncated: false, ...result });
+  const answers = await Promise.all([
+    ghCredential("gh", signal, reply({ stdout: `${token}\n` })),
+    ghCredential("gh", signal, reply({ code: 1, stdout: token, stderr: `bad token ${token}` })),
+    ghCredential("gh", signal, reply({ stdout: token, timedOut: true })),
+    ghCredential("gh", signal, reply({ stdout: "\n" })),
+    ghCredential("gh", signal, async () => { throw new Error(`failed with ${token}`); }),
+  ]);
+  assert.match((answers[0] as { fingerprint: string }).fingerprint, /^[0-9a-f]{64}$/);
+  assert.deepEqual(answers.slice(1), Array(4).fill({ setup: "login" }));
+  assert.doesNotMatch(JSON.stringify(answers), /fictionalSecret/);
 });
 
 test("serial alias batches preserve partial fields, skip closed PRs and respect backoff", async () => {

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.1
+
+Author: @mishamsk
+
+- Cached pull requests and rate-limit backoff now belong to the `gh` login that
+  read them. Before each read the server fingerprints
+  `gh auth token --hostname github.com` (SHA-256, in memory only; the token is
+  never stored, logged or returned). After `gh auth logout` the widget says to
+  run `gh auth login` and shows none of the earlier rows, even during a
+  backoff; after an account switch, rows and backoff start over. A failing
+  token read counts as no login.
+
 ## 0.10.0
 
 Author: @mishamsk

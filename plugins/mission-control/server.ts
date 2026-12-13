@@ -5,7 +5,7 @@ import type { DiskCollector } from "./disk/collector.ts";
 import { RexDyskCollector, RexSessions } from "./disk/rex-dysk.ts";
 import { mapLimit } from "./exec.ts";
 import { KataClient, KataConnections, KataError, type KataList, type KataShow } from "./kata.ts";
-import { ghExec, GithubReads } from "./github.ts";
+import { ghCredential, ghExec, GithubReads, type GhCredential } from "./github.ts";
 import { emptyPrs, groupPrs, linkedPrs } from "./prs.ts";
 import { buildBoard, initiativeIndex, isExcluded, type AttentionHits } from "./model.ts";
 import { missingKataSettings, parseConfig, settingsDescriptors, type Config, type DiskMachine } from "./settings.ts";
@@ -322,7 +322,7 @@ export default async function plugin(bb: BbPluginApi) {
     });
   }
 
-  // Keep private rows in memory only. A changed gh executable retires the entire loader,
+  // Keep private rows in memory only. A changed gh executable or login retires the entire loader,
   // including its in-flight reads, without disturbing the board or its persisted snapshot.
   function prLoader(scope: string, executable: string) {
     const retired = new AbortController();
@@ -374,9 +374,29 @@ export default async function plugin(bb: BbPluginApi) {
     return { scope, loader, dispose() { retired.abort(new Superseded()); loader.dispose(); } };
   }
   let prs: ReturnType<typeof prLoader> | undefined;
+  // Concurrent calls share one `gh auth token` run per executable.
+  let credentialRead: { executable: string; promise: Promise<GhCredential> } | null = null;
+  function credentialOf(executable: string): Promise<GhCredential> {
+    if (credentialRead?.executable !== executable) {
+      const promise = ghCredential(executable, lifetime.signal)
+        .finally(() => { if (credentialRead?.promise === promise) credentialRead = null; });
+      credentialRead = { executable, promise };
+    }
+    return credentialRead.promise;
+  }
   const prStatus = (refresh: boolean) => withRun(async run => {
     const { config } = run;
-    const scope = hash([kataScope(config), config.prs]);
+    // The login is part of the scope: another account, or none, never sees the rows or backoff
+    // of the last one. Without gh or its login, the loader is dropped with its rows and backoff.
+    const credential = config.prs.executable ? await credentialOf(config.prs.executable) : null;
+    ensureCurrent(run);
+    if (credential && "setup" in credential) {
+      prs?.dispose();
+      prs = undefined;
+      if (refresh) invalidate([tags.prs]);
+      return { ...emptyPrs(config.prs.days, "setup"), setup: credential.setup };
+    }
+    const scope = hash([kataScope(config), config.prs, credential?.fingerprint ?? null]);
     if (prs?.scope !== scope) {
       prs?.dispose();
       prs = prLoader(scope, config.prs.executable);
