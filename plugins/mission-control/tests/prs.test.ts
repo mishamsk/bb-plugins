@@ -1,14 +1,14 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type { PrRow, PrStatus } from "../contract.ts";
-import { GithubReads, readToken } from "../github.ts";
+import type { ExecResult } from "../exec.ts";
+import { GithubReads } from "../github.ts";
 import { issueSchema } from "../kata.ts";
-import { parseConfig } from "../settings.ts";
 import { emptyPrs, groupPrs, linkedPrs, parsePr } from "../prs.ts";
 import plugin from "../server.ts";
 
@@ -18,6 +18,30 @@ const now = Date.now();
 const date = new Date(now).toISOString();
 const pr = { state: "OPEN", title: "Improve search", isDraft: true, updatedAt: date, reviewDecision: "APPROVED",
   commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] } };
+const fakeKata = fileURLToPath(new URL("./fixtures/fake-kata.mjs", import.meta.url));
+const fakeGh = fileURLToPath(new URL("./fixtures/fake-gh.mjs", import.meta.url));
+
+/** A fake gh's directory: `respond` sets its reply, `calls` lists each run's arguments. */
+function fakeGhDir(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "mission-gh-"));
+  process.env.FAKE_GH_DIR = dir;
+  t.after(() => { delete process.env.FAKE_GH_DIR; rmSync(dir, { recursive: true, force: true }); });
+  const log = join(dir, "calls.log");
+  return {
+    dir,
+    respond: (reply: object) => writeFileSync(join(dir, "reply.json"), JSON.stringify(reply)),
+    calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]) : [],
+  };
+}
+
+/** The typed GraphQL fields in gh's arguments, as "-f name=value", leaving out the query. */
+const fields = (args: string[]) => args.flatMap((arg, i) => (arg === "-f" || arg === "-F") && !args[i + 1]!.startsWith("query=") ? [`${arg} ${args[i + 1]}`] : []);
+
+/** What `gh api graphql --include` prints for a response. */
+const included = (status: number, body: unknown, headers: Record<string, string> = {}): ExecResult => ({
+  code: status === 200 ? 0 : 1, timedOut: false, truncated: false, stderr: "",
+  stdout: `HTTP/2.0 ${status} Fake\n${Object.entries(headers).map(([name, value]) => `${name}: ${value}\n`).join("")}\n${JSON.stringify(body)}`,
+});
 
 test("merge both metadata reads before capping by most recent update", async () => {
   for (const invalid of [url + "0", url + "1/files", url + "1?x", url.replace("https", "http") + "1",
@@ -49,38 +73,26 @@ test("reserve a slot per group, prefer Active for one slot and expire cached row
   assert.deepEqual(groupPrs(rows, 10, 1, now + 86_400_000), { active: [], merged: [] });
 });
 
-test("prStatus shares board ancestry, reads dotenv on rotation, retains only authorized rows", async t => {
-  const dir = mkdtempSync(join(tmpdir(), "mission-pr-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = join(dir, "token.env");
-  const config = parseConfig({ githubTokenEnvFile: file }).prs;
-  assert.equal(await readToken({ ...config, file: dir }), null);
-  assert.equal(await readToken(config), null);
-  writeFileSync(file, "OTHER=fictional\n");
-  assert.equal(await readToken(config), null);
-  const log = join(dir, "kata.log"), down = join(dir, "down"), invalid = join(dir, "invalid");
+test("prStatus reads gh with typed fields, keeps rows through transient failures and drops them without gh or its login", async t => {
+  const gh = fakeGhDir(t);
+  const log = join(gh.dir, "kata.log"), down = join(gh.dir, "down"), invalid = join(gh.dir, "invalid");
   const { bb, harness } = createFakePluginHost({ pluginId: "mission-control", settings: {
     kataEnv: `FAKE_KATA_LOG=${log};FAKE_KATA_DOWN_FILE=${down};FAKE_PR_INVALID=${invalid}`,
     project: "acme", laneKey: "lane", laneNowValue: "now", kataServer: "https://kata.example",
-    kataExecutable: fileURLToPath(new URL("./fixtures/fake-kata.mjs", import.meta.url)), githubTokenEnvFile: file,
+    kataExecutable: fakeKata, ghExecutable: "",
   } });
   await plugin(bb);
   t.after(() => harness.lifecycle.dispose());
   const load = (refresh = false) => harness.behavior.callRpc("prStatus", { refresh }) as Promise<PrStatus>;
-  assert.equal((await load()).setupVariable, "GITHUB_TOKEN");
-  writeFileSync(file, "OTHER=ignored\nexport GITHUB_TOKEN='fictional' # test\n");
-  let mode = "ok";
-  const calls: RequestInit[] = [];
-  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
-    calls.push(init);
-    if (mode === "502" || mode === "504") return Response.json({}, { status: Number(mode) });
-    if (mode === "timeout") throw new DOMException("fictional", "TimeoutError");
-    if (mode === "denied") return Response.json({ message: "fictional" }, { status: 403 });
-    return Response.json({ data: {
-      p0: { pullRequest: pr },
-      p1: { pullRequest: { ...pr, state: "MERGED", mergedAt: date, updatedAt: "2000-01-01T00:00:00Z" } },
-    } });
-  });
+  assert.equal((await load()).setup, "off");
+  await harness.behavior.setSettings({ ghExecutable: join(gh.dir, "missing-gh") });
+  assert.equal((await load()).setup, "missing");
+  await harness.behavior.setSettings({ ghExecutable: fakeGh });
+  const ok = { status: 200, body: { data: {
+    p0: { pullRequest: pr },
+    p1: { pullRequest: { ...pr, state: "MERGED", mergedAt: date, updatedAt: "2000-01-01T00:00:00Z" } },
+  } } };
+  gh.respond(ok);
   const [first, shared] = await Promise.all([load(), load()]);
   assert.deepEqual(first, shared);
   assert.equal(first.state, "ok");
@@ -90,18 +102,22 @@ test("prStatus shares board ancestry, reads dotenv on rotation, retains only aut
   assert.deepEqual(first.active[0].issues.map(i => i.initiative?.ref ?? null), ["acme#alpha", null]);
   assert.equal(first.merged[0].at, now);
   await load();
-  assert.equal(calls.length, 1);
-  assert.deepEqual(JSON.parse(String(calls[0].body)).variables, { o0: "example", r0: "widget", n0: 1, o1: "example", r1: "widget", n1: 2 });
+  assert.equal(gh.calls().length, 1);
+  const [args] = gh.calls();
+  assert.deepEqual(args.slice(0, 5), ["api", "graphql", "--hostname", "github.com", "--include"]);
+  assert.deepEqual(fields(args), ["-f o0=example", "-f r0=widget", "-F n0=1", "-f o1=example", "-f r1=widget", "-F n1=2"]);
   const beforeRetry = readFileSync(log, "utf8");
-  mode = "timeout";
+  // A network error prints no HTTP response, only a diagnostic that is never shown.
+  gh.respond({ code: 1, stderr: 'Post "https://api.github.com/graphql": i/o timeout token=gho_fictional\n' });
   const stale = await load(true);
   assert.equal(stale.state, "stale");
   assert.equal(stale.fetchedAt, first.fetchedAt);
   const extra = readFileSync(log, "utf8").slice(beforeRetry.length).trim().split("\n");
   assert.equal(extra.length, 2);
   assert.ok(extra.every(line => /work\.pr_url|pr\.urls/.test(line)));
-  for (mode of ["502", "504", "kata"]) {
+  for (const mode of ["502", "504", "kata"]) {
     if (mode === "kata") writeFileSync(down, "");
+    else gh.respond({ status: Number(mode) });
     const kept = await load(true);
     assert.equal(kept.state, "stale");
     assert.equal(kept.fetchedAt, first.fetchedAt);
@@ -109,63 +125,61 @@ test("prStatus shares board ancestry, reads dotenv on rotation, retains only aut
     assert.deepEqual(kept.merged, first.merged);
   }
   rmSync(down);
-  mode = "denied";
+  gh.respond({ status: 403, body: { message: "fictional" }, stderr: "gh: fictional (HTTP 403)\n" });
   const denied = await load(true);
   assert.equal(denied.state, "error");
   assert.deepEqual(denied.active, []);
   assert.doesNotMatch(JSON.stringify([first, stale, denied]), /fictional/);
-  mode = "ok";
-  writeFileSync(file, "GITHUB_TOKEN=rotated\n");
-  assert.equal((await load()).state, "ok");
-  assert.equal(new Headers(calls.at(-1)?.headers).get("Authorization"), "Bearer rotated");
+  gh.respond(ok);
+  assert.equal((await load(true)).state, "ok");
+  // Without a login (gh exits 4, or GitHub answers 401), no earlier rows are shown.
+  for (const reply of [{ code: 4, stderr: "To get started with GitHub CLI, please run:  gh auth login\n" }, { status: 401, body: { message: "Bad credentials" } }]) {
+    gh.respond(reply);
+    const login = await load(true);
+    assert.deepEqual([login.state, login.setup, login.active, login.merged], ["setup", "login", [], []]);
+  }
+  gh.respond(ok);
   writeFileSync(invalid, "");
   const empty = await load(true);
   assert.equal(empty.state, "ok");
   assert.equal(empty.malformed, 1);
   assert.deepEqual(empty.active, []);
-  writeFileSync(file, "");
-  assert.equal((await load()).state, "setup");
 });
 
-test("serial alias batches preserve partial fields, skip closed PRs and respect backoff", async t => {
-  const github = new GithubReads();
+test("serial alias batches preserve partial fields, skip closed PRs and respect backoff", async () => {
   const targets = Array.from({ length: 21 }, (_, i) => parsePr(url + (i + 1))!);
   let calls = 0;
-  t.mock.method(globalThis, "fetch", async () => {
-    if (++calls === 2) return Response.json({}, { status: 429, headers: { "Retry-After": "120" } });
+  const github = new GithubReads(async () => {
+    if (++calls === 2) return included(429, {}, { "Retry-After": "120" });
     const data = Object.fromEntries(targets.slice(0, 20).map((_, i) => ["p" + i, { pullRequest: { ...pr, state: "CLOSED" } }]));
-    return Response.json({ data: { ...data, p0: { pullRequest: { ...pr, commits: null } }, p1: null },
+    return included(200, { data: { ...data, p0: { pullRequest: { ...pr, commits: null } }, p1: null },
       errors: [{ path: ["p0", "pullRequest", "commits"], message: "private" }, { path: ["p1"], type: "NOT_FOUND" }] });
   });
-  const result = await github.read("fictional", targets, signal, null);
+  const result = await github.read(targets, signal, null);
   assert.equal(result.rows.length, 1);
   assert.equal(result.failed, 2);
   assert.equal(result.rows[0].checks, null);
   assert.equal(result.rows[0].review, "APPROVED");
   assert.ok(result.retryAt && result.retryAt >= now + 120_000);
-  await github.read("fictional", targets, signal, null);
+  await github.read(targets, signal, null);
   assert.equal(calls, 2);
 });
 
 test("one reserved row expires and the RPC fills its slot without fetching again", async t => {
-  const dir = mkdtempSync(join(tmpdir(), "mission-window-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = join(dir, "token.env");
-  writeFileSync(file, "GITHUB_TOKEN=example");
+  const gh = fakeGhDir(t);
   const { bb, harness } = createFakePluginHost({ pluginId: "mission-control", settings: {
     project: "acme", laneKey: "lane", laneNowValue: "now", kataServer: "https://kata.example",
-    kataExecutable: fileURLToPath(new URL("./fixtures/fake-kata.mjs", import.meta.url)), githubTokenEnvFile: file,
-    prLimit: 1, prMaxAgeDays: 1,
+    kataExecutable: fakeKata, ghExecutable: fakeGh, prLimit: 1, prMaxAgeDays: 1,
   } });
   await plugin(bb);
   t.after(() => harness.lifecycle.dispose());
   let clock = now;
   t.mock.method(Date, "now", () => clock);
-  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ data: {
+  gh.respond({ status: 200, body: { data: {
     p0: { pullRequest: { ...pr, updatedAt: new Date(now - 86_399_000).toISOString(), reviewDecision: null } },
     p1: { pullRequest: { ...pr, state: "MERGED", mergedAt: date, reviewDecision: null } },
   }, errors: [{ path: ["p0", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup"] },
-    { path: ["p1", "pullRequest", "reviewDecision"] }] }));
+    { path: ["p1", "pullRequest", "reviewDecision"] }] } });
   const load = () => harness.behavior.callRpc("prStatus", null) as Promise<PrStatus>;
   const first = await load();
   assert.equal(first.state, "ok");
@@ -178,36 +192,34 @@ test("one reserved row expires and the RPC fills its slot without fetching again
   assert.equal(next.active.length, 0);
   assert.equal(next.merged[0].review, "UNKNOWN");
   assert.equal(next.merged[0].checks, "SUCCESS");
-  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(gh.calls().length, 1);
 });
 
 test("a late secondary limit keeps skipped rows and backs off across successful first batches", async t => {
-  const github = new GithubReads();
   const targets = Array.from({ length: 41 }, (_, i) => parsePr(url + (i + 1))!);
-  let clock = now, limited = false;
+  let clock = now, limited = false, calls = 0;
   t.mock.method(Date, "now", () => clock);
-  const fetch = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
-    const first = JSON.parse(String(init.body)).variables.n0;
-    if (limited && first === 21) return Response.json({}, { status: 429 });
-    if (!limited && first === 41 && clock > now) {
-      return Response.json({ data: { p0: null }, errors: [{ path: ["p0"], type: "NOT_FOUND" }] });
-    }
-    return Response.json({ data: Object.fromEntries(targets.slice(0, 20).map((_, i) => ["p" + i, { pullRequest: pr }])) });
+  const github = new GithubReads(async args => {
+    calls++;
+    const first = fields(args).find(field => field.startsWith("-F n0="));
+    if (limited && first === "-F n0=21") return included(429, {});
+    if (!limited && first === "-F n0=41" && clock > now) return included(200, { data: { p0: null }, errors: [{ path: ["p0"], type: "NOT_FOUND" }] });
+    return included(200, { data: Object.fromEntries(targets.slice(0, 20).map((_, i) => ["p" + i, { pullRequest: pr }])) });
   });
-  const good = await github.read("example", targets, signal, null);
+  const good = await github.read(targets, signal, null);
   const cached = { ...emptyPrs(7, "ok"), active: good.rows, fetchedAt: now };
-  const load = () => github.read("example", targets, signal, cached);
+  const load = () => github.read(targets, signal, cached);
   limited = true;
   for (const delay of [60_000, 120_000]) {
     const result = await load();
     assert.equal(result.retryAt, clock + delay);
     assert.equal(result.stale, true);
     assert.deepEqual(result.rows, good.rows);
-    const count = fetch.mock.callCount();
+    const count = calls;
     const skipped = await load();
     assert.deepEqual(skipped.rows, good.rows);
     assert.equal(skipped.stale, true);
-    assert.equal(fetch.mock.callCount(), count);
+    assert.equal(calls, count);
     clock += delay;
   }
   limited = false;

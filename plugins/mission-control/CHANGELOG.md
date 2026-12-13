@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.10.0
+
+Author: @mishamsk
+
+- Pull requests are read through the GitHub CLI on the bb server host, with its
+  own `gh auth login`, instead of a token in a dotenv file. The new
+  `ghExecutable` setting (default `gh`, or an absolute path) replaces
+  `githubTokenEnvFile` and `githubTokenEnvVar`; an empty value turns pull
+  requests off. The widget says to install `gh` on the bb server when it is
+  missing, and to run `gh auth login` there when it is not logged in. Batching,
+  rate-limit backoff and cached rows are unchanged. `prStatus` reports the
+  setup step as `setup` (`off`, `missing` or `login`) instead of
+  `setupVariable`. See [Connect GitHub](README.md#connect-github).
+
 ## 0.9.0
 
 - Add Active and Merged pull requests between the board and Usage. The new

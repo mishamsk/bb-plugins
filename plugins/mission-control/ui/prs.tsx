@@ -10,6 +10,12 @@ const reviews: Record<string, string> = {
   APPROVED: "Approved", CHANGES_REQUESTED: "Changes requested", REVIEW_REQUIRED: "Review required",
 };
 
+const setupHints: Record<NonNullable<PrStatus["setup"]>, string> = {
+  off: "Set gh executable in Mission control settings.",
+  missing: "Install gh on the bb server, or set gh executable to its absolute path.",
+  login: "Run gh auth login on the bb server.",
+};
+
 function KataLink({ item, href, title }: { item: PrRow["issues"][number]["item"]; href: RefLink; title?: boolean }) {
   const label = title && item.title || item.ref;
   const style = "underline decoration-muted-foreground/40 underline-offset-2 hover:text-foreground";
@@ -49,9 +55,7 @@ export function PrPanel({ data, error, now, tasks, item, onRetry }: {
   return <section aria-label="Pull requests">
     <SectionLabel aside={data && data.state !== "setup" ? `Last ${data.days}d` : null}>Pull requests</SectionLabel>
     {data?.state === "setup" && !error
-      ? <Panel className="px-4 py-3 text-xs text-muted-foreground"><strong>Connect GitHub</strong> · {data.setupVariable
-        ? `Can't read a usable ${data.setupVariable} from the GitHub token file.`
-        : "Set GitHub token file in Mission control settings."}</Panel>
+      ? <Panel className="px-4 py-3 text-xs text-muted-foreground"><strong>Connect GitHub</strong> · {setupHints[data.setup ?? "off"]}</Panel>
       : !data && !error ? <Panel><SkeletonRows rows={2} /></Panel> : <>
         {unavailable || stale || data?.state === "partial" || data?.malformed || wait ? <div role="status" className="mb-2 px-1 text-xs text-warning-text">
           {unavailable ? "Pull requests unavailable. " : stale ? `Showing data from ${ago(data?.fetchedAt, now)}. ` : null}

@@ -5,7 +5,7 @@ import type { DiskCollector } from "./disk/collector.ts";
 import { RexDyskCollector, RexSessions } from "./disk/rex-dysk.ts";
 import { mapLimit } from "./exec.ts";
 import { KataClient, KataConnections, KataError, type KataList, type KataShow } from "./kata.ts";
-import { GithubReads, readToken } from "./github.ts";
+import { ghExec, GithubReads } from "./github.ts";
 import { emptyPrs, groupPrs, linkedPrs } from "./prs.ts";
 import { buildBoard, initiativeIndex, isExcluded, type AttentionHits } from "./model.ts";
 import { missingKataSettings, parseConfig, settingsDescriptors, type Config, type DiskMachine } from "./settings.ts";
@@ -322,11 +322,11 @@ export default async function plugin(bb: BbPluginApi) {
     });
   }
 
-  // Keep private rows in memory only. A changed or removed token retires the entire loader,
+  // Keep private rows in memory only. A changed gh executable retires the entire loader,
   // including its in-flight reads, without disturbing the board or its persisted snapshot.
-  function prLoader(scope: string, token: string | null) {
+  function prLoader(scope: string, executable: string) {
     const retired = new AbortController();
-    const github = new GithubReads();
+    const github = new GithubReads(ghExec(executable));
     let previous: PrStatus | null = null;
     const loader = cachedLoader<PrStatus>({
       scopeOf: () => scope, isCurrent: (run): boolean => isCurrent(run) && prs?.loader === loader,
@@ -334,7 +334,7 @@ export default async function plugin(bb: BbPluginApi) {
       load: async (force, run) => {
         const { config } = run;
         const { days, limit } = config.prs;
-        if (!token) return { ...emptyPrs(days, "setup"), ...(config.prs.file ? { setupVariable: config.prs.variable } : {}) };
+        if (!executable) return { ...emptyPrs(days, "setup"), setup: "off" };
         if (missingKataSettings(config).length) return emptyPrs(days, "error");
         retired.signal.throwIfAborted();
         // Retry can join a header refresh, but must not restart the board's expiry timer.
@@ -351,8 +351,13 @@ export default async function plugin(bb: BbPluginApi) {
         retired.signal.throwIfAborted();
         if (!links) return previous?.fetchedAt && (previous.active.length || previous.merged.length)
           ? { ...previous, state: "stale", failed: 1 } : emptyPrs(days, "error");
-        const result = await github.read(token, links.targets, current, previous);
+        const result = await github.read(links.targets, current, previous);
         ensureCurrent(run);
+        // Without gh or its login, no earlier rows are shown.
+        if (result.setup) {
+          previous = null;
+          return { ...emptyPrs(days, "setup"), setup: result.setup };
+        }
         const failed = result.failed + links.failed;
         const incompleteAncestry = !index || board.truncated || board.unavailable.includes("children");
         // Only the reserved slot in a group can expire before a lower-ranked candidate.
@@ -371,18 +376,15 @@ export default async function plugin(bb: BbPluginApi) {
   let prs: ReturnType<typeof prLoader> | undefined;
   const prStatus = (refresh: boolean) => withRun(async run => {
     const { config } = run;
-    const token = await readToken(config.prs);
-    ensureCurrent(run);
-    const scope = hash([kataScope(config), config.prs, token]);
+    const scope = hash([kataScope(config), config.prs]);
     if (prs?.scope !== scope) {
       prs?.dispose();
-      prs = prLoader(scope, token);
+      prs = prLoader(scope, config.prs.executable);
     }
     const current = prs;
     const value = await current.loader.get(run, config.cacheMs, refresh);
     ensureCurrent(run);
-    const latest = await readToken(config.prs);
-    if (current !== prs || token !== latest) throw new Superseded();
+    if (current !== prs) throw new Superseded();
     ensureCurrent(run);
     if (refresh) invalidate([tags.prs]);
     const groups = groupPrs([...value.active, ...value.merged], config.prs.limit, value.days);

@@ -1,33 +1,35 @@
-import { readFile, stat } from "node:fs/promises";
-import { isAbsolute } from "node:path";
 import { z } from "zod";
 import type { PrRow, PrStatus } from "./contract.ts";
+import { ExecutableMissingError, resolveExecutable, runProcess, type ExecResult } from "./exec.ts";
 import type { PrTarget } from "./prs.ts";
-import type { Config } from "./settings.ts";
 
-// Read only the requested assignment. Never evaluate shell syntax or surface file errors.
-export async function readToken({ file, variable }: Config["prs"]): Promise<string | null> {
-  if (!isAbsolute(file) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(variable)) return null;
-  try {
-    const info = await stat(file);
-    if (!info.isFile() || info.size > 1024 * 1024) return null;
-    const assignment = new RegExp(`^\\s*(?:export\\s+)?${variable}\\s*=\\s*(["']?)([A-Za-z0-9_.-]+)\\1\\s*(?:#.*)?$`);
-    for (const line of (await readFile(file, "utf8")).split(/\r?\n/)) {
-      const match = assignment.exec(line);
-      if (match) return match[2];
-    }
-  } catch { /* A missing or unreadable file is a setup state. */ }
-  return null;
+/** Runs `gh` with the given arguments. Rejects with ExecutableMissingError when gh cannot start. */
+export type GhExec = (args: string[], signal: AbortSignal) => Promise<ExecResult>;
+
+/** Homebrew's install locations, used when a bare `gh` is not on the bb server's PATH. */
+const GH_FALLBACKS = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"];
+const TIMEOUT_MS = 12_000;
+
+/**
+ * Run the configured `gh` with the bb server's own login. It never prompts, and its diagnostics
+ * are never shown: they can echo request details or credentials, so callers keep only the outcome.
+ */
+export function ghExec(executable: string): GhExec {
+  return (args, signal) => {
+    const env: NodeJS.ProcessEnv = { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1", GH_PAGER: "cat" };
+    delete env.GH_DEBUG;
+    return runProcess(resolveExecutable(executable, GH_FALLBACKS, env.PATH), args, { env, timeoutMs: TIMEOUT_MS, signal, maxBytes: 4 * 1024 * 1024 });
+  };
 }
 
+/** The query and its arguments. Values are passed as typed fields, never spliced into the query. */
 function request(batch: PrTarget[]) {
-  const variables: Record<string, string | number> = {};
   const args: string[] = [];
+  const params: string[] = [];
   const fields = batch.map(({ owner, repo, number }, i) => {
-    args.push(`$o${i}:String!, $r${i}:String!, $n${i}:Int!`);
-    variables[`o${i}`] = owner;
-    variables[`r${i}`] = repo;
-    variables[`n${i}`] = number;
+    params.push(`$o${i}:String!, $r${i}:String!, $n${i}:Int!`);
+    // -f sends a string as is; -F turns the PR number into an Int.
+    args.push("-f", `o${i}=${owner}`, "-f", `r${i}=${repo}`, "-F", `n${i}=${number}`);
     return `p${i}: repository(owner:$o${i}, name:$r${i}) {
       pullRequest(number:$n${i}) {
         title state isDraft updatedAt mergedAt reviewDecision
@@ -35,7 +37,40 @@ function request(batch: PrTarget[]) {
       }
     }`;
   });
-  return { query: `query(${args.join(",")}) { rateLimit { cost remaining resetAt } ${fields.join("\n")} }`, variables };
+  const query = `query(${params.join(",")}) { rateLimit { cost remaining resetAt } ${fields.join("\n")} }`;
+  return ["api", "graphql", "--hostname", "github.com", "--include", "-f", `query=${query}`, ...args];
+}
+
+type GhResponse = { status: number; headers: Headers; body: unknown };
+
+/** Split `gh api --include` output into the HTTP status, headers and JSON body. */
+export function parseIncluded(stdout: string): GhResponse | null {
+  const end = /\r?\n\r?\n/.exec(stdout);
+  if (!end) return null;
+  const [statusLine, ...lines] = stdout.slice(0, end.index).split(/\r?\n/);
+  const status = /^HTTP\/[\d.]+ (\d{3})\b/.exec(statusLine ?? "");
+  if (!status) return null;
+  const headers = new Headers();
+  for (const line of lines) {
+    const colon = line.indexOf(":");
+    try { if (colon > 0) headers.append(line.slice(0, colon).trim(), line.slice(colon + 1).trim()); } catch { /* Skip a malformed header. */ }
+  }
+  let body: unknown = null;
+  try { body = JSON.parse(stdout.slice(end.index + end[0].length)); } catch { /* An unreadable body reads as empty. */ }
+  return { status: Number(status[1]), headers, body };
+}
+
+/**
+ * What a `gh` run answered. Without an HTTP response, exit code 4 means gh has no login, and a
+ * rate limit gh reported is kept as one; anything else (a network error, a timeout) is transient.
+ */
+function responseOf(result: ExecResult): GhResponse | null {
+  if (result.timedOut || result.truncated) return null;
+  const response = parseIncluded(result.stdout);
+  if (response) return response;
+  if (result.code === 4) return { status: 401, headers: new Headers(), body: null };
+  if (/rate limit|HTTP 429/i.test(result.stderr)) return { status: 429, headers: new Headers(), body: null };
+  return null;
 }
 
 const envelope = z.object({
@@ -53,12 +88,21 @@ const pull = z.object({ pullRequest: z.object({
   }).nullish() }).nullable()).nullish() }).nullish(),
 }) });
 
-/** Retained per credential so even an explicit refresh respects GitHub's backoff. */
+/** Why GitHub cannot be read until the bb server is set up: gh is missing, or has no login. */
+export type GhSetup = "missing" | "login";
+export type GithubRead = { rows: PrRow[]; failed: number; read: number; stale: boolean; retryAt: number | null; setup?: GhSetup };
+
+/** Retained per gh executable so even an explicit refresh respects GitHub's backoff. */
 export class GithubReads {
   retryAt = 0;
   private delay = 60_000;
+  private readonly exec: GhExec;
 
-  async read(token: string, targets: PrTarget[], signal: AbortSignal, previous: PrStatus | null) {
+  constructor(exec: GhExec) {
+    this.exec = exec;
+  }
+
+  async read(targets: PrTarget[], signal: AbortSignal, previous: PrStatus | null): Promise<GithubRead> {
     const rows: PrRow[] = [];
     let failed = 0, read = 0, stale = false;
     const cached = new Map([...previous?.active ?? [], ...previous?.merged ?? []].map(row => [row.url, row]));
@@ -70,6 +114,7 @@ export class GithubReads {
         stale = true;
       }
     };
+    const setup = (reason: GhSetup): GithubRead => ({ rows: [], failed: 0, read: 0, stale: false, retryAt: null, setup: reason });
     let hitLimit = false;
     for (let offset = 0; offset < targets.length; offset += 20) {
       signal.throwIfAborted();
@@ -78,21 +123,21 @@ export class GithubReads {
         break;
       }
       const batch = targets.slice(offset, offset + 20);
-      const deadline = AbortSignal.timeout(12_000);
-      let response: Response, body: z.infer<typeof envelope>;
+      let response: GhResponse | null;
       try {
-        response = await fetch("https://api.github.com/graphql", {
-          method: "POST", redirect: "error", signal: AbortSignal.any([signal, deadline]),
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "User-Agent": "bb-mission-control" },
-          body: JSON.stringify(request(batch)),
-        });
-        body = envelope.safeParse(await response.json().catch(() => null)).data ?? {};
-        deadline.throwIfAborted();
-      } catch {
+        response = responseOf(await this.exec(request(batch), signal));
+      } catch (error) {
         signal.throwIfAborted();
+        if (error instanceof ExecutableMissingError) return setup("missing");
+        response = null;
+      }
+      signal.throwIfAborted();
+      if (!response) {
         targets.slice(offset).forEach(keep);
         break;
       }
+      if (response.status === 401) return setup("login");
+      const body = envelope.safeParse(response.body).data ?? {};
       const quota = budget.safeParse(body.data?.rateLimit).data;
       const retry = response.headers.get("retry-after");
       const exhausted = response.headers.get("x-ratelimit-remaining") === "0" || (quota && quota.remaining < Math.max(1, quota.cost));
@@ -108,8 +153,8 @@ export class GithubReads {
       } else {
         this.retryAt = 0;
       }
-      if (!response.ok || !body.data) {
-        if (response.status === 401 || (response.status === 403 && !limited)) {
+      if (response.status >= 300 || !body.data) {
+        if (response.status === 403 && !limited) {
           rows.length = 0;
           read = 0;
           failed = targets.length;

@@ -202,7 +202,8 @@ export type PrRow = z.infer<typeof prRowSchema>;
 const prStatusSchema = z.object({
   state: z.enum(["setup", "ok", "partial", "error", "stale"]),
   active: z.array(prRowSchema), merged: z.array(prRowSchema), days: z.number(),
-  setupVariable: z.string().optional(), malformed: z.number(),
+  /** Why GitHub is not read: turned off, gh missing on the bb server, or gh not logged in. */
+  setup: z.enum(["off", "missing", "login"]).optional(), malformed: z.number(),
   fetchedAt: z.number().nullable(), failed: z.number(), truncated: z.boolean(),
   incompleteAncestry: z.boolean(), retryAt: z.number().nullable(),
 }).strict();

@@ -58,8 +58,7 @@ export const settingsDescriptors = {
   triageStageValue: text("Triage stage value", "Stage value of ideas waiting for triage."),
   decayKey: text("Decay key", "Metadata key set on decay candidates."),
 
-  githubTokenEnvFile: text("GitHub token file", "Absolute dotenv path on the bb server. Leave empty to disconnect GitHub."),
-  githubTokenEnvVar: { ...text("GitHub token variable", "Variable name in the dotenv file."), default: "GITHUB_TOKEN", experimental_schema: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/) },
+  ghExecutable: { type: "string", label: "gh executable", description: "Path to the GitHub CLI on the bb server, logged in with gh auth login. A bare name is looked up on PATH, then in Homebrew's locations. Empty turns pull requests off.", default: "gh" },
   prLimit: { type: "number", label: "Pull requests", description: "Total rows across Active and Merged.", default: 10, experimental_schema: z.number().int().positive() },
   prMaxAgeDays: { type: "number", label: "Pull request age (days)", description: "Rolling window for updates and merges.", default: 7, experimental_schema: z.number().int().positive() },
 
@@ -91,7 +90,8 @@ export type Config = {
   attentionKey: string; attentionValues: string[]; attentionMessageKey: string;
   decisionLabel: string;
   ideaLabel: string; triageStageValue: string; decayKey: string;
-  prs: { file: string; variable: string; limit: number; days: number };
+  /** `executable` is empty when pull requests are off. */
+  prs: { executable: string; limit: number; days: number };
   cacheMs: number;
   /** Machines usage is read from; an empty list reads every machine. */
   usageMachines: UsageMachine[];
@@ -128,7 +128,7 @@ export function parseConfig(raw: RawSettings): Config {
     decisionLabel: str(raw.decisionLabel, "decision"),
     ideaLabel: str(raw.ideaLabel), triageStageValue: str(raw.triageStageValue), decayKey: str(raw.decayKey),
     prs: {
-      file: str(raw.githubTokenEnvFile), variable: str(raw.githubTokenEnvVar) || "GITHUB_TOKEN",
+      executable: str(raw.ghExecutable, "gh"),
       limit: positive(raw.prLimit, 10), days: positive(raw.prMaxAgeDays, 7),
     },
     cacheMs: num(raw.cacheSeconds, 60) * 1000,

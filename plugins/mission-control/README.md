@@ -224,34 +224,34 @@ Remaining places go to the most recent activity.
 
 ### Connect GitHub
 
-All board viewers can see private PR details returned by this token.
-Restrict a fine-grained personal access token to the intended repositories
-under one owner. Use **Pull requests — Read** for [PRs and their commits](https://docs.github.com/en/rest/pulls/pulls#list-commits-on-a-pull-request)
-and [reviews](https://docs.github.com/en/rest/pulls/reviews), **Commit statuses — Read**
-for [statuses](https://docs.github.com/en/rest/commits/statuses), and the automatic
-**Metadata — Read**. No write access is needed.
-
-GitHub documents these permissions for the corresponding REST reads. Its
-[GraphQL rollup](https://docs.github.com/en/graphql/reference/commits#statuscheckrollup)
-combines statuses and check runs. The widget asks only for the last commit's
-`statusCheckRollup.state`. [Fine-grained PATs cannot call the Checks API](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens-limitations)
-and have no separate Checks grant. Verify the aggregate badge on a known
-private PR after setup. Missing fields show as unknown.
-
-Use bb's secure form on the bb server host. Replace the placeholders with
-the machine and a dedicated absolute dotenv path outside the repository.
+The server reads GitHub through the [GitHub CLI](https://cli.github.com/) on the
+bb server host, with that host's own login. Install `gh` there and log in once:
 
 ```sh
-bb secret request GITHUB_TOKEN --host <machine> --write-env <absolute-path>
-bb plugin config mission-control set githubTokenEnvFile <absolute-path>
+gh auth login
 ```
 
-Only the path and variable name belong in settings. The server reads the
-assignment on each RPC, including refresh. An unreadable or missing assignment
-shows Connect GitHub. A change of token discards cached rows. The server sends
-serial GraphQL batches of up to 20 to api.github.com and respects rate limits.
-A timeout can show dimmed cached rows with their age. Retry refreshes PRs.
-The widget reports incomplete results and hides inaccessible rows.
+`ghExecutable` defaults to `gh`. A bare name is looked up on the server's PATH,
+then in Homebrew's locations; set an absolute path if `gh` lives elsewhere.
+An empty value turns pull requests off. No token is stored in settings.
+
+All board viewers can see private PR details that this login can read. Each
+PR's checks badge is the last commit's
+[`statusCheckRollup.state`](https://docs.github.com/en/graphql/reference/commits#statuscheckrollup),
+which combines commit statuses and check runs. A field GitHub does not return
+shows as unknown.
+
+The server runs `gh api graphql --hostname github.com --include` in serial
+batches of up to 20 PRs, with the query and each owner, repository and number
+passed as separate fields, and a 12-second limit on each run. It reads the
+HTTP status and rate-limit headers from `--include` to respect rate limits and
+back off. A timeout or network error can show dimmed cached rows with their
+age; Retry refreshes PRs. The widget reports incomplete results and hides
+inaccessible rows. When `gh` is missing the widget says to install it on the
+bb server; when it is not logged in (exit 4, or a 401), it says to run
+`gh auth login` there, and shows no earlier rows. `gh`'s own error output is
+never shown, as it can echo request details. These states appear once Kata
+links at least one PR.
 
 ## Settings
 
@@ -276,8 +276,7 @@ empty hides itself. Without `kataServer`, `project`, `laneKey` and
 | `decisionLabel` | `decision` | Label that marks decision cards in `project`; flagged ones show under Needs you. Must match the Kata task view's `decisionLabel`. Empty treats them as any other flagged item. |
 | `ideaLabel`, `triageStageValue`, `decayKey` | | Optional counters. |
 | `usageMachines` | | Comma-separated bb machines to read usage from, by machine id or name. `<provider>:<machine>` limits only that provider (such as `claude-code:<machine>`) and wins over plain entries for it. Only an empty value reads every machine; an entry with an empty half, or separators alone, is rejected, and the page reports entries that match no machine. |
-| `githubTokenEnvFile` | empty | Absolute path to the dotenv file on the bb server. |
-| `githubTokenEnvVar` | GITHUB_TOKEN | Name of the token assignment. |
+| `ghExecutable` | `gh` | Path to the GitHub CLI on the bb server, logged in with `gh auth login`. A bare name is looked up on PATH, then in Homebrew's locations. Empty turns pull requests off. |
 | `prLimit` | 10 | Positive integer, shared between Active and Merged. |
 | `prMaxAgeDays` | 7 | Positive integer, rolling days of activity. |
 | `cacheSeconds` | 60 | How long Kata, GitHub, bb and usage data are cached. |

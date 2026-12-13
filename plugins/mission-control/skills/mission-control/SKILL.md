@@ -76,11 +76,9 @@ groups and `prMaxAgeDays` to 7 since update or merge. Check `state`, `failed`,
 `truncated`, `incompleteAncestry`, `fetchedAt` and `retryAt` before interpreting
 an empty group. Refresh uses the same input as the board.
 
-For setup, restrict a fine-grained PAT to intended repositories with read-only
-Pull requests, Commit statuses and automatic Metadata. Fine-grained PATs
-lack a separate Checks grant. Verify the last commit's aggregate checks
-badge on a known private PR. All board viewers can see private PR details.
-With authorization, use `bb secret request GITHUB_TOKEN --host <machine> --write-env <absolute-path>`
-on the bb server host. Set `githubTokenEnvFile` to that path and
-`githubTokenEnvVar` to the chosen name (default `GITHUB_TOKEN`). Never put
-the token in chat or settings. Refresh after rotation.
+For setup, GitHub is read through `gh` on the bb server host with that host's
+login: install `gh` there and run `gh auth login` on it. `ghExecutable`
+defaults to `gh` (an absolute path also works); empty turns pull requests off.
+A `setup` of `missing` or `login` in `prStatus` names which step is missing.
+All board viewers can see private PR details that login can read. No token
+belongs in chat or settings.
