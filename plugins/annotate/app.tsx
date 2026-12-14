@@ -1,33 +1,92 @@
 import {
   definePluginApp,
   experimental_copyToClipboard as copyToClipboard,
+  experimental_showErrorToast as showErrorToast,
   experimental_useCodeTheme as useCodeTheme,
   useComposer,
+  useSdk,
   type PluginDiffRendererProps,
+  type PluginFileOpenerProps,
   type PluginSourceCodeRendererProps,
 } from "@get-bb/plugin-sdk/app";
 import { getSingularPatch, type LineAnnotation, type SelectedLineRange } from "@pierre/diffs";
 import { File, FileDiff } from "@pierre/diffs/react";
-import { useCallback, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useMemo, useState } from "react";
 import { formatNotes, lineNote, location, type Note } from "./annotations";
 
-type Viewer = PluginSourceCodeRendererProps | PluginDiffRendererProps;
+type Viewer = Omit<PluginSourceCodeRendererProps, "Original"> | PluginDiffRendererProps;
 
 export default definePluginApp(app => {
   app.slots.experimental_sourceCodeRenderer({ id: "source", title: "Annotate", component: ViewerWithAnnotate });
   app.slots.experimental_diffRenderer({ id: "diff", title: "Annotate", component: ViewerWithAnnotate });
+  app.slots.fileOpener({ id: "markdown", title: "Annotate", extensions: ["md", "markdown"], component: MarkdownOpener });
 });
 
 const button = "cursor-pointer rounded-md border border-border bg-card px-2 py-1 text-xs font-medium text-foreground hover:bg-state-hover disabled:cursor-default disabled:opacity-50";
 
-function ViewerWithAnnotate(viewer: Viewer) {
-  const [snapshot, setSnapshot] = useState<Viewer | null>(null);
+// Markdown Preview bypasses the source renderer. Keep bb's preview (including
+// its links and quote action) and load the Markdown source only on Annotate.
+const InMarkdownOpener = createContext(false);
+
+function MarkdownOpener({ path, source, experimental_lineRange: range, Original }: PluginFileOpenerProps) {
+  const sdk = useSdk();
+  async function read() {
+    const { kind, projectId, environmentId, threadId, experimental_hostId: hostId } = source;
+    if (kind === "workspace" && environmentId) {
+      const project = projectId ?? (await sdk.environments.get({ environmentId })).projectId;
+      return sdk.projects.fileContent({ projectId: project, environmentId, path });
+    }
+    if (kind === "workspace" && projectId) {
+      return sdk.projects.fileContent(hostId ? { projectId, hostId, path } : { projectId, path });
+    }
+    if (kind === "host") return sdk.files.read({ hostId, path });
+    if (kind === "thread-storage" && threadId) {
+      const storage = await sdk.threads.storageLocation({ threadId });
+      const rootPath = storage.storageRootPath;
+      return sdk.files.read({ hostId: storage.hostId, rootPath, path: `${rootPath}/${path}` });
+    }
+    throw new Error("File location unavailable");
+  }
+  async function load(): Promise<Viewer> {
+    const file = await read();
+    if (file.contentEncoding !== "utf8") throw new Error("Expected a text file");
+    return {
+      path, content: file.content, overflow: "wrap",
+      highlightedLines: range ? { start: range.startLineNumber, end: range.endLineNumber } : null,
+    };
+  }
+  return <InMarkdownOpener.Provider value={true}>
+    <div className="flex h-full min-h-0 flex-col">
+      <AnnotateButton load={load} />
+      <div className="min-h-0 flex-1 overflow-auto"><Original /></div>
+    </div>
+  </InMarkdownOpener.Provider>;
+}
+
+function ViewerWithAnnotate(viewer: PluginSourceCodeRendererProps | PluginDiffRendererProps) {
   const { Original } = viewer;
-  return <div className={"content" in viewer ? "flex h-full min-h-0 flex-col" : undefined}>
-    <div className="flex justify-end px-2 py-1">
-      <button type="button" className={button} onClick={() => setSnapshot(viewer)}>Annotate</button>
+  const source = "content" in viewer;
+  if (useContext(InMarkdownOpener) && source) return <Original />;
+  // Pin the action below bb's file header when a chat link scrolls to a line.
+  return <div className={source ? "flex h-full min-h-0 flex-col" : undefined}>
+    <div className={source ? "sticky top-9 z-10 shrink-0 max-md:pointer-coarse:top-12" : undefined}>
+      <AnnotateButton load={() => viewer} />
     </div>
     <Original />
+  </div>;
+}
+
+function AnnotateButton({ load }: { load: () => Viewer | Promise<Viewer> }) {
+  const [snapshot, setSnapshot] = useState<Viewer | null>(null);
+  async function open() {
+    try {
+      setSnapshot(await load());
+    } catch (error) {
+      showErrorToast({ error, fallbackMessage: "Could not open file for annotation" });
+    }
+  }
+  return <div className="flex shrink-0 justify-end bg-background px-2 py-1">
+    <button type="button" className={button} onClick={open}>Annotate</button>
     {snapshot && <Review viewer={snapshot} close={() => setSnapshot(null)} />}
   </div>;
 }
@@ -40,7 +99,13 @@ function Review({ viewer, close }: { viewer: Viewer; close: () => void }) {
   const composer = useComposer();
   const theme = useCodeTheme();
   const [notes, setNotes] = useState<Note[]>([]);
-  const [selection, setSelection] = useState<SelectedLineRange | null>(null);
+  const target = "content" in viewer ? viewer.highlightedLines : null;
+  const [selection, setSelection] = useState<SelectedLineRange | null>(target);
+  const revealTarget = useCallback((node: HTMLElement, _instance: unknown, phase: string) => {
+    if (target && phase === "mount") requestAnimationFrame(() => {
+      node.shadowRoot?.querySelector(`[data-line="${target.start}"]`)?.scrollIntoView({ block: "center" });
+    });
+  }, [target]);
   const [status, setStatus] = useState("");
   const diff = useMemo(() => "patch" in viewer ? getSingularPatch(viewer.patch) : undefined, [viewer]);
   const output = formatNotes(viewer.path, notes);
@@ -69,6 +134,7 @@ function Review({ viewer, close }: { viewer: Viewer; close: () => void }) {
     enableGutterUtility: true,
     onLineSelectionStart: setSelection,
     onLineSelectionChange: setSelection,
+    onPostRender: revealTarget,
     onGutterUtilityClick: useCallback((range: SelectedLineRange) => add(lineNote(range, diff)), [add, diff]),
   };
 
