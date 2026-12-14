@@ -4,6 +4,7 @@
 - [Mission control](plugins/mission-control) shows Kata initiatives in flight, decision cards that need you, blocked work across Kata and bb threads, provider usage, and disk space on your machines on one page.
 - [Kata task view](plugins/kata-task-view) browses task-level Kata work across projects: decisions, ready, in progress, blocked, by initiative, and recently closed, with a comment and resolve path for items that need you and a reply button for decision cards.
 - [Disk Sweep](plugins/disk-sweep) reviews disk use on one machine at a time: main volume, caches, old tool releases, bb worktrees and thread storage, with an exact dry run before any manual cleanup.
+- [Annotate](plugins/annotate) lets you comment inline on one file or diff and send the notes to the thread composer or clipboard in revdiff format.
 
 The [Justfile](Justfile) provides recipes for local development, installation, and BB Community releases. Run `just` to list them.
 

@@ -1,0 +1,44 @@
+{
+  "name": "bb-plugin-annotate",
+  "version": "0.1.0",
+  "type": "module",
+  "author": "mishamsk",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mishamsk/bb-plugins.git",
+    "directory": "plugins/annotate"
+  },
+  "keywords": ["bb-plugin", "diff", "code-review", "revdiff"],
+  "engines": {
+    "bb": ">=0.52.0",
+    "bbPluginSdk": ">=0.6.255 <0.7"
+  },
+  "bb": {
+    "name": "Annotate",
+    "description": "Comment on a file or diff inline and send the notes to your thread composer or clipboard in revdiff format.",
+    "branding": { "icon": "MessageSquare" },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "bbMarketplace": {
+    "category": "thread-content"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test",
+    "build": "bb plugin build"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
+    "@pierre/diffs": "~1.7.2",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "better-sqlite3": "^13.0.3",
+    "cron-parser": "^5.5.0",
+    "hono": "^4.11.9",
+    "typescript": "^5.7.0"
+  }
+}
