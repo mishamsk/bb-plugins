@@ -216,6 +216,10 @@ test("never presents kept data as current while a read runs or after it failed",
 
 test("Review & reply only when the task view can read and reply; Review card when it can only read", async () => {
   const { tasksLinks } = await import("../ui/format.ts");
+  const methods = ["view", "detail", "comment", "resolve", "replyStatus"];
+  assert.equal(tasksLinks(methods, false, true).taskWrites, true);
+  assert.equal(tasksLinks(methods, true).taskWrites, false);
+  assert.equal(tasksLinks(["detail", "comment"], true, true).taskWrites, false);
   const can = tasksLinks(["view", "detail", "reply", "replyStatus"], true);
   assert.deepEqual([can.read, can.reply, can.card?.("acme#c1"), can.tasks?.("acme#i1"), can.item?.("acme#t1")],
     [true, true, "/plugins/kata-task-view/tasks/decisions/acme%23c1", "/plugins/kata-task-view/tasks/initiatives/acme%23i1", "/plugins/kata-task-view/tasks/blocked/acme%23t1"]);

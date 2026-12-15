@@ -1,12 +1,13 @@
 import { UrlLink, useSdk } from "@get-bb/plugin-sdk/app";
 import { CardGlyph } from "bb-kata-decision-card/glyphs.tsx";
-import { annotateTarget, CardText, DecisionPanel, WriteOutcome } from "bb-kata-decision-card/panel.tsx";
+import { annotateTarget, CardSection, CardText, DecisionPanel, WriteOutcome } from "bb-kata-decision-card/panel.tsx";
 import { useWriteEntry } from "bb-kata-decision-card/react.ts";
 import type { ReplyCall } from "bb-kata-decision-card/types.ts";
 import { Component, useCallback, useEffect, useId, useMemo, useRef, useState, type ErrorInfo, type KeyboardEvent, type ReactNode } from "react";
 import { z } from "zod";
-import type { DecisionEntry } from "../contract.ts";
-import { loadCard, nextView, replyGate, replyVia, TASK_VIEW, type CallTaskView, type CardView } from "./card.ts";
+import { WebText } from "bb-kata-decision-card/web-text.tsx";
+import { Composer, type TaskActions } from "bb-kata-decision-card/composer.tsx";
+import { loadCard, nextView, replyGate, replyVia, taskActions, taskReadOnly, type ReviewEntry, type TaskEntry, TASK_VIEW, type CallTaskView, type CardView } from "./card.ts";
 import { ago, cx, type TaskViewLinks } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { focusBoard, focusLost, overlayOpen } from "./focus.ts";
@@ -67,7 +68,7 @@ function useCallTaskView(): CallTaskView {
 }
 
 /** The card as the task view reads it, read again on demand; the last card stays shown meanwhile. */
-function useCard(ref: string, enabled: boolean) {
+function useCard(ref: string, enabled: boolean, fresh: boolean) {
   const call = useCallTaskView();
   const [view, setView] = useState<CardView>({ kind: "loading" });
   const [refreshing, setRefreshing] = useState(false);
@@ -82,7 +83,7 @@ function useCard(ref: string, enabled: boolean) {
     setView(current => nextView(current, next));
     setRefreshing(false);
   }, [call, ref, enabled]);
-  useEffect(() => { void load(false); return () => { latest.current++; }; }, [load]);
+  useEffect(() => { void load(fresh); return () => { latest.current++; }; }, [load, fresh]);
   return { call, view, refreshing, load };
 }
 
@@ -94,13 +95,16 @@ function useCard(ref: string, enabled: boolean) {
  * again keeps its text and request id. Without the task view the board's own copy shows read-only.
  */
 export function CardModal({ entry, links, onClose, onReplied }: {
-  entry: DecisionEntry; links: TaskViewLinks; onClose: () => void;
+  entry: ReviewEntry; links: TaskViewLinks; onClose: () => void;
   /** A reply settled, whatever it did: the board reads Kata again, so an answered card leaves Needs you. */
   onReplied: () => void;
 }) {
+  const task = "itemRef" in entry ? entry : null;
+  const ref = "ref" in entry ? entry.ref : entry.itemRef;
+  const title = "title" in entry ? entry.title : entry.itemTitle ?? ref;
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
-  const { call, view, refreshing, load } = useCard(entry.ref, links.read);
+  const { call, view, refreshing, load } = useCard(ref, links.read, !!task);
   const now = Date.now();
 
   // Focus moves into the dialog (the board behind is inert, so Tab cannot leave it there; the
@@ -110,9 +114,9 @@ export function CardModal({ entry, links, onClose, onReplied }: {
   useEffect(() => {
     dialogRef.current?.focus();
     return () => {
-      requestAnimationFrame(() => { focusBoard(document, entry.ref); });
+      requestAnimationFrame(() => { focusBoard(document, ref); });
     };
-  }, [entry.ref]);
+  }, [ref]);
   // A control that held focus and went away (Retry once a read succeeds) leaves focus on the
   // page body, where Esc and Tab no longer reach the dialog: take it back to the dialog.
   useEffect(() => {
@@ -139,7 +143,7 @@ export function CardModal({ entry, links, onClose, onReplied }: {
   }), [call, onReplied, load]);
 
   // A new reply result is brought into view: on a phone the reply box sits far below it.
-  const { result } = useWriteEntry(entry.ref);
+  const { result } = useWriteEntry(ref);
   const outcomeRef = useRef<HTMLDivElement>(null);
   const shownResult = useRef(result);
   useEffect(() => {
@@ -149,8 +153,8 @@ export function CardModal({ entry, links, onClose, onReplied }: {
 
   const card = view.kind === "card" ? view.detail : null;
   const item = card?.item ?? null;
-  const url = item?.url ?? entry.url;
-  const cardHref = links.card?.(entry.ref) ?? null;
+  const url = item?.url ?? ("url" in entry ? entry.url : entry.itemUrl);
+  const cardHref = (task ? links.item : links.card)?.(ref) ?? null;
 
   // bb draws its sidebar button in a fixed row at the window's top left (the safe-area insets
   // plus --bb-app-chrome-row-height square). The modal keeps clear of it by layout, not by
@@ -164,11 +168,11 @@ export function CardModal({ entry, links, onClose, onReplied }: {
       <header className="flex items-start gap-2 border-b border-border py-3 pl-[calc(env(safe-area-inset-left)+var(--bb-app-chrome-row-height,3rem)+0.5rem)] pr-5 sm:pl-5">
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-x-2 font-mono text-[11px] text-muted-foreground">
-            <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-foreground">Decision</span>
-            {entry.ref}{item ? <span>· {item.status}</span> : null}
+            <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-foreground">{task ? "Kata request" : "Decision"}</span>
+            {ref}{item ? <span>· {item.status}</span> : null}
             {card?.state === "stale" ? <span className="text-warning-text">· stale</span> : null}
           </p>
-          <h2 id={titleId} className="mt-1 text-base font-semibold leading-snug text-foreground wrap-anywhere">{item?.title ?? entry.title}</h2>
+          <h2 id={titleId} className="mt-1 text-base font-semibold leading-snug text-foreground wrap-anywhere"><WebText text={item?.title ?? title} /></h2>
           {entry.initiativeTitle ? <p className="mt-0.5 text-xs text-muted-foreground wrap-anywhere">{entry.initiativeTitle}</p> : null}
         </div>
         {links.read ? <button type="button" onClick={() => { if (!refreshing) void load(true); }} aria-disabled={refreshing} aria-label="Read the card again"
@@ -181,9 +185,9 @@ export function CardModal({ entry, links, onClose, onReplied }: {
         </button>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <ModalBoundary resetKey={`${entry.ref}/${view.kind}`} onRetry={() => { void load(true); }} onClose={onClose}>
+        <ModalBoundary resetKey={`${ref}/${view.kind}`} onRetry={() => { void load(true); }} onClose={onClose}>
           {!links.known ? <SkeletonRows rows={6} />
-            : !links.read ? <BoardCopy entry={entry} why="Install the Kata task view plugin to see the whole card and reply from here. You can also answer in the decision thread." />
+            : !links.read ? <BoardCopy entry={entry} why={task ? "Tasks is unavailable. This request is read-only." : "Install the Kata task view plugin to see the whole card and reply from here. You can also answer in the decision thread."} />
             : view.kind === "loading" ? <SkeletonRows rows={6} />
             : view.kind === "unavailable" ? <BoardCopy entry={entry} why={view.message} retry={view.reason === "no-task-view" ? null : () => { void load(true); }} />
             : <div className="pt-4">
@@ -193,11 +197,19 @@ export function CardModal({ entry, links, onClose, onReplied }: {
               </ErrorBanner></div> : null}
               {view.detail.state === "error" && view.detail.error ? <div className="mx-5 mb-4"><ErrorBanner tone="warning" title={`Kata could not be read · showing the card from ${ago(view.detail.fetchedAt, now)}`}>{view.detail.error.message}</ErrorBanner></div> : null}
               <div ref={outcomeRef} className="scroll-mt-4"><WriteOutcome itemRef={view.detail.item.ref} /></div>
-              {view.detail.decision
+              {task ? <TaskPanel entry={task} view={view} enabled={links.taskWrites} actions={taskActions(call, task, () => {
+                onReplied();
+                void load(true);
+              })} /> : view.detail.decision
                 ? <GatedPanel view={view} canReply={links.reply} reply={reply} onAnnotateOpen={onClose} />
                 : <p className="mx-5 mb-4 rounded-lg border border-warning/40 p-3 text-xs text-warning-text">The Kata task view does not read this item as a decision card, so it cannot be answered here. Check that both plugins use the same <code className="font-mono">decisionLabel</code>.</p>}
               <CardText body={view.detail.body} comments={view.detail.comments} commentsTruncated={view.detail.commentsTruncated} ago={at => ago(at, now)}
-                annotate={annotateTarget(view.detail.item, view.detail.decision, replyGate(view, links.reply).writer)} />
+                annotate={task ? null : annotateTarget(view.detail.item, view.detail.decision, replyGate(view, links.reply).writer)} />
+              {task && view.detail.links?.length ? <CardSection title="Links">
+                {view.detail.links.map(link => <p key={`${link.type}:${link.direction}:${link.ref}`} className="text-xs wrap-anywhere">
+                  {link.type} {link.direction === "out" ? "→" : "←"} {links.item ? <a className="underline" href={links.item(link.ref)}>{link.ref}</a> : link.ref} {link.title ? <WebText text={link.title} /> : null}
+                </p>)}
+              </CardSection> : null}
             </div>}
         </ModalBoundary>
       </div>
@@ -212,13 +224,13 @@ export function CardModal({ entry, links, onClose, onReplied }: {
 }
 
 /** The board's own copy of the card (its question), read-only, with why the full card is missing. */
-function BoardCopy({ entry, why, retry = null }: { entry: DecisionEntry; why: string; retry?: (() => void) | null }) {
+function BoardCopy({ entry, why, retry = null }: { entry: ReviewEntry; why: string; retry?: (() => void) | null }) {
   return <div className="space-y-4 p-5">
-    <section aria-label="Decision" className="rounded-xl border border-destructive/40 bg-surface-destructive/60 p-4">
+    <section aria-label="Request" className="rounded-xl border border-destructive/40 bg-surface-destructive/60 p-4">
       <span className="inline-flex items-center gap-1 rounded bg-surface-destructive px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-destructive-text">
         <Glyph name="warning" className="size-3" />Needs you
       </span>
-      <p className="mt-2 text-base font-medium leading-snug text-foreground wrap-anywhere">{entry.question ?? entry.title}</p>
+      <p className="mt-2 text-base font-medium leading-snug text-foreground wrap-anywhere"><WebText text={"reason" in entry ? entry.reason : entry.question ?? entry.title} /></p>
     </section>
     <ErrorBanner tone="warning" title="Showing the board's copy only">
       {why}
@@ -235,4 +247,17 @@ function BoardCopy({ entry, why, retry = null }: { entry: DecisionEntry; why: st
 function GatedPanel({ view, canReply, reply, onAnnotateOpen }: { view: Extract<CardView, { kind: "card" }>; canReply: boolean; reply: ReplyCall; onAnnotateOpen: () => void }) {
   const { writer, why } = replyGate(view, canReply);
   return <DecisionPanel item={view.detail.item} decision={view.detail.decision!} writer={writer} writesOff={why} reply={reply} description={view.detail.body} onAnnotateOpen={onAnnotateOpen} />;
+}
+
+function TaskPanel({ entry, view, enabled, actions }: {
+  entry: TaskEntry; view: Extract<CardView, { kind: "card" }>; enabled: boolean; actions: TaskActions;
+}) {
+  const { item, writer } = view.detail;
+  const why = taskReadOnly(entry, view, enabled);
+  return <section aria-label="Request" className="mx-5 mb-4 rounded-xl border border-destructive/40 bg-surface-destructive/60 p-4 wrap-anywhere">
+    <p className="font-mono text-[11px] text-muted-foreground">{item.attention ?? "No attention flag"} · revision {item.revision ?? "?"}</p>
+    {item.attentionMessage ? <p className="mt-2 text-sm font-medium leading-snug text-foreground"><WebText text={item.attentionMessage} /></p> : null}
+    {why ? <p role="status" className="mt-2 text-xs text-muted-foreground">{why}</p>
+      : writer ? <Composer item={item} writer={writer} actions={actions} /> : null}
+  </section>;
 }

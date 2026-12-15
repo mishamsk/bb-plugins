@@ -1001,7 +1001,12 @@ export default async function plugin(bb: BbPluginApi) {
     // Cheap and Kata-free, for Mission control's Reply link: whether a reply can go out at all.
     replyStatus: async () => {
       const config = await readConfig().catch(() => null);
-      return { directReply: true as const, reply: Boolean(config && writesEnabled(config) && missingSettings(config).length === 0 && missingDecisionSettings(config).length === 0) };
+      const enabled = config && writesEnabled(config) && missingSettings(config).length === 0;
+      return {
+        directReply: true as const,
+        taskWrites: Boolean(enabled && config.attentionValues.includes("needs-human")),
+        reply: Boolean(enabled && missingDecisionSettings(config).length === 0),
+      };
     },
     comment: input => write({ kind: "comment", ...input }),
     resolve: input => write({ kind: "resolve", ...input }),

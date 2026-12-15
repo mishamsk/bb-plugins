@@ -1,7 +1,7 @@
 import { experimental_useRpcQuery as useRpcQuery, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { replyStatusSchema } from "./card.ts";
-import { missionSnapshotSchema, rpcContract, type DecisionEntry, type MissionSnapshot } from "../contract.ts";
+import { replyStatusSchema, type ReviewEntry } from "./card.ts";
+import { missionSnapshotSchema, rpcContract, type MissionSnapshot } from "../contract.ts";
 import { BlockedList } from "./blocked.tsx";
 import { CardModal } from "./card-modal.tsx";
 import { NeedsYouList, needsYouByInitiative } from "./decisions.tsx";
@@ -142,7 +142,7 @@ function KataBanners({ snapshot, now }: { snapshot: MissionSnapshot; now: number
 function useTasksLinks(): TaskViewLinks {
   const sdk = useSdk();
   const [methods, setMethods] = useState<string[] | null>(null);
-  const [canReply, setCanReply] = useState(false);
+  const [status, setStatus] = useState<{ reply: boolean; taskWrites?: boolean | undefined } | null>(null);
   useEffect(() => {
     let live = true;
     void (async () => {
@@ -152,11 +152,11 @@ function useTasksLinks(): TaskViewLinks {
       setMethods(names);
       if (!names.includes("replyStatus")) return;
       const status = await sdk.plugins.callRpc({ pluginId: "kata-task-view", method: "replyStatus", input: {}, outputSchema: replyStatusSchema }).catch(() => null);
-      if (live) setCanReply(status?.directReply === true && status.reply);
+      if (live) setStatus(status);
     })();
     return () => { live = false; };
   }, [sdk]);
-  return useMemo(() => tasksLinks(methods, canReply), [methods, canReply]);
+  return useMemo(() => tasksLinks(methods, !!status?.reply, status?.taskWrites), [methods, status]);
 }
 
 export function MissionControlPage() {
@@ -172,7 +172,7 @@ export function MissionControlPage() {
   const links = useTasksLinks();
   const tasksHref = links.tasks;
   // The card open in the modal: a copy of its board entry, so it stays open after a reply takes it off the board.
-  const [reviewing, setReviewing] = useState<DecisionEntry | null>(null);
+  const [reviewing, setReviewing] = useState<ReviewEntry | null>(null);
   const closeCard = useCallback(() => setReviewing(null), []);
   // Called once a reply settled: Kata is read again by a read that starts now, never one already
   // running from before the reply (`fresh`), then the board shows that read.
@@ -253,7 +253,7 @@ export function MissionControlPage() {
           <section className="order-1 min-w-0 space-y-6 @min-[900px]:order-2" aria-label="Needs you and Blocked">
             {data && entries.length > 0 ? <div tabIndex={-1} data-focus="needs-you-list" aria-label="Needs you" className="outline-none">
               <SectionLabel aside={<span className="font-mono tabular-nums">{entries.length}</span>}>Needs you</SectionLabel>
-              <NeedsYouList entries={entries} itemHref={links.item} canReply={links.reply} onReview={setReviewing} partial={requestsPartial(data)} />
+              <NeedsYouList entries={entries} itemHref={links.item} canReply={links.reply} taskWrites={links.taskWrites} onReview={setReviewing} partial={requestsPartial(data)} />
             </div> : null}
             <div>
             <SectionLabel aside={data && data.summary.blocked > 0 ? <span className="font-mono tabular-nums text-destructive-text">{data.summary.blocked}</span> : null}>Blocked</SectionLabel>

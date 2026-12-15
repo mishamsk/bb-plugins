@@ -41,8 +41,8 @@ Each widget loads on its own, so a slow Kata or Rex call never holds up the
 rest. The refresh button in the header reloads everything; each disk card also
 has its own refresh.
 
-Mission control reads Kata through `kata list`, `kata ready` and `kata show`. Reply in a decision card's modal is the Kata task view's own reply,
-which writes the answer. `kataAuthToken`, `kataEnv` and `rexEnv` are secret settings: they stay on
+Mission control reads Kata through `kata list`, `kata ready` and `kata show`.
+Tasks handles all writes from the review dialogs. `kataAuthToken`, `kataEnv` and `rexEnv` are secret settings: they stay on
 the bb server, and their values are removed from any error text the page shows
 or the plugin logs. A value shorter than 4 characters cannot be removed safely,
 so when one appears in a kata error the text is dropped and only the kind of
@@ -101,9 +101,19 @@ preview blank. Incomplete and failed reads are marked. Next has no preview.
 
 A decision card is an open item in `project` with `decisionLabel` (default
 `decision`) and a configured attention value. It appears once with its
-question from `attentionMessageKey`. Other `needs-human` flags link to the item
-in Tasks. Real bb questions and approvals link to the waiting thread, including
-workers. Clear both attention keys once a request is resolved.
+question from `attentionMessageKey`. Web URLs in requests and titles open
+directly. bb questions and approvals still open the waiting thread.
+
+**Review & resolve** opens other `needs-human` tasks in the same dialog,
+with the current request, description, comments, links and Tasks composer.
+**Comment** leaves the flag in place. **Resolve** asks for confirmation,
+posts the comment and clears the attention keys if the task still matches.
+Neither action closes the task or sends a notification. Both refresh the board.
+
+Use Kata task view 0.8.0 or later with writes enabled and `needs-human` in
+`attentionValues`. Otherwise the button reads **Review card**. A failed read,
+closed task, changed request or unavailable writer leaves the dialog read-only.
+The task ref and Kata web link remain available when configured.
 
 **In flight** counts Now initiatives by coordinator state. Two initiatives
 sharing a waiting coordinator contribute two to that tally and one request

@@ -270,9 +270,9 @@ export const rpcContract = defineRpcContract({
     output: z.object({ missionControl: z.boolean() }).strict(),
   },
   replyStatus: {
-    experimental_description: "Whether this page can reply to decision cards now: writes are on and decision cards are set up. Does not contact Kata.",
+    experimental_description: "Whether direct requests and decisions can be answered now. Does not contact Kata.",
     input: z.object({}).strict().nullable(),
-    output: z.object({ reply: z.boolean(), directReply: z.literal(true) }).strict(),
+    output: z.object({ reply: z.boolean(), taskWrites: z.boolean(), directReply: z.literal(true) }).strict(),
   },
   comment: {
     experimental_description: "Post a comment as the configured write actor on an item flagged for attention.",

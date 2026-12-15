@@ -35,6 +35,11 @@ Kata readiness. Only a direct stall or failed coordinator turns an initiative
 red. Flag the affected initiative, child or grandchild. Clear both keys
 once it is resolved.
 
+Mission control offers **Review & resolve** for ordinary `needs-human`
+requests when Tasks supports that flag and writes are enabled. Comment
+posts to Kata. Confirmed Resolve also clears the attention keys under
+the Tasks revision guard. Neither closes the task or sends a notification.
+
 A flagged item in the board's project that also has the
 `values.decisionLabel` label (default `decision`) is a decision card: the
 board shows it under **Needs you**, grouped by initiative, not under Blocked,

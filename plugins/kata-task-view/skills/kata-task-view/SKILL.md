@@ -52,6 +52,11 @@ Set the item's `attentionKey` to one of `attentionValues` and its
 shows under Blocked, where the user can answer it. Clear both keys yourself
 once it is resolved another way.
 
+Mission control offers **Review & resolve** for ordinary `needs-human`
+requests when Tasks supports that flag and writes are enabled. Comment
+posts to Kata. Confirmed Resolve also clears the attention keys under
+the Tasks revision guard. Neither closes the task or sends a notification.
+
 ## What the page writes
 
 Only on items flagged with one of `attentionValues`, and only when

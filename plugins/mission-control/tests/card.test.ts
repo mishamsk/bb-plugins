@@ -3,14 +3,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { entryOf, linesOf, readWriteEntry, replyInputOf, writes, type DraftTarget } from "bb-kata-decision-card/store.ts";
 import type { ReplyInput, WriteResult } from "bb-kata-decision-card/types.ts";
-import { asWriteResult, cardDetailSchema, loadCard, nextView, replyGate, replyVia, type CallTaskView, type CardDetail, type CardView } from "../ui/card.ts";
+import { webLinks } from "bb-kata-decision-card/web.ts";
+import { isTask, taskReadOnly, taskActions, type TaskEntry, asWriteResult, cardDetailSchema, loadCard, nextView, replyGate, replyVia, type CallTaskView, type CardDetail, type CardView } from "../ui/card.ts";
 
 const fixtureUrl = new URL("../node_modules/bb-kata-decision-card/fixtures/detail.json", import.meta.url);
 /** A card exactly as the Kata task view's `detail` sends it (its own tests parse this file with its strict contract). */
 const fixture = () => JSON.parse(readFileSync(fixtureUrl, "utf8")) as CardDetail;
 
 /** A fake task view: answers each RPC from a queue and records what it was asked. */
-function fakeTaskView(answers: { detail?: (input: Record<string, unknown>) => unknown; reply?: (input: Record<string, unknown>) => unknown }) {
+function fakeTaskView(answers: Partial<Record<Parameters<CallTaskView>[0], (input: Record<string, unknown>) => unknown>>) {
   const calls: { method: string; input: Record<string, unknown> }[] = [];
   const call: CallTaskView = async (method, input) => {
     if (method === "replyStatus") return { reply: true, directReply: true };
@@ -268,4 +269,49 @@ test("Mission control reads a queued Reply notice, and shows an answer it cannot
   // What a Mission control page from before `queued` does with it: a notice value it does not know.
   const unknownShape = asWriteResult({ ...queued, notified: "later" });
   assert.deepEqual([unknownShape.status, unknownShape.posted, unknownShape.message], ["unknown", "unknown", `${queued.message} Reload to check what was written.`]);
+});
+
+test("plain questions and task titles link only web URLs, including fragments and balanced parentheses", () => {
+  const text = "Check https://example.org/#answers → see (http://example.test/a(b)). <b>javascript:alert(1)</b> https://.";
+  assert.deepEqual([...webLinks(text)].map(link => link.href), ["https://example.org/#answers", "http://example.test/a(b)"]);
+});
+
+test("only current human requests can comment or resolve through Tasks, refreshing after each action", async () => {
+  const detail = fixture();
+  detail.decision = null;
+  const item = detail.item!;
+  const entry: TaskEntry = {
+    id: "task", source: "kata", signal: "needs-human", reason: item.attentionMessage!,
+    itemRef: item.ref, itemTitle: item.title, itemUrl: item.url, threadId: null,
+    initiativeTitle: null, initiativeRef: null, lane: null,
+  };
+  assert.ok(isTask(entry));
+  assert.equal(isTask({ ...entry, source: "bb", threadId: "thr_example" }), false);
+  assert.equal(isTask({ ...entry, signal: "stuck" }), false);
+  const ok = () => ({ status: "ok", posted: "yes", message: "Posted", step: null, fresh: null });
+  const { call, calls } = fakeTaskView({ detail: () => detail, comment: ok, resolve: ok });
+  const view = await loadCard(call, item.ref, true);
+  assert.equal(view.kind, "card");
+  assert.equal(taskReadOnly(entry, view, true), null);
+  assert.ok(taskReadOnly(entry, view, false));
+  assert.ok(taskReadOnly(entry, { ...view, failure: "offline" }, true));
+  for (const changed of [{ state: "stale" as const }, { writer: null }, { decision: fixture().decision },
+    { item: { ...item, status: "closed" } }, { item: { ...item, attention: null } },
+    { item: { ...item, attentionMessage: "A new question" } }]) {
+    assert.ok(taskReadOnly(entry, { ...view, detail: { ...view.detail, ...changed } }, true));
+  }
+  let refreshes = 0;
+  const actions = taskActions(call, entry, () => { refreshes++; });
+  const { scope, actor, attentionKey } = detail.writer!;
+  const input = { scope, actor, attentionKey, ref: item.ref, body: "Looks good.", requestId: "req-1234" };
+  assert.equal((await actions.comment(input)).status, "ok");
+  const resolve = { ...input, requestId: "req-1235", attention: entry.signal, message: entry.reason, revision: item.revision! };
+  assert.equal((await actions.resolve(resolve)).status, "ok");
+  detail.writer!.scope = "changed";
+  assert.equal((await actions.comment(input)).posted, "no");
+  detail.writer!.scope = scope;
+  item.attention = "stuck";
+  assert.equal((await actions.resolve(resolve)).posted, "no");
+  assert.deepEqual(calls.filter(c => c.method !== "detail"), [{ method: "comment", input }, { method: "resolve", input: resolve }]);
+  assert.equal(refreshes, 4);
 });

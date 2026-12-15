@@ -1,10 +1,12 @@
+import { WebText } from "bb-kata-decision-card/web-text.tsx";
+import type { ReactNode } from "react";
 import { UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { BlockedEntry, UnavailablePart } from "../contract.ts";
 import { Glyph } from "./icons.tsx";
 import { cx, type RefLink } from "./format.ts";
 import { EmptyState, Panel } from "./primitives.tsx";
 
-export function AttentionCard({ entry, itemHref, request = false }: { entry: BlockedEntry; itemHref: RefLink; request?: boolean }) {
+export function AttentionCard({ entry, itemHref, children, request = false }: { entry: BlockedEntry; itemHref: RefLink; request?: boolean; children?: ReactNode }) {
   const navigate = useBbNavigate();
   return <li className={cx("relative px-4 py-3.5", !request && "before:absolute before:inset-y-3 before:left-0 before:w-[3px] before:rounded-r-full before:bg-destructive")}>
     <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
@@ -13,9 +15,10 @@ export function AttentionCard({ entry, itemHref, request = false }: { entry: Blo
       </span>
       {!request && entry.lane === "next" ? <span className="rounded border border-border px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-muted-foreground">Next</span> : null}
     </div>
-    <p className="text-[15px] font-medium leading-snug text-foreground wrap-anywhere">{entry.reason}</p>
-    {entry.itemTitle ? <p className="mt-0.5 text-xs text-muted-foreground wrap-anywhere">{entry.itemTitle}</p> : null}
+    <p className="text-[15px] font-medium leading-snug text-foreground wrap-anywhere"><WebText text={entry.reason} /></p>
+    {entry.itemTitle ? <p className="mt-0.5 text-xs text-muted-foreground wrap-anywhere"><WebText text={entry.itemTitle} /></p> : null}
     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+      {children}
       {!request && entry.initiativeTitle && entry.itemRef !== entry.initiativeRef ? <span className="min-w-0 max-w-full truncate" title={entry.initiativeTitle}>{entry.initiativeTitle}</span> : null}
       {entry.itemRef ? <ItemLink refText={entry.itemRef} url={entry.itemUrl} href={itemHref?.(entry.itemRef) ?? null} /> : null}
       {entry.threadId ? <button type="button" onClick={() => navigate.toThread(entry.threadId!)}

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0
+
+- Share the task composer with Mission control 0.13.0 and report task write availability independently of decision replies.
+- Open web links directly from titles and attention messages.
+
 ## 0.7.0
 
 - Reply sends the posted answer and notes directly to the live requester in the card's `threadKey`. Set this key before enabling delivery. Empty `decisionNotifyThread` keeps replies in Kata.

@@ -1,5 +1,6 @@
 import { experimental_FileLink as FileLink, experimental_usePluginId as usePluginId, Markdown, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Component, lazy, Suspense, useEffect, useId, useState, type ReactNode } from "react";
+import { WebText } from "./web-text.tsx";
 import { DOC_VIEWER_ID, docTargetOf, isDocNote, offerCard, openedFrom, withdrawCard, type CardForNotes } from "./linked.ts";
 import type { AnnotateTarget } from "./annotate.tsx";
 import { CardGlyph as Glyph, cx } from "./glyphs.tsx";
@@ -56,7 +57,7 @@ export function DecisionPanel({ item, decision, writer, writesOff, reply, descri
       <StateBadge state={decision.state} />
       <span className="text-[11px] text-muted-foreground">Decision{mode === "round" ? null : ` · round ${decision.round}`}</span>
     </div>
-    <p className="mt-2 text-base font-medium leading-snug text-foreground wrap-anywhere">{decision.question ?? item.title}</p>
+    <p className="mt-2 text-base font-medium leading-snug text-foreground wrap-anywhere"><WebText text={decision.question ?? item.title} /></p>
     {decision.options.length > 0 ? <div className="mt-3">
       <p className="mb-1.5 text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">Options{canReply ? <span className="font-normal normal-case tracking-normal"> · tap one to reply with it</span> : null}</p>
       <ul className="space-y-1.5">{decision.options.map(option => {
@@ -78,7 +79,7 @@ export function DecisionPanel({ item, decision, writer, writesOff, reply, descri
           : <div className={cx(box, "bg-card")}>{content}</div>}</li>;
       })}</ul>
     </div> : null}
-    {decision.recommendation ? <p className="mt-3 text-sm text-foreground wrap-anywhere"><span className="font-medium">Recommended: </span>{decision.recommendation}</p> : null}
+    {decision.recommendation ? <p className="mt-3 text-sm text-foreground wrap-anywhere"><span className="font-medium">Recommended: </span><WebText text={decision.recommendation} /></p> : null}
     {decision.links.length > 0 ? <div className="mt-3">
       <p className="mb-1 text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">Links</p>
       <ul className="space-y-1">{decision.links.map((link, index) => <li key={index} className="flex min-w-0 items-baseline gap-2 text-sm wrap-anywhere">

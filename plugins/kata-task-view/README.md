@@ -34,6 +34,11 @@ initiative, someday items stay hidden unless you show them, and the page keeps
 your grouping, toggles and density per browser. `j`/`k` or the arrow keys move
 between rows, Enter opens one, and Esc closes the detail.
 
+Web URLs in titles and attention messages open directly. Mission control
+0.13.0 and later can also show this composer for ordinary `needs-human`
+requests. Its **Review & resolve** dialog shares drafts with Tasks in the same
+page. Comment and Resolve leave the issue open and send no notifications.
+
 The page is read-only on Kata except for writes on items that need you:
 **Comment** and **Resolve**, and **Reply** on decision cards (see
 [Writes](#writes)). Without `writeActor` it

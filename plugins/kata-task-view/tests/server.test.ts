@@ -404,6 +404,11 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   await harness.behavior.setSettings({ writeActor: "tester" });
   scope = (await scopeOf())!;
 
+  await harness.behavior.setSettings({ attentionValues: "needs-help,stuck,needs-human" });
+  assert.equal((await harness.behavior.callRpc("replyStatus", null) as { taskWrites: boolean }).taskWrites, true);
+  await harness.behavior.setSettings({ attentionValues: "needs-help,stuck" });
+  scope = (await scopeOf())!;
+
   // Regression: the connect-timeout retry checks the settings again before it launches.
   writeFileSync(join(dir, "connect"), "");
   writeFileSync(join(dir, "hold"), "");
@@ -550,7 +555,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   assert.deepEqual([Boolean(await bb.storage.kv.get("last:decisions-open:v4")), (await bb.storage.kv.get("last:decisions:v4")) ?? null], [true, null]);
 
   // Mission control asks whether a reply can go out before it offers Reply.
-  assert.deepEqual(await harness.behavior.callRpc("replyStatus", null), { reply: true, directReply: true });
+  assert.deepEqual(await harness.behavior.callRpc("replyStatus", null), { reply: true, taskWrites: false, directReply: true });
 
   // The card's metadata, every field checked: links bb can open, unknown kinds as text, and a
   // file link opening on decisionFileHost. A malformed field is named and left out; a plain item has no decision.

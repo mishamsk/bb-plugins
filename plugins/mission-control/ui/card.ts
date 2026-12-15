@@ -1,3 +1,5 @@
+import type { BlockedEntry, DecisionEntry } from "../contract.ts";
+import type { TaskActions } from "bb-kata-decision-card/composer.tsx";
 import type { ReplyCall, Writer, WriteResult } from "bb-kata-decision-card/types.ts";
 import { unavailableReply, upgradeMessage } from "bb-kata-decision-card/store.ts";
 import { z } from "zod";
@@ -11,8 +13,8 @@ import { z } from "zod";
 export const TASK_VIEW = "kata-task-view";
 
 /** Calls one of the task view's RPC methods and answers with its raw output. */
-export type CallTaskView = (method: "detail" | "reply" | "replyStatus", input: Record<string, unknown>) => Promise<unknown>;
-export const replyStatusSchema = z.object({ reply: z.boolean(), directReply: z.literal(true) }).loose();
+export type CallTaskView = (method: "detail" | "reply" | "replyStatus" | keyof TaskActions, input: Record<string, unknown>) => Promise<unknown>;
+export const replyStatusSchema = z.object({ reply: z.boolean(), taskWrites: z.boolean().optional(), directReply: z.literal(true) }).loose();
 
 // Loose mirrors of the task view's shapes: the fields the card reads are checked, and fields
 // either plugin adds later pass, so one plugin updated before the other keeps working.
@@ -68,6 +70,7 @@ export const cardDetailSchema = z.object({
   body: z.string().nullable(),
   comments: z.array(z.object({ author: z.string(), body: z.string(), at: z.string().nullable() }).loose()),
   commentsTruncated: z.boolean(),
+  links: z.array(z.object({ type: z.string(), direction: z.enum(["in", "out"]), ref: z.string(), title: z.string().nullable() }).loose()).optional(),
   writer: writerSchema.nullable(),
   writesOff: z.string().nullable(),
   decision: decisionSchema.nullable(),
@@ -178,4 +181,43 @@ export function replyVia(call: CallTaskView, after: (result: WriteResult | null)
       try { after(result); } catch { /* a refresh that fails shows on its own */ }
     }
   };
+}
+
+export type TaskEntry = BlockedEntry & { itemRef: string };
+export type ReviewEntry = DecisionEntry | TaskEntry;
+
+export function isTask(entry: BlockedEntry): entry is TaskEntry {
+  return entry.source === "kata" && entry.signal === "needs-human" && !!entry.itemRef;
+}
+
+/** A flag must still be the request shown on the board, never a decision or a different flag. */
+export function taskReadOnly(entry: TaskEntry, view: Extract<CardView, { kind: "card" }>, enabled: boolean): string | null {
+  const { detail, failure } = view;
+  const { item } = detail;
+  if (failure || detail.state !== "ok") return "Read-only until a fresh copy is available.";
+  if (item.status !== "open") return "This task is no longer open.";
+  if (!item.attention) return "This task no longer needs attention.";
+  if (detail.decision || item.ref !== entry.itemRef || item.attention !== entry.signal ||
+      (item.attentionMessage ?? `Marked ${entry.signal}.`) !== entry.reason || item.revision === null) {
+    return "This request has changed. Refresh the board to review it again.";
+  }
+  if (!enabled || !detail.writer) return detail.writesOff || "Comment and Resolve are unavailable. Check the Tasks plugin version and write settings.";
+  return null;
+}
+
+/** Recheck the open request before handing it to Tasks. Comment alone only checks for any flag. */
+export function taskActions(call: CallTaskView, entry: TaskEntry, after: () => void): TaskActions {
+  const send = async (method: keyof TaskActions, input: Parameters<TaskActions["comment"]>[0]): Promise<WriteResult> => {
+    try {
+      const view = await loadCard(call, entry.itemRef, true);
+      if (view.kind !== "card" || taskReadOnly(entry, view, true) || view.detail.writer?.scope !== input.scope ||
+          view.detail.writer.actor !== input.actor || view.detail.writer.attentionKey !== input.attentionKey) {
+        return { status: "conflict", posted: "no", step: "preflight", fresh: null, message: "Could not verify the current request and writer. Nothing was written. Review the refreshed task." };
+      }
+      return asWriteResult(await call(method, { ...input }));
+    } finally {
+      try { after(); } catch { /* a refresh failure cannot change the write outcome */ }
+    }
+  };
+  return { comment: input => send("comment", input), resolve: input => send("resolve", input) };
 }

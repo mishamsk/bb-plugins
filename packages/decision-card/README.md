@@ -5,6 +5,10 @@ The Kata decision card UI used by two plugins in this repository:
 - the [Kata task view](../../plugins/kata-task-view), in an item's detail;
 - [Mission control](../../plugins/mission-control), in its card modal.
 
+Both plugins also use the task composer (`composer.tsx`), its confirmation
+checks (`target.ts`) and the plain web link renderer (`web-text.tsx`).
+Tasks handles Comment and Resolve from either page.
+
 It holds the card (`panel.tsx`: question, options, recommendation, links,
 reply box, Reply: finish, the draft checks and the write result), the
 description's annotate view (`annotate.tsx`, loaded as its own chunk), the

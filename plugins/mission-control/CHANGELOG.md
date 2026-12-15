@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.0
+
+- Review direct Kata requests in Needs you with Comment and confirmed Resolve through Tasks 0.8.0. Changed or unavailable requests stay read-only.
+- Open web links directly from titles and attention messages.
+
 ## 0.12.0
 
 - Review & reply uses Kata task view 0.7.0's direct delivery to the requester. The modal shows requester and receipt queue times in local time and warns separately about routing and receipt failures.

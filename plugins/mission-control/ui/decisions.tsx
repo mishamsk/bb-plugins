@@ -1,3 +1,5 @@
+import { WebText } from "bb-kata-decision-card/web-text.tsx";
+import { isTask, type ReviewEntry } from "./card.ts";
 import type { BlockedEntry, DecisionEntry } from "../contract.ts";
 import { AttentionCard } from "./blocked.tsx";
 import { cx, type RefLink } from "./format.ts";
@@ -34,20 +36,24 @@ export function NeedsYouTag({ count }: { count: number }) {
   </span>;
 }
 
-function DecisionCard({ entry, canReply, onReview }: { entry: DecisionEntry; canReply: boolean; onReview: (entry: DecisionEntry) => void }) {
+function ReviewButton({ entry, enabled, onReview }: { entry: ReviewEntry; enabled: boolean; onReview: (entry: ReviewEntry) => void }) {
+  return <button type="button" onClick={() => onReview(entry)} aria-haspopup="dialog" data-card={"ref" in entry ? entry.ref : entry.itemRef}
+        className={cx("inline-flex min-h-11 items-center gap-1.5 rounded-md px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:py-1.5 sm:text-xs",
+          enabled ? "bg-primary text-primary-foreground hover:opacity-90" : "border border-border bg-card text-foreground hover:bg-surface-raised")}>
+        {enabled ? ("ref" in entry ? "Review & reply" : "Review & resolve") : "Review card"}
+      </button>;
+}
+
+function DecisionCard({ entry, canReply, onReview }: { entry: DecisionEntry; canReply: boolean; onReview: (entry: ReviewEntry) => void }) {
   return <li className="px-4 py-3">
     <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
       <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider text-foreground">Decision</span>
       <span className="font-mono text-[11px] text-muted-foreground">{entry.ref}</span>
     </div>
-    <p className="text-[15px] font-medium leading-snug text-foreground wrap-anywhere">{entry.question ?? entry.title}</p>
-    {entry.question ? <p className="mt-0.5 text-xs text-muted-foreground wrap-anywhere">{entry.title}</p> : null}
+    <p className="text-[15px] font-medium leading-snug text-foreground wrap-anywhere"><WebText text={entry.question ?? entry.title} /></p>
+    {entry.question ? <p className="mt-0.5 text-xs text-muted-foreground wrap-anywhere"><WebText text={entry.title} /></p> : null}
     <div className="mt-2">
-      <button type="button" onClick={() => onReview(entry)} aria-haspopup="dialog" data-card={entry.ref}
-        className={cx("inline-flex min-h-11 items-center gap-1.5 rounded-md px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:py-1.5 sm:text-xs",
-          canReply ? "bg-primary text-primary-foreground hover:opacity-90" : "border border-border bg-card text-foreground hover:bg-surface-raised")}>
-        {canReply ? "Review & reply" : "Review card"}
-      </button>
+      <ReviewButton entry={entry} enabled={canReply} onReview={onReview} />
     </div>
   </li>;
 }
@@ -58,7 +64,7 @@ function DecisionCard({ entry, canReply, onReview }: { entry: DecisionEntry; can
  * this plugin writes nothing. When the task view cannot reply now, the button reads Review card
  * and the modal is read-only.
  */
-export function NeedsYouList({ entries, itemHref, canReply, onReview, partial }: { entries: Request[]; itemHref: RefLink; canReply: boolean; onReview: (entry: DecisionEntry) => void; partial: boolean }) {
+export function NeedsYouList({ entries, itemHref, canReply, taskWrites, onReview, partial }: { entries: Request[]; itemHref: RefLink; canReply: boolean; taskWrites: boolean; onReview: (entry: ReviewEntry) => void; partial: boolean }) {
   const groups = groupRequests(entries);
   return <Panel className="overflow-hidden">
     {partial ? <p className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs text-warning-text">
@@ -72,7 +78,9 @@ export function NeedsYouList({ entries, itemHref, canReply, onReview, partial }:
       </div>
       <ul className="divide-y divide-border border-t border-border">{group.entries.map(entry => "ref" in entry
         ? <DecisionCard key={entry.id} entry={entry} canReply={canReply} onReview={onReview} />
-        : <AttentionCard key={entry.id} entry={entry} itemHref={itemHref} request />)}</ul>
+        : <AttentionCard key={entry.id} entry={entry} itemHref={itemHref} request>
+          {isTask(entry) ? <ReviewButton entry={entry} enabled={taskWrites} onReview={onReview} /> : null}
+        </AttentionCard>)}</ul>
     </section>)}
   </Panel>;
 }
