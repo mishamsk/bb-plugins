@@ -50,8 +50,9 @@ export const settingsDescriptors = {
   hillUphillValue: text("Uphill value", "Hill value shown as uphill."),
   hillDownhillValue: text("Downhill value", "Hill value shown as downhill."),
   threadKey: text("Thread key", "Metadata key holding the coordinator's bb thread id."),
+  inactiveHours: { type: "number", label: "Inactive threads (hours)", description: "Show uncovered coordinators and PR owners inactive longer than this.", default: 48, experimental_schema: z.number().int().positive() },
   attentionKey: text("Attention key", "Metadata key that flags an item as needing attention."),
-  attentionValues: text("Attention values", "Comma-separated attention values that count as blocked."),
+  attentionValues: text("Attention values", "Comma-separated flags. needs-human requests input. Other values indicate a stall. Decision cards always go to Needs you."),
   attentionMessageKey: text("Attention message key", "Metadata key with the reason text."),
   decisionLabel: { type: "string", label: "Decision label", description: "Label that marks decision cards: open items flagged for attention with this label show under Needs you instead of Blocked. Empty treats them as any other flagged item.", default: "decision" },
   ideaLabel: text("Idea label", "Label for ideas, for the triage counter."),
@@ -87,6 +88,7 @@ export type Config = {
   rankKey: string; stageKey: string; appetiteKey: string;
   hillKey: string; hillUphillValue: string; hillDownhillValue: string;
   threadKey: string;
+  inactiveHours: number;
   attentionKey: string; attentionValues: string[]; attentionMessageKey: string;
   decisionLabel: string;
   ideaLabel: string; triageStageValue: string; decayKey: string;
@@ -124,6 +126,7 @@ export function parseConfig(raw: RawSettings): Config {
     rankKey: str(raw.rankKey), stageKey: str(raw.stageKey), appetiteKey: str(raw.appetiteKey),
     hillKey: str(raw.hillKey), hillUphillValue: str(raw.hillUphillValue), hillDownhillValue: str(raw.hillDownhillValue),
     threadKey: str(raw.threadKey),
+    inactiveHours: positive(raw.inactiveHours, 48),
     attentionKey: str(raw.attentionKey), attentionValues: commaList(raw.attentionValues), attentionMessageKey: str(raw.attentionMessageKey),
     decisionLabel: str(raw.decisionLabel, "decision"),
     ideaLabel: str(raw.ideaLabel), triageStageValue: str(raw.triageStageValue), decayKey: str(raw.decayKey),

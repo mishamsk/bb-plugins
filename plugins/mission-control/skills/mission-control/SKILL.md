@@ -26,10 +26,14 @@ Now without this key shows as unstaffed.
 
 ## Flag that you need the user
 
-Set the item's `attentionKey` to one of `attentionValues` and its
-`attentionMessageKey` to one short sentence saying what you need. The item can
-be the initiative itself, a child or a grandchild; the board files it under its
-initiative. Clear both keys once it is resolved.
+Use only configured `attentionValues`. Set the item's `attentionKey` to `stuck`
+once when a current commitment cannot progress. Give the cause and unblock
+action in `attentionMessageKey`. Use `needs-human` for direct input and a
+decision card for choices. Custom values other than `needs-human` signal a
+stall on ordinary items. Leave routine dependency sequencing to Tasks and
+Kata readiness. Only a direct stall or failed coordinator turns an initiative
+red. Flag the affected initiative, child or grandchild. Clear both keys
+once it is resolved.
 
 A flagged item in the board's project that also has the
 `values.decisionLabel` label (default `decision`) is a decision card: the
@@ -43,9 +47,9 @@ each document note as a reference line (file and lines or a CSS selector) and
 a short quoted excerpt before the note. The
 label must match the task view's `decisionLabel`.
 
-You do not need to flag a pending question or approval in your own thread: the
-board already shows coordinator threads that wait for input, failed, or end
-their last reply with a question.
+Pending bb questions or approvals on Now coordinators and their workers
+already appear in Needs you with a thread link. An unread question mark
+is only a hint. Report a real stall explicitly.
 
 ## Read the board
 
@@ -53,16 +57,29 @@ their last reply with a question.
 bb plugin rpc call mission-control missionSnapshot --json
 ```
 
-The result has `now` (initiatives with `coordinator`, `children`, `blocked`),
-`next`, `blocked` and `other` (entries with `source`, `signal`, `reason`,
-`initiativeRef`, `threadId`), `decisions` (decision cards that need the user,
-with `ref`, `question`, `initiativeRef`), `counters` and `summary`
-(`summary.needsYou` counts the cards; `summary.waiting` counts only Now
-coordinators waiting for input). `state` is `ok`,
-`setup` (settings missing, listed in `missingSettings`), `stale` (Kata was
-unreachable; the data is the last good board, from `fetchedAt`) or `error`.
-`unavailable` lists parts that could not be read (`attention`, `coordinators`,
-`children`); an empty `blocked` list then does not mean nothing is blocked.
+- `now` has `coordinator`, `children`, `blocked` and up to two linked `ready`
+  tasks, ordered by priority, newest update and qualified ref. A null list
+  means unreadable. Check `readyPartial` for incomplete results. Empty Ready
+  work never creates a stall. `next` has no preview.
+- `blocked` and `other` list reported stalls and coordinator failures.
+  `decisions` holds cards with Reply and `requests` holds other human flags
+  and thread waits. The badge adds `summary.blocked` and `summary.needsYou`,
+  counting each item or thread once. `summary.waiting` separately counts
+  waiting Now initiatives, including those sharing a coordinator.
+- `inactive` lists unarchived coordinators and PR owners without active work
+  or visible next steps, outside the badge. The linked Now threads must
+  share a parent. Its live direct children count as coordinators and their
+  direct children titled `PR owner:` or `PR-owner:` (case insensitive) count
+  as owners. A candidate must be older than `values.inactiveHours` since
+  `updatedAt` (default 48). Decision cards, human requests, waits and displayed
+  Ready items cover their exact thread and its ancestors. Use `threadKey`
+  or thread references in `decision.links` for precise ownership. Otherwise
+  coverage falls back to the initiative's coordinator. Missing or ambiguous
+  ancestry and incomplete reads can suppress the list.
+
+Check `state` (`ok`, `setup`, `stale` or `error`), `fetchedAt`, `warnings`,
+`truncated` and `unavailable` (`attention`, `coordinators`, `children`, `ready`)
+before treating an empty list as conclusive.
 Results are cached briefly; pass an input file containing `{"refresh":true}`
 with `--input-file` to read Kata again.
 

@@ -88,7 +88,7 @@ const MARKS: Record<CoordinatorStatus | "unstaffed", { glyph: string; className:
   queued: { glyph: "◦", className: "text-muted-foreground", label: "Queued" },
   idle: { glyph: "◐", className: "text-muted-foreground", label: "Idle" },
   waiting: { glyph: "▲", className: "text-attention", label: "Waiting for input" },
-  question: { glyph: "▲", className: "text-attention", label: "Asked a question" },
+  question: { glyph: "?", className: "text-muted-foreground", label: "Idle · possible question" },
   failed: { glyph: "✕", className: "text-destructive", label: "Failed" },
   offline: { glyph: "◌", className: "text-muted-foreground", label: "Host offline" },
   archived: { glyph: "◇", className: "text-warning", label: "Archived" },

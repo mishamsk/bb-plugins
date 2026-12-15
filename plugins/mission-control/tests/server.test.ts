@@ -116,12 +116,18 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.deepEqual(snapshot.next.map(item => item.ref), ["acme#gamma"]);
   assert.deepEqual(snapshot.blocked.map(entry => [entry.source, entry.signal, entry.reason]), [
     ["kata", "help-wanted", "Choose the rollout date"],
+  ]);
+  assert.deepEqual(snapshot.requests.map(entry => [entry.source, entry.signal, entry.reason]), [
     ["bb", "waiting for input", "Ship on Friday?"],
   ]);
+  assert.deepEqual(alpha!.ready?.map(task => task.ref), ["tools#build"]);
+  assert.equal(alpha!.blocked, false);
+  await harness.behavior.callRpc("missionSnapshot", null);
+  assert.deepEqual(logLines(kataLog).filter(call => call.args[0] === "ready").map(call => call.args), [["ready", "--all", "--json"]]);
   assert.deepEqual(snapshot.counters, { triage: 3, decay: 1 });
   // A decision card needs you apart from Blocked and from the coordinators' waiting tally; the badge counts both.
   assert.deepEqual([snapshot.decisions.map(entry => [entry.ref, entry.initiativeRef, entry.question]), snapshot.summary.needsYou, snapshot.summary.waiting],
-    [[["acme#card1", "acme#alpha", "Vendor A or B?"]], 1, 1]);
+    [[["acme#card1", "acme#alpha", "Vendor A or B?"]], 2, 1]);
   assert.equal((await harness.behavior.callRpc("badge", {}) as { count: number }).count, 3);
 
   // A pending question that cannot be read still shows as waiting, without text that may belong
@@ -142,7 +148,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   interactionsFail = false;
   assert.deepEqual([asked.now[0]!.coordinator?.status, asked.now[0]!.coordinator?.detail], ["waiting", null]);
 
-  // An idle coordinator runs while its worker does, and a worker waiting for input is the thread Blocked opens.
+  // An idle coordinator runs while its worker does, and a worker waiting for input is the thread Needs you opens.
   const lastSaved = async () => (await bb.storage.kv.get<{ value: MissionSnapshot }>("last-snapshot"))?.value.fetchedAt;
   const coordinatorOf = (board: MissionSnapshot) => [board.now[0]!.coordinator?.status, board.now[0]!.coordinator?.detail];
   alphaPending = false;
@@ -152,7 +158,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.deepEqual([coordinatorOf(busy), busy.summary.running, busy.summary.idle], [["running", "1 worker running"], 1, 0]);
   workerFields = { hasPendingInteraction: true };
   const stuck = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
-  assert.deepEqual(stuck.blocked.filter(entry => entry.source === "bb").map(entry => [entry.reason, entry.threadId]),
+  assert.deepEqual(stuck.requests.filter(entry => entry.source === "bb").map(entry => [entry.reason, entry.threadId]),
     [["Worker “Alpha worker” is waiting for your input.", "thr_worker"]]);
   // After a running board, failing worker reads show unknown, never the old state, and do not keep
   // the rest of the board from becoming the last good one.
@@ -164,12 +170,14 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
     assert.deepEqual([coordinatorOf(unread), unread.summary.running, unread.summary.idle, unread.summary.other, unread.unavailable], [["unknown", null], 0, 0, 1, ["coordinators"]]);
     assert.equal(await lastSaved(), unread.fetchedAt);
   }
-  // A question of the coordinator's own still shows.
+  // An inferred question cannot mask missing workers or generate a request.
   alphaFields = { latestAttentionAt: 5 };
   const own = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
-  assert.deepEqual(coordinatorOf(own), ["question", "Ready to ship?"]);
+  assert.deepEqual(coordinatorOf(own), ["unknown", null]);
   descendantsFail = false;
   workerFields = null;
+  const hint = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
+  assert.deepEqual([coordinatorOf(hint), hint.summary.waiting, hint.summary.idle, hint.requests], [["question", "Ready to ship?"], 0, 1, []]);
   alphaFields = {};
   alphaPending = true;
 
@@ -179,7 +187,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.equal(await lastSaved(), known.fetchedAt);
   listFails = true;
   const carried = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
-  assert.deepEqual([coordinatorOf(carried), carried.summary.waiting, carried.blocked.filter(entry => entry.source === "bb").length],
+  assert.deepEqual([coordinatorOf(carried), carried.summary.waiting, carried.requests.filter(entry => entry.source === "bb").length],
     [["waiting", "Ship on Friday?"], 1, 0]);
   // A board carrying it is cached only until then: a normal read just past the expiry builds anew.
   const clock = Date.now;
@@ -204,7 +212,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   const calls = logLines(kataLog);
   assert.deepEqual(calls.slice(0, 2).map(call => call.godebug), [null, "netdns=go"]);
   assert.ok(calls.slice(1).every(call => call.godebug === "netdns=go"));
-  assert.ok(calls.every(call => call.args[0] === "list" || call.args[0] === "show"));
+  assert.ok(calls.every(call => ["list", "show", "ready"].includes(call.args[0])));
   // Lists read bounded pages and follow the cursor.
   const nowCalls = calls.filter(call => call.args.includes("lane=now"));
   assert.ok(nowCalls.every(call => call.args.join(" ").includes("--sort created --limit 200")));
@@ -367,4 +375,73 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   const lastSession = lastCalls.filter(call => call.args[0] === "new").at(-1)!.args[1];
   assert.ok(lastCalls.some(call => call.args[0] === "kill" && call.args[1] === lastSession));
   await collecting;
+});
+
+test("shared coordinator, concurrent input, subtree coverage and strict inactivity age through the board and badge", async t => {
+  const now = Date.parse("2026-06-15T12:00:00Z");
+  const hour = 3_600_000;
+  const cutoff = now - 48 * hour;
+  const clock = Date.now;
+  Date.now = () => now;
+  t.after(() => { Date.now = clock; });
+  const row = (id: string, parentThreadId = "thr_root", fields = {}) =>
+    ({ ...threadRow(id, {}), title: id, updatedAt: cutoff - 1, parentThreadId, ...fields });
+  const owner = (id: string, fields = {}) => row(id, "thr_alpha", { title: "PR owner: " + id, ...fields });
+  const pending = { hasPendingInteraction: true };
+  let failing = false, treeGap = false, wait = true;
+  const rows = () => [
+    row("thr_alpha", "thr_root", failing ? { status: "error", ...pending } : {}),
+    row("thr_old", "thr_root", { updatedAt: cutoff - 2 }), row("thr_boundary", "thr_root", { updatedAt: cutoff }),
+    row("thr_new", "thr_root", { updatedAt: cutoff + 1 }),
+    row("thr_queued", "thr_root", { status: "pending" }), row("thr_work", "thr_root", { activity: { activeWorkflowCount: 1 } }),
+    owner("thr_uncovered", { title: "pr-OWNER: change" }), owner("thr_linked"), owner("thr_ready"),
+    row("thr_nested", "thr_ready"), row("thr_deep", "thr_nested"), row("thr_regular", "thr_alpha"),
+    owner("thr_approval", wait ? pending : {}), row("thr_worker", "thr_approval", wait ? pending : {}),
+  ];
+  const below = (id: string): string[] => rows().filter(item => item.parentThreadId === id).flatMap(item => [item.id, ...below(item.id)]);
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "mission-control",
+    settings: {
+      kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", kataEnv: "FAKE_SHARED=1",
+      project: "acme", laneKey: "lane", laneNowValue: "now", threadKey: "thread", attentionKey: "attention", attentionValues: "help-wanted",
+    },
+    sdk: { threads: {
+      list: async ({ threadIds }) => rows().filter(row => threadIds?.includes(row.id) && !(treeGap && row.id === "thr_old")),
+      experimental_listDescendants: async ({ threadIds }) =>
+        ({ threads: threadIds.map(threadId => ({ threadId, descendantIds: below(threadId) })) }),
+      interactions: { list: async () => [{ payload: { question: "Continue?" } }] },
+    } },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const refresh = () => harness.behavior.callRpc("missionSnapshot", { refresh: true }) as Promise<MissionSnapshot>;
+  const first = await refresh();
+  assert.deepEqual(first.inactive.map(entry => [entry.threadId, entry.role]), [["thr_old", "coordinator"], ["thr_uncovered", "PR owner"]]);
+  assert.deepEqual(first.requests.map(entry => entry.threadId), ["thr_approval", "thr_worker"]);
+  assert.deepEqual([first.summary.waiting, first.summary.needsYou, first.summary.blocked], [2, 3, 1]);
+  assert.deepEqual(await harness.behavior.callRpc("badge", {}), { count: 4 });
+  failing = true;
+  const failed = await refresh();
+  assert.deepEqual(failed.now.map(item => item.blocked), [true, true]);
+  assert.deepEqual(failed.requests.map(entry => entry.threadId), ["thr_approval", "thr_worker"]);
+  assert.match(failed.blocked.find(entry => entry.threadId === "thr_alpha")!.reason, /failed.*waiting for input.*Continue/);
+  assert.deepEqual(await harness.behavior.callRpc("badge", {}), { count: 5 });
+  // With input resolved, a request without an owner covers the coordinator, never its PR owners.
+  failing = wait = false;
+  await harness.behavior.setSettings({ attentionValues: "needs-human", kataEnv: "FAKE_SHARED=1;FAKE_READY=empty" });
+  const human = await refresh();
+  assert.deepEqual(human.requests.map(row => row.itemRef), ["acme#request"]);
+  assert.deepEqual(human.inactive.map(row => row.threadId).sort(), ["thr_approval", "thr_linked", "thr_old", "thr_ready", "thr_uncovered"]);
+  treeGap = true;
+  assert.deepEqual((await refresh()).inactive, []);
+  treeGap = false;
+  await harness.behavior.setSettings({ inactiveHours: 49 });
+  assert.deepEqual((await refresh()).inactive, []);
+  for (const mode of ["partial", "error"]) {
+    await harness.behavior.setSettings({ inactiveHours: 48, kataEnv: `FAKE_SHARED=1;FAKE_READY=${mode}` });
+    const incomplete = await refresh();
+    assert.deepEqual([incomplete.unavailable, incomplete.inactive], [["ready"], []]);
+    assert.equal(incomplete.now[0]!.readyPartial, mode === "partial");
+    assert.equal(incomplete.now[0]!.ready === null, mode === "error");
+  }
 });

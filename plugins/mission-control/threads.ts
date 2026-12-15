@@ -39,7 +39,7 @@ async function listRows(sdk: Sdk, threadIds: string[], archived: boolean | undef
   return rows;
 }
 
-/** How far below a coordinator a worker may sit: children, grandchildren and their children. */
+/** Depth of the running count (pending input counts at every read depth): children, grandchildren and their children. */
 export const WORKER_DEPTH = 3;
 /** Descendants read per coordinator; with more, it shows only what its own row proves. */
 export const WORKER_LIMIT = 200;
@@ -51,10 +51,11 @@ export const WORKER_LIMIT = 200;
  * apply afterwards. A coordinator whose descendants could not be read is missing from the result;
  * one with more than WORKER_LIMIT of them is reported as cut off.
  */
-async function readWorkers(sdk: Sdk, coordinatorIds: string[], signal: AbortSignal): Promise<{ workers: Map<string, Workers>; cutOff: Set<string> }> {
+async function readWorkers(sdk: Sdk, coordinatorIds: string[], signal: AbortSignal): Promise<{ workers: Map<string, Workers>; cutOff: Set<string>; rows: Map<string, ThreadRow> }> {
   const workers = new Map<string, Workers>();
+  const rows = new Map<string, ThreadRow>();
   const cutOff = new Set<string>();
-  if (coordinatorIds.length === 0) return { workers, cutOff };
+  if (coordinatorIds.length === 0) return { workers, cutOff, rows };
   const descendants = new Map<string, string[]>();
   for (let start = 0; start < coordinatorIds.length; start += 200) {
     const page = coordinatorIds.slice(start, start + 200);
@@ -65,7 +66,6 @@ async function readWorkers(sdk: Sdk, coordinatorIds: string[], signal: AbortSign
     }
   }
   const ids = [...new Set([...descendants.values()].flat())];
-  const rows = new Map<string, ThreadRow>();
   if (ids.length > 0) for (const row of await listRows(sdk, ids, false, signal)) rows.set(row.id, row);
   for (const id of coordinatorIds) {
     const below = descendants.get(id);
@@ -74,19 +74,22 @@ async function readWorkers(sdk: Sdk, coordinatorIds: string[], signal: AbortSign
     const state: Workers = { running: 0, waiting: [] };
     for (const childId of below) {
       const row = rows.get(childId);
-      if (!row || row.archivedAt !== null || depthBelow(row, id, rows) === null) continue;
+      if (!row) { cutOff.add(id); continue; }
+      if (row.archivedAt !== null) continue;
+      const depth = depthBelow(row, id, rows);
+      if (depth === null) { cutOff.add(id); continue; }
       if (row.hasPendingInteraction) state.waiting.push({ threadId: row.id, title: row.title || row.titleFallback || null });
-      else if (isRunning(row)) state.running += 1;
+      else if (depth <= WORKER_DEPTH && isRunning(row)) state.running += 1;
     }
     workers.set(id, state);
   }
-  return { workers, cutOff };
+  return { workers, cutOff, rows };
 }
 
-/** Levels from `ancestorId` down to `row`, or null past WORKER_DEPTH or through a thread that was not read. */
+/** Levels from `ancestorId` down to `row`, or null through a thread that was not read or a cycle. */
 function depthBelow(row: ThreadRow, ancestorId: string, rows: Map<string, ThreadRow>): number | null {
   let current: ThreadRow | undefined = row;
-  for (let depth = 1; depth <= WORKER_DEPTH; depth++) {
+  for (let depth = 1; depth <= WORKER_LIMIT; depth++) {
     const parent: string | null | undefined = current.parentThreadId;
     if (parent === ancestorId) return depth;
     current = parent ? rows.get(parent) : undefined;
@@ -102,6 +105,10 @@ function depthBelow(row: ThreadRow, ancestorId: string, rows: Map<string, Thread
  */
 export type CoordinatorReads = {
   coordinators: Map<string, Coordinator>;
+  /** Independent of the single status on the coordinator chip. */
+  workerWaits: Map<string, Workers["waiting"]>;
+  /** Known rows for the separate inactivity check. */
+  rows: Map<string, ThreadRow>;
   /** Threads whose own state could not be read completely; their classification may be wrong. */
   partial: Set<string>;
   /** Threads whose workers could not all be read; they show only what their own row proves. */
@@ -113,7 +120,7 @@ export async function readCoordinators(sdk: Sdk, threadIds: readonly string[], s
   const rows = new Map<string, ThreadRow>();
   const partial = new Set<string>();
   const workersUnread = new Set<string>();
-  if (ids.length === 0) return { coordinators: new Map(), partial, workersUnread };
+  if (ids.length === 0) return { coordinators: new Map(), partial, workersUnread, workerWaits: new Map(), rows };
   for (const row of await listRows(sdk, ids, undefined, signal)) rows.set(row.id, row);
   const missing = ids.filter(id => !rows.has(id));
   // When the archived lookup fails, a thread that is still missing is unknown, not a broken link.
@@ -123,8 +130,10 @@ export async function readCoordinators(sdk: Sdk, threadIds: readonly string[], s
     for (const row of archived) rows.set(row.id, row);
   }
   const live = ids.filter(id => rows.get(id)?.archivedAt === null);
-  const { workers, cutOff } = await readWorkers(sdk, live, signal)
-    .catch((): Awaited<ReturnType<typeof readWorkers>> => ({ workers: new Map(), cutOff: new Set() }));
+  const { workers, cutOff, rows: workerRows } = await readWorkers(sdk, live, signal)
+    .catch((): Awaited<ReturnType<typeof readWorkers>> => ({ workers: new Map(), cutOff: new Set(), rows: new Map() }));
+  const workerWaits = new Map<string, Workers["waiting"]>();
+  for (const [id, state] of workers) if (state.waiting.length) workerWaits.set(id, state.waiting);
   const entries = await mapLimit(ids, 4, async (id): Promise<readonly [string, Coordinator]> => {
     const row = rows.get(id);
     if (!row && !archivedRead) {
@@ -134,13 +143,9 @@ export async function readCoordinators(sdk: Sdk, threadIds: readonly string[], s
     const failed = () => { partial.add(id); return null; };
     const extra: ClassifyExtra = {};
     if (row && row.archivedAt === null) {
-      // Unread or cut-off workers leave the coordinator uncertain unless its own pending question
-      // or failure, which no worker outranks, decides it.
-      extra.workers = workers.get(id) ?? null;
-      const ownDecides = row.hasPendingInteraction || row.status === "error" || row.runtime.displayStatus === "error";
-      if ((!extra.workers || cutOff.has(id)) && !ownDecides) workersUnread.add(id);
-      // Past the cap, a worker beyond it may outrank anything the first ones show.
-      if (cutOff.has(id)) extra.workers = null;
+      // Even when the chip is certain, other workers may also be waiting.
+      extra.workers = cutOff.has(id) ? null : workers.get(id) ?? null;
+      if (!extra.workers) workersUnread.add(id);
     }
     if (row && row.archivedAt === null && row.hasPendingInteraction) {
       extra.pending = await sdk.threads.interactions.list({ threadId: id, signal }).then(summarizeInteraction, failed);
@@ -151,5 +156,30 @@ export async function readCoordinators(sdk: Sdk, threadIds: readonly string[], s
     }
     return [id, classifyThread(id, row, extra)] as const;
   });
-  return { coordinators: new Map(entries), partial, workersUnread };
+  return { coordinators: new Map(entries), partial, workersUnread, workerWaits, rows: new Map([...workerRows, ...rows]) };
+}
+
+/** Only expand a single, known parent of all linked Now coordinators. Reuse the
+ * worker reads, fetching extra siblings and deeper descendants in batches. */
+export async function readOwnerTree(sdk: Sdk, ids: string[], known: Map<string, ThreadRow>, signal: AbortSignal) {
+  if (!ids.length) return null;
+  const root = known.get(ids[0]!)?.parentThreadId;
+  if (!root || ids.some(id => known.get(id)?.parentThreadId !== root || known.get(id)?.archivedAt !== null)) return null;
+
+  const result = await sdk.threads.experimental_listDescendants({ threadIds: [root], includeHidden: true, signal });
+  const below = result.threads.find(entry => entry.threadId === root)?.descendantIds;
+  if (!below) throw new Error("Missing thread tree");
+  const members = new Set(below);
+  if ([...known.keys()].some(id => !members.has(id))) throw new Error("Incomplete thread tree");
+  const extra = await listRows(sdk, below.filter(id => !known.has(id)), false, signal);
+  const rows = new Map(known);
+  for (const row of extra) rows.set(row.id, row);
+  for (const id of members) {
+    const row = rows.get(id);
+    const parent = row?.parentThreadId;
+    if (!row || row.archivedAt !== null || !parent || (parent !== root && !members.has(parent))) {
+      throw new Error("Incomplete thread ancestry");
+    }
+  }
+  return { root, rows };
 }

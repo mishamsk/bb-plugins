@@ -9,7 +9,7 @@ import { ghCredential, ghExec, GithubReads, type GhCredential } from "./github.t
 import { emptyPrs, groupPrs, linkedPrs } from "./prs.ts";
 import { buildBoard, initiativeIndex, isExcluded, type AttentionHits } from "./model.ts";
 import { missingKataSettings, parseConfig, settingsDescriptors, type Config, type DiskMachine } from "./settings.ts";
-import { readCoordinators } from "./threads.ts";
+import { readCoordinators, readOwnerTree } from "./threads.ts";
 import { readProviderUsage } from "./usage.ts";
 
 const LAST_SNAPSHOT_KEY = "last-snapshot";
@@ -32,7 +32,7 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 
 /** Everything that changes what the board shows. Hashed, as it includes the token. */
 // Leave widget-only settings out to preserve the scope of the stored board.
-const kataScope = ({ usageMachines: _usage, prs: _prs, ...config }: Config) => hash({ ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, disk: null });
+const kataScope = ({ usageMachines: _usage, prs: _prs, ...config }: Config) => hash({ boardVersion: 2, ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, disk: null });
 /** Everything that changes how disks are collected, apart from the machines themselves. */
 const diskScope = (config: Config) => hash([config.disk.rexExecutable, config.disk.rexEnv, config.disk.dyskCommand]);
 /** Disk results are keyed by everything that identifies a machine's data, not just its label. */
@@ -41,7 +41,7 @@ const machineKey = (machine: DiskMachine) => JSON.stringify([machine.label, mach
 function emptySnapshot(state: MissionSnapshot["state"], extra: Partial<MissionSnapshot> = {}): MissionSnapshot {
   return {
     state, missingSettings: [], error: null, fetchedAt: null, truncated: false,
-    now: [], next: [], blocked: [], other: [], decisions: [], counters: { triage: null, decay: null },
+    now: [], next: [], blocked: [], other: [], decisions: [], requests: [], inactive: [], counters: { triage: null, decay: null },
     summary: { inFlight: 0, running: 0, waiting: 0, failed: 0, idle: 0, unstaffed: 0, other: 0, blocked: 0, needsYou: 0 },
     unavailable: [], warnings: [], ...extra,
   };
@@ -212,7 +212,7 @@ export default async function plugin(bb: BbPluginApi) {
         counter("decay", Boolean(config.decayKey), { project: config.project, status: "open", meta: [config.decayKey] }),
       ]);
       ensureCurrent(run);
-      // kata show on every initiative in both lanes: children, ancestry and the children's blockers.
+      // kata show on every initiative in both lanes: progress and ancestry.
       const initiatives = [...now.issues, ...next?.issues ?? []].filter(issue => !isExcluded(issue, config.excludedLabels));
       const shows = new Map<string, KataShow | Error>(await mapLimit(initiatives, KATA_CONCURRENCY, async issue =>
         [issue.qualified_id, await kata.show(issue.qualified_id, signal).catch((error: unknown) =>
@@ -227,7 +227,7 @@ export default async function plugin(bb: BbPluginApi) {
       const attention: AttentionHits[] = config.attentionKey
         ? await mapLimit(config.attentionValues, KATA_CONCURRENCY, async value => {
           try {
-            const hits = await kata.list({ all: true, meta: [`${config.attentionKey}=${value}`] }, signal);
+            const hits = await kata.list({ all: true, status: "open", meta: [`${config.attentionKey}=${value}`] }, signal);
             if (hits.truncated) {
               failedValues.add(value);
               warnings.push(`Kata cut the "${value}" items off at its row limit${last ? "; adding the last known ones" : ""}.`);
@@ -242,39 +242,46 @@ export default async function plugin(bb: BbPluginApi) {
         : [];
       ensureCurrent(run);
       if (failedValues.size > 0) unavailable.push("attention");
-      const carried: BlockedEntry[] = [...last?.blocked ?? [], ...last?.other ?? []]
-        .filter(entry => entry.source === "kata" && failedValues.has(entry.signal) && entry.id.startsWith(`kata:${entry.signal}:`));
-      // A board stored before decision cards existed has none; its scope differs anyway.
+      const carried: BlockedEntry[] = [...last?.blocked ?? [], ...last?.other ?? [], ...last?.requests ?? []]
+        .filter(entry => entry.source === "kata" && failedValues.has(entry.signal));
       const carriedDecisions = (last?.decisions ?? []).filter(entry => failedValues.has(entry.attention));
+      const index = initiativeIndex({ config, now, next, shows });
+      const ready = index.nowIssues.length ? await kata.ready(signal).catch((error: Error) => {
+        warnings.push(`Ready tasks could not be read. ${error.message}`);
+        return null;
+      }) : undefined;
+      if (ready?.truncated) warnings.push("Kata returned only part of the Ready list. Higher priority tasks may be missing.");
+      ensureCurrent(run);
       const threadIds = config.threadKey
-        ? now.issues.map(issue => issue.metadata[config.threadKey]?.trim()).filter((id): id is string => Boolean(id))
+        ? index.nowIssues.map(issue => issue.metadata[config.threadKey]?.trim()).filter((id): id is string => Boolean(id))
         : [];
       const lastKnown = new Map<string, Coordinator>((last?.now ?? []).flatMap(item => item.coordinator ? [[item.coordinator.threadId, item.coordinator] as const] : []));
-      let threadsUnavailable = false;
       let carryUntil: number | null = null;
-      // Gaps in the workers alone do not keep the rest of the board from becoming the last good one.
-      let workerGapsOnly = false;
-      const threads = await readCoordinators(bb.sdk, threadIds, signal).then(read => {
-        // A thread read only partly shows what its own row proves and is otherwise unknown; an old
-        // state is never carried over, so it cannot freeze while reads keep failing.
-        if (read.partial.size === 0 && read.workersUnread.size === 0) return read.coordinators;
-        unavailable.push("coordinators");
-        workerGapsOnly = read.partial.size === 0;
-        warnings.push("Some coordinator threads or their workers could not be read completely; they show only what is certain.");
-        return read.coordinators;
-      }, error => {
-        threadsUnavailable = true;
+      const read = await readCoordinators(bb.sdk, threadIds, signal).catch(error => {
         unavailable.push("coordinators");
         // Last known states expire after two cache periods; then the coordinators are unknown.
         const carry = typeof last?.fetchedAt === "number" && Date.now() - last.fetchedAt <= 2 * config.cacheMs;
         if (carry) carryUntil = last!.fetchedAt! + 2 * config.cacheMs;
         warnings.push(`Reading coordinator threads failed${carry ? "; showing their last known state" : ""}: ${error instanceof Error ? error.message : String(error)}`);
-        return carry ? lastKnown : new Map<string, Coordinator>();
+        return null;
       });
       ensureCurrent(run);
-      const index = initiativeIndex({ config, now, next, shows });
+      // A partial read shows only what the current rows prove. Carry old states only on total failure.
+      const threads = read?.coordinators ?? (carryUntil ? lastKnown : new Map<string, Coordinator>());
+      const workerGapsOnly = read && !read.partial.size && read.workersUnread.size > 0;
+      if (read && (read.partial.size || read.workersUnread.size)) {
+        unavailable.push("coordinators");
+        warnings.push("Some coordinator threads or their workers could not be read completely.");
+      }
+      const ownerTree = read && !index.truncated && !unavailable.length && ready && !ready.truncated
+        ? await readOwnerTree(bb.sdk, threadIds, read.rows, signal).catch(() => {
+          warnings.push("Inactive threads omitted because the thread tree could not be read completely.");
+          return null;
+        }) : null;
+      ensureCurrent(run);
       const board = buildBoard({
-        index, config, now, next, shows, attention, carried, carriedDecisions, threads, threadsUnavailable, unavailable,
+        ready, workerWaits: read?.workerWaits, ownerTree,
+        index, config, now, next, shows, attention, carried, carriedDecisions, threads, threadsUnavailable: !read, unavailable,
         counters: { triage, decay }, fetchedAt: Date.now(),
       });
       const snapshot: MissionSnapshot = { state: "ok", missingSettings: [], error: null, ...board, warnings: [...board.warnings, ...warnings] };
@@ -296,7 +303,7 @@ export default async function plugin(bb: BbPluginApi) {
       bb.log.warn(`Kata read failed: ${failure.message}`);
       const last = await readLastGood(scope);
       ensureCurrent(run);
-      return last ? { ...last, state: "stale", error: failure } : emptySnapshot("error", { error: failure });
+      return last ? { ...last, inactive: [], state: "stale", error: failure } : emptySnapshot("error", { error: failure });
     }
   }
 

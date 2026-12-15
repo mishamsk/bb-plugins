@@ -1,33 +1,35 @@
-import type { DecisionEntry } from "../contract.ts";
-import { cx } from "./format.ts";
+import type { BlockedEntry, DecisionEntry } from "../contract.ts";
+import { AttentionCard } from "./blocked.tsx";
+import { cx, type RefLink } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { Panel } from "./primitives.tsx";
 
-type Group = { key: string; title: string; lane: DecisionEntry["lane"]; entries: DecisionEntry[] };
+type Request = DecisionEntry | BlockedEntry;
+type Group = { key: string; title: string; lane: DecisionEntry["lane"]; entries: Request[] };
 
-/** Cards grouped by initiative, in the board's order; cards under no Now or Next initiative last. */
-export function groupDecisions(decisions: readonly DecisionEntry[]): Group[] {
+/** Requests grouped by initiative; the board supplies lane order with Other last. */
+export function groupRequests(entries: readonly Request[]): Group[] {
   const groups = new Map<string, Group>();
-  for (const entry of decisions) {
+  for (const entry of entries) {
     const key = entry.initiativeRef ?? "";
     const group = groups.get(key) ?? { key, title: entry.initiativeTitle ?? entry.initiativeRef ?? "Other", lane: entry.lane, entries: [] };
     group.entries.push(entry);
     groups.set(key, group);
   }
-  return [...groups.values()].sort((a, b) => (a.key === "" ? 1 : 0) - (b.key === "" ? 1 : 0));
+  return [...groups.values()];
 }
 
-/** Open decision cards per initiative, as Needs you counts, from the board's cards. */
-export function needsYouByInitiative(decisions: readonly DecisionEntry[]): Map<string, number> {
+/** Cards and requests per initiative. */
+export function needsYouByInitiative(entries: readonly Request[]): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const entry of decisions) if (entry.initiativeRef) counts.set(entry.initiativeRef, (counts.get(entry.initiativeRef) ?? 0) + 1);
+  for (const entry of entries) if (entry.initiativeRef) counts.set(entry.initiativeRef, (counts.get(entry.initiativeRef) ?? 0) + 1);
   return counts;
 }
 
-/** "Needs you · N" beside an initiative that has decision cards waiting. */
+/** "Needs you · N" beside an initiative that has requests waiting. */
 export function NeedsYouTag({ count }: { count: number }) {
   if (count <= 0) return null;
-  return <span className="inline-flex shrink-0 items-center gap-1 rounded bg-surface-destructive px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-destructive-text">
+  return <span className="inline-flex shrink-0 items-center gap-1 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-foreground">
     <Glyph name="warning" className="size-3" />Needs you · {count}
   </span>;
 }
@@ -51,24 +53,26 @@ function DecisionCard({ entry, canReply, onReview }: { entry: DecisionEntry; can
 }
 
 /**
- * Decision cards that need the user, grouped as "Needs you · N" per initiative. Review & reply
+ * Cards, flags and waits grouped as "Needs you · N" per initiative. Review & reply
  * opens the card in a modal over the board, read and answered through the Kata task view's RPCs;
  * this plugin writes nothing. When the task view cannot reply now, the button reads Review card
  * and the modal is read-only.
  */
-export function NeedsYouList({ decisions, canReply, onReview, partial }: { decisions: DecisionEntry[]; canReply: boolean; onReview: (entry: DecisionEntry) => void; partial: boolean }) {
-  const groups = groupDecisions(decisions);
+export function NeedsYouList({ entries, itemHref, canReply, onReview, partial }: { entries: Request[]; itemHref: RefLink; canReply: boolean; onReview: (entry: DecisionEntry) => void; partial: boolean }) {
+  const groups = groupRequests(entries);
   return <Panel className="overflow-hidden">
     {partial ? <p className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs text-warning-text">
-      <Glyph name="warning" className="size-3 shrink-0" />Could not read every attention flag; showing what was last known.
+      <Glyph name="warning" className="size-3 shrink-0" />Some requests may be missing or out of date.
     </p> : null}
     {groups.map((group, index) => <section key={group.key} aria-label={group.title} className={cx(index > 0 && "border-t border-border")}>
       <div className="flex items-baseline gap-2 bg-surface-recessed/40 px-4 py-2">
-        <h3 className="min-w-0 text-xs font-medium text-foreground wrap-anywhere">{group.key ? group.title : "Not under a Now or Next initiative"}</h3>
+        <h3 className="min-w-0 text-xs font-medium text-foreground wrap-anywhere">{group.title}</h3>
         {group.lane === "next" ? <span className="rounded border border-border px-1.5 text-[10px] uppercase tracking-wider text-muted-foreground">Next</span> : null}
-        <span className="ml-auto shrink-0 text-[11px] font-medium text-destructive-text">Needs you · {group.entries.length}</span>
+        <span className="ml-auto shrink-0 text-[11px] font-medium text-foreground">Needs you · {group.entries.length}</span>
       </div>
-      <ul className="divide-y divide-border border-t border-border">{group.entries.map(entry => <DecisionCard key={entry.id} entry={entry} canReply={canReply} onReview={onReview} />)}</ul>
+      <ul className="divide-y divide-border border-t border-border">{group.entries.map(entry => "ref" in entry
+        ? <DecisionCard key={entry.id} entry={entry} canReply={canReply} onReview={onReview} />
+        : <AttentionCard key={entry.id} entry={entry} itemHref={itemHref} request />)}</ul>
     </section>)}
   </Panel>;
 }

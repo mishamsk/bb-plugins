@@ -41,7 +41,7 @@ test("ranks ascending, puts unranked last and drops excluded labels", () => {
   assert.equal(board.summary.unstaffed, 1);
 });
 
-test("maps children, attention and open blockers to their initiative", () => {
+test("maps custom attention flags but keeps child stalls and dependencies off the initiative", () => {
   const shows = new Map([
     ["acme#one", show("acme#one", {
       links: [link("acme#kid", "acme#one"), link("other#remote", "acme#one", "closed"), link("acme#one", "acme#parent")],
@@ -84,17 +84,16 @@ test("maps children, attention and open blockers to their initiative", () => {
   assert.equal(two!.coordinator, null);
   assert.deepEqual(board.blocked.map(entry => [entry.initiativeRef, entry.signal, entry.itemRef]), [
     ["acme#one", "help-wanted", "acme#grandkid"],
-    ["acme#one", "blocked by", "acme#kid"],
     ["acme#two", "help-wanted", "acme#two"],
     ["acme#nextone", "on-hold", "acme#nextone"],
-    ["acme#nexttwo", "blocked by", "acme#nexttwo"],
   ]);
   assert.equal(board.blocked.find(entry => entry.itemRef === "acme#two")!.reason, "Pick a vendor");
   assert.equal(board.blocked.find(entry => entry.itemRef === "acme#nextone")!.lane, "next");
   assert.deepEqual(board.other.map(entry => entry.itemRef), ["acme#stray", "tools#card5"]);
+  assert.equal(one!.blocked, false);
   assert.equal(two!.blocked, true);
-  assert.deepEqual(board.next.map(item => item.blocked), [true, true]);
-  assert.deepEqual(board.summary, { inFlight: 2, running: 1, waiting: 0, failed: 0, idle: 0, unstaffed: 1, other: 0, blocked: 7, needsYou: 3 });
+  assert.deepEqual(board.next.map(item => item.blocked), [true, false]);
+  assert.deepEqual(board.summary, { inFlight: 2, running: 1, waiting: 0, failed: 0, idle: 0, unstaffed: 1, other: 0, blocked: 5, needsYou: 3 });
   // Now's initiatives first, then Next's, then cards under neither.
   assert.deepEqual(board.decisions.map(entry => [entry.ref, entry.initiativeRef, entry.lane, entry.question]), [
     ["acme#card4", "acme#one", "now", null],
@@ -110,18 +109,19 @@ test("maps children, attention and open blockers to their initiative", () => {
   assert.deepEqual([carried.decisions.map(entry => entry.ref), carried.summary.needsYou], [["acme#card4"], 1]);
 });
 
-test("a worker waiting for input blocks its coordinator's initiative, even when it coordinates another", () => {
-  // The nested coordinator was read idle, then asked before its parent's workers were read.
+test("a nested coordinator counts once for input even when its parent also sees the wait", () => {
+  // A nested coordinator may also show up in its parent’s worker read.
   const threads = new Map([
     ["thr_lead", { threadId: "thr_lead", title: "Lead", status: "waiting" as const, detail: "Worker “Nested” is waiting for your input.", waitingThreadId: "thr_nested" }],
-    ["thr_nested", { threadId: "thr_nested", title: "Nested", status: "idle" as const, detail: null }],
+    ["thr_nested", { threadId: "thr_nested", title: "Nested", status: "waiting" as const, detail: null }],
   ]);
   const board = buildBoard({
     config, fetchedAt: 1, shows: new Map(), attention: [], threads, counters: { triage: null, decay: null }, next: list([]),
+    workerWaits: new Map([["thr_lead", [{ threadId: "thr_nested", title: "Nested" }]]]),
     now: list([issue("acme#lead", { metadata: { thread: "thr_lead" } }), issue("acme#nested", { metadata: { thread: "thr_nested" } })]),
   });
-  assert.deepEqual(board.blocked.map(entry => [entry.initiativeRef, entry.signal, entry.threadId]), [["acme#lead", "waiting for input", "thr_nested"]]);
-  assert.deepEqual([board.summary.waiting, board.summary.blocked], [1, 1]);
+  assert.deepEqual(board.requests.map(entry => [entry.initiativeRef, entry.signal, entry.threadId]), [["acme#nested", "waiting for input", "thr_nested"]]);
+  assert.deepEqual([board.summary.waiting, board.summary.blocked, board.summary.needsYou], [2, 0, 1]);
 });
 
 test("parses kata's show and list envelopes", () => {
@@ -151,14 +151,14 @@ test("classifies coordinator threads", () => {
   assert.equal(status({ lastReadAt: 30 }, "Should I merge it?"), "idle");
   assert.equal(status({}, "Is this right?\n\nMerged."), "idle");
   // Workers: a waiting one outranks everything but the coordinator's own question and failure;
-  // a running one makes an idle coordinator running, after its own question.
+  // a running one makes an idle coordinator running, ahead of a possible question.
   const withWorkers = (fields: Partial<ThreadRow>, workers: { running: number; waiting: { threadId: string; title: string | null }[] } | null, output?: string) =>
     classifyThread("thr_a", row(fields), { workers, output });
   const waitingWorker = { running: 0, waiting: [{ threadId: "thr_w", title: null }, { threadId: "thr_v", title: "Docs" }] };
   assert.deepEqual([withWorkers({}, waitingWorker).status, withWorkers({}, waitingWorker).detail], ["waiting", "2 workers are waiting for your input."]);
   assert.equal(withWorkers({ status: "error", runtime: { displayStatus: "error" } }, waitingWorker).status, "failed");
   assert.deepEqual([withWorkers({}, { running: 1, waiting: [] }).status, withWorkers({}, { running: 1, waiting: [] }).detail], ["running", "1 worker running"]);
-  assert.equal(withWorkers({}, { running: 1, waiting: [] }, "Should I merge it?").status, "question");
+  assert.equal(withWorkers({}, { running: 1, waiting: [] }, "Should I merge it?").status, "running");
   const background = { activity: { activeBackgroundAgentCount: 0, activeBackgroundCommandCount: 2, activeWorkflowCount: 0 } };
   assert.deepEqual([withWorkers(background, { running: 1, waiting: [] }).status, withWorkers(background, { running: 1, waiting: [] }).detail],
     ["running", "1 worker running · 2 background tasks"]);
@@ -219,6 +219,7 @@ test("Review & reply only when the task view can read and reply; Review card whe
   const can = tasksLinks(["view", "detail", "reply", "replyStatus"], true);
   assert.deepEqual([can.read, can.reply, can.card?.("acme#c1"), can.tasks?.("acme#i1"), can.item?.("acme#t1")],
     [true, true, "/plugins/kata-task-view/tasks/decisions/acme%23c1", "/plugins/kata-task-view/tasks/initiatives/acme%23i1", "/plugins/kata-task-view/tasks/blocked/acme%23t1"]);
+  assert.equal(can.ready?.("tools#r1"), "/plugins/kata-task-view/tasks/ready/tools%23r1");
   // Writes off there, or an older task view without replyStatus: the modal opens read-only.
   const off = tasksLinks(["view", "detail", "reply", "replyStatus"], false);
   assert.deepEqual([off.read, off.reply], [true, false]);
@@ -248,4 +249,40 @@ test("lists accounts at their 5-hour limit until the window resets", async () =>
     ["a", "Laptop · Desktop", "1h 12m"],
     ["b", "3 machines", null],
   ]);
+});
+
+test("Ready ranks visible Now work across projects and fresh flags replace stale entries across sections", () => {
+  const parent = { qualified_id: "acme#now" };
+  const task = (ref: string, fields = {}) => issue(ref, { parent, labels: [], priority: 1, updated_at: "2026-02-02", ...fields });
+  const input = {
+    config: { ...config, attentionValues: ["stuck", "needs-human"] }, fetchedAt: 1, threads: new Map(), counters: { triage: null, decay: null },
+    shows: new Map([["acme#now", show("acme#now", { links: [link("lib#parent", "acme#now")] })]]),
+    now: list([issue("acme#now", { blocked_by: [{ qualified_id: "lib#sequence" }] })]), next: list([issue("acme#next")]),
+    ready: list([
+      task("lib#high", { priority: 0, parent: { qualified_id: "lib#parent" } }),
+      task("acme#current"), task("acme#current"), task("acme#another"), task("acme#old", { updated_at: "2026-02-01" }),
+      task("acme#later", { priority: 2, updated_at: "2026-03-01" }), task("acme#unset", { priority: null }),
+      task("acme#ask"), task("acme#stall"), task("acme#flag", { metadata: { attention: "needs-human" } }),
+      task("acme#card", { labels: ["decision"] }), task("lib#hidden", { labels: ["scratch"], priority: 0 }),
+      task("acme#nested", { labels: ["initiative"], priority: 0 }), task("acme#nexttask", { parent: { qualified_id: "acme#next" } }),
+    ]),
+  };
+  const previous = buildBoard({ ...input, attention: [
+    { value: "stuck", issues: [task("acme#ask"), task("acme#stall", { labels: ["decision"] })] },
+  ] });
+  const board = buildBoard({ ...input, carried: previous.blocked, carriedDecisions: previous.decisions, attention: [
+    { value: "needs-human", issues: [task("acme#ask"), task("acme#stall"), task("acme#card", { labels: ["decision"] }),
+      task("lib#other", { parent: null }), task("lib#next", { parent: { qualified_id: "acme#next" } })] },
+    { value: "stuck", issues: [task("acme#card", { labels: ["decision"] }), task("acme#closed", { status: "closed" })] },
+  ] });
+  assert.deepEqual(board.now[0]?.ready?.map(item => item.ref), ["lib#high", "acme#another"]);
+  assert.equal("ready" in board.next[0]!, false);
+  assert.deepEqual(board.requests.map(row => [row.itemRef, row.lane]), [
+    ["acme#ask", "now"], ["acme#stall", "now"], ["lib#next", "next"], ["lib#other", null],
+  ]);
+  assert.deepEqual([board.decisions.map(row => row.ref), board.summary.needsYou, board.summary.blocked], [["acme#card"], 5, 0]);
+  const empty = buildBoard({ ...input, ready: list([]), attention: [] });
+  assert.deepEqual([empty.now[0]?.ready, empty.summary.blocked], [[], 0]);
+  const stalled = buildBoard({ ...input, attention: [{ value: "stuck", issues: [task("lib#child"), issue("acme#next")] }] });
+  assert.deepEqual([stalled.now[0]?.blocked, stalled.next[0]?.blocked, stalled.summary.blocked], [false, true, 2]);
 });

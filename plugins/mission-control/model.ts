@@ -12,6 +12,9 @@ export type BoardInput = {
   shows: Map<string, KataShow | Error>;
   index?: ReturnType<typeof initiativeIndex>;
   attention: AttentionHits[];
+  ready?: KataList | null;
+  workerWaits?: Map<string, Workers["waiting"]>;
+  ownerTree?: { root: string; rows: Map<string, ThreadRow> } | null;
   /** Kata entries from the last good board for attention values that could not be read now. */
   carried?: BlockedEntry[];
   /** Decision cards from the last good board for attention values that could not be read now. */
@@ -20,7 +23,7 @@ export type BoardInput = {
   threads: Map<string, Coordinator>;
   /**
    * bb could not be read: `threads` holds states carried over from the last good board, which add
-   * no Blocked entries, and a thread missing from it is unknown, not a broken link.
+   * no alerts, and a thread missing from it is unknown, not a broken link.
    */
   threadsUnavailable?: boolean;
   unavailable?: UnavailablePart[];
@@ -93,12 +96,14 @@ export type ThreadRow = {
   titleFallback?: string | null;
   status: string;
   archivedAt: number | null;
+  updatedAt?: number;
+  queuedWork?: string;
   hasPendingInteraction: boolean;
   lastReadAt: number | null;
   latestAttentionAt: number;
   runtime: { displayStatus: string };
   /** Background agents, commands and workflows still running, as `threads.list` reports them. */
-  activity?: { activeBackgroundAgentCount?: number; activeBackgroundCommandCount?: number; activeWorkflowCount?: number };
+  activity?: { activeBackgroundAgentCount?: number; activeBackgroundCommandCount?: number; activeWorkflowCount?: number; activePlanModeCount?: number };
   /** Set by `threads.list`; used to bound how deep below a coordinator a worker may sit. */
   parentThreadId?: string | null;
 };
@@ -140,18 +145,20 @@ export type ClassifyExtra = {
  * worker threads or its own background tasks do the work, so either makes it running (a worker
  * counts when its turn or its background work runs), even when the coordinator itself is offline
  * or queued, and a worker waiting for input makes it waiting. Its own pending question and failure
- * still come first, and its own question comes before work that only runs elsewhere.
+ * still come first. An unread question is only a hint on an otherwise idle thread.
  *
  * With part of it unread, it shows only what its own row proves: its own pending question,
- * failure, running turn or background work, or question. Anything else is unknown, never idle.
+ * failure, running turn or background work. Anything else is unknown, never idle.
  */
 export function classifyThread(threadId: string, row: ThreadRow | undefined, extra: ClassifyExtra = {}): Coordinator {
   const base = { threadId, title: row ? row.title || row.titleFallback || null : null, detail: null };
   const as = (status: CoordinatorStatus, detail: string | null = null): Coordinator => ({ ...base, status, detail });
   if (!row) return as("missing");
   if (row.archivedAt !== null) return as("archived");
+  if (row.status === "error" || row.runtime.displayStatus === "error") {
+    return as("failed", row.hasPendingInteraction ? `Also waiting for input. ${extra.pending ?? ""}`.trim() : null);
+  }
   if (row.hasPendingInteraction) return as("waiting", extra.pending ?? null);
-  if (row.status === "error" || row.runtime.displayStatus === "error") return as("failed");
   const workers = extra.workers;
   if (workers && workers.waiting.length > 0) {
     const [first] = workers.waiting;
@@ -174,20 +181,11 @@ export function classifyThread(threadId: string, row: ThreadRow | undefined, ext
     // A worker it could not see may be running.
     return workers === null ? as("unknown") : as(parked);
   }
-  if (RUNNING.has(row.status) || RUNNING.has(row.runtime.displayStatus)) return as("running", busy);
-  if (isUnread(row) && extra.outputUnread) return as("unknown");
+  if (busy || RUNNING.has(row.status) || RUNNING.has(row.runtime.displayStatus)) return as("running", busy);
+  if (workers === null || (isUnread(row) && extra.outputUnread)) return as("unknown");
   if (isUnread(row) && endsWithQuestion(extra.output)) return as("question", lastParagraph(extra.output!));
-  if (busy) return as("running", busy);
-  if (workers === null) return as("unknown");
   return as("idle");
 }
-
-const BB_SIGNAL: Partial<Record<CoordinatorStatus, string>> = { waiting: "waiting for input", failed: "failed", question: "question" };
-const BB_REASON: Partial<Record<CoordinatorStatus, string>> = {
-  waiting: "The coordinator is waiting for your answer.",
-  failed: "The coordinator's last turn failed.",
-  question: "The coordinator asked a question.",
-};
 
 export function initiativeIndex(input: Pick<BoardInput, "config" | "now" | "next" | "shows">) {
   const { config } = input;
@@ -217,96 +215,148 @@ export function initiativeIndex(input: Pick<BoardInput, "config" | "now" | "next
   return { nowIssues, nextIssues, truncated, lanes, initiativeFor };
 }
 
+/** Only the two displayed tasks can cover a thread. Kata owns dependency and scheduling rules. */
+function readyByInitiative(input: BoardInput, index: ReturnType<typeof initiativeIndex>, flagged: Set<string>) {
+  const { config } = input;
+  const grouped = new Map<string, KataIssue[]>();
+  const time = (issue: KataIssue) => Date.parse(issue.updated_at ?? "") || 0;
+  const sorted = [...input.ready?.issues ?? []].sort((a, b) =>
+    (a.priority ?? Infinity) - (b.priority ?? Infinity) || time(b) - time(a) || a.qualified_id.localeCompare(b.qualified_id));
+  for (const issue of sorted) {
+    if (issue.status !== "open" || isExcluded(issue, config.excludedLabels) || issue.hidden === true
+      || issue.labels.includes(config.initiativeLabel) || issue.labels.includes(config.decisionLabel)
+      || index.lanes.has(issue.qualified_id) || flagged.has(issue.qualified_id)
+      || config.attentionValues.includes(meta(issue, config.attentionKey) ?? "")) continue;
+    const ref = index.initiativeFor(issue);
+    if (!ref || index.lanes.get(ref)?.lane !== "now") continue;
+    const tasks = grouped.get(ref) ?? [];
+    if (tasks.length < 2 && !tasks.some(task => task.qualified_id === issue.qualified_id)) tasks.push(issue);
+    grouped.set(ref, tasks);
+  }
+  return grouped;
+}
+
+/** Propagate evidence up to ancestors only. A parent's card cannot cover its other children. */
+function inactiveOwners(input: BoardInput, covered: Set<string>): MissionSnapshot["inactive"] {
+  const tree = input.ownerTree;
+  if (!tree) return [];
+  const { root, rows } = tree;
+  const skip = new Set<string>();
+  for (const row of rows.values()) {
+    if (covered.has(row.id) || isRunning(row) || row.hasPendingInteraction || row.queuedWork === "waiting"
+      || row.status === "pending" || row.runtime.displayStatus === "pending" || row.runtime.displayStatus === "waiting-for-host"
+      || row.activity?.activePlanModeCount) {
+      let current: ThreadRow | undefined = row;
+      while (current && !skip.has(current.id)) {
+        skip.add(current.id);
+        current = rows.get(current.parentThreadId ?? "");
+      }
+    }
+  }
+  const inactive: MissionSnapshot["inactive"] = [];
+  const cutoff = input.fetchedAt - input.config.inactiveHours * 3_600_000;
+  for (const row of rows.values()) {
+    if (skip.has(row.id) || row.archivedAt !== null || row.updatedAt === undefined || !Number.isFinite(row.updatedAt) || row.updatedAt >= cutoff) continue;
+    const direct = row.parentThreadId === root;
+    if (!direct && (rows.get(row.parentThreadId ?? "")?.parentThreadId !== root || !/^PR[ -]owner:/i.test(row.title ?? ""))) continue;
+    inactive.push({ threadId: row.id, title: row.title || row.titleFallback || row.id, updatedAt: row.updatedAt, role: direct ? "coordinator" : "PR owner" });
+  }
+  return inactive.sort((a, b) => a.updatedAt - b.updatedAt);
+}
+
 /** Build the board from Kata and thread data. Pure: all I/O happens before. */
 export function buildBoard(input: BoardInput): Omit<MissionSnapshot, "state" | "missingSettings" | "error"> {
   const { config } = input;
-  const excluded = config.excludedLabels;
+  const index = input.index ?? initiativeIndex(input);
+  const { nowIssues, nextIssues, truncated, lanes, initiativeFor } = index;
   const warnings: string[] = [];
-  const { nowIssues, nextIssues, truncated, lanes, initiativeFor } = input.index ?? initiativeIndex(input);
-  if (truncated) warnings.push("Kata cut the list off at its row limit; some initiatives may be missing.");
+  if (truncated) warnings.push("Kata cut the list off at its row limit. Some initiatives may be missing.");
+  const unavailable = new Set(input.unavailable);
+  if (input.ready === null || input.ready?.truncated) unavailable.add("ready");
+  const covered = new Set<string>();
+  let incompleteLinks = false;
+  const group = (ref: string | null) => {
+    const target = ref ? lanes.get(ref) : undefined;
+    return { initiativeRef: target ? ref : null, initiativeTitle: target?.issue.title ?? null, lane: target?.lane ?? null };
+  };
+  const cover = (issue: KataIssue, ref: string | null, decision = false) => {
+    const owners = new Set<string>();
+    const thread = meta(issue, config.threadKey);
+    if (thread) owners.add(thread);
+    const links = decision && meta(issue, "decision.links");
+    if (links) {
+      try {
+        const parsed: unknown = JSON.parse(links);
+        if (!Array.isArray(parsed)) incompleteLinks = true;
+        else for (const link of parsed) {
+          if (link?.kind !== "thread" && link?.kind !== "thread-storage") continue;
+          if (typeof link.threadId === "string" && link.threadId.trim()) owners.add(link.threadId.trim());
+          else incompleteLinks = true;
+        }
+      } catch { incompleteLinks = true; }
+    }
+    const initiative = ref && lanes.get(ref);
+    const fallback = initiative && meta(initiative.issue, config.threadKey);
+    if (!owners.size && fallback) owners.add(fallback);
+    for (const owner of owners) covered.add(owner);
+  };
 
   const blocked: BlockedEntry[] = [];
   const other: BlockedEntry[] = [];
-  const seen = new Set<string>();
-  const add = (entry: BlockedEntry) => {
-    if (seen.has(entry.id)) return;
-    seen.add(entry.id);
-    (entry.initiativeRef ? blocked : other).push(entry);
-  };
-  const kataEntry = (id: string, signal: string, reason: string, issue: KataIssue | null, initiativeRef: string | null): BlockedEntry => {
-    const target = initiativeRef ? lanes.get(initiativeRef) : undefined;
-    return {
-      id, source: "kata", signal, reason,
-      itemRef: issue?.qualified_id ?? null, itemTitle: issue?.title ?? null, itemUrl: issue?.web_url ?? null,
-      initiativeRef, initiativeTitle: target?.issue.title ?? null, lane: target?.lane ?? null, threadId: null,
-    };
+  const requests: BlockedEntry[] = [];
+  const decisions: DecisionEntry[] = [];
+  const flagged = new Set<string>();
+  const stalled = new Set<string>();
+  const addFlag = (entry: BlockedEntry) => {
+    if (entry.signal === "needs-human") requests.push(entry);
+    else {
+      (entry.initiativeRef ? blocked : other).push(entry);
+      if (entry.itemRef && entry.itemRef === entry.initiativeRef) stalled.add(entry.itemRef);
+    }
   };
 
-  const decisions: DecisionEntry[] = [];
-  const decisionRefs = new Set<string>();
-  const addDecision = (entry: DecisionEntry) => {
-    if (decisionRefs.has(entry.ref)) return;
-    decisionRefs.add(entry.ref);
-    decisions.push(entry);
-  };
-  // The task view's rule: labelled decisionLabel and in the initiative project (here `project`).
-  const isDecision = (issue: KataIssue) => Boolean(config.decisionLabel) && issue.labels.includes(config.decisionLabel) && issue.status !== "closed"
-    && issue.qualified_id.slice(0, issue.qualified_id.indexOf("#")) === config.project;
+  // One identity across cards, flags and fallback, regardless of the attention value.
   for (const { value, issues } of input.attention) {
     for (const issue of issues) {
-      if (isExcluded(issue, excluded)) continue;
-      // A decision card needs the user: it shows under Needs you, not as a blocker.
-      if (isDecision(issue)) {
-        const initiativeRef = initiativeFor(issue);
-        const target = initiativeRef ? lanes.get(initiativeRef) : undefined;
-        addDecision({
-          id: `decision:${value}:${issue.qualified_id}`, ref: issue.qualified_id, title: issue.title, question: meta(issue, config.attentionMessageKey),
-          attention: value, url: issue.web_url, initiativeRef: target ? initiativeRef : null, initiativeTitle: target?.issue.title ?? null, lane: target?.lane ?? null,
+      const ref = issue.qualified_id;
+      if (flagged.has(ref)) continue;
+      flagged.add(ref);
+      if (issue.status !== "open" || isExcluded(issue, config.excludedLabels)) continue;
+      const initiativeRef = initiativeFor(issue);
+      const message = meta(issue, config.attentionMessageKey);
+      if (config.decisionLabel && issue.labels.includes(config.decisionLabel) && ref.startsWith(config.project + "#")) {
+        decisions.push({
+          id: `decision:${ref}`, ref, title: issue.title, question: message, attention: value, url: issue.web_url, ...group(initiativeRef),
         });
-        continue;
+        cover(issue, initiativeRef, true);
+      } else {
+        addFlag({
+          id: `kata:${ref}`, source: "kata", signal: value, reason: message ?? `Marked ${value}.`,
+          itemRef: ref, itemTitle: issue.title, itemUrl: issue.web_url, threadId: null, ...group(initiativeRef),
+        });
+        if (value === "needs-human") cover(issue, initiativeRef);
       }
-      const reason = meta(issue, config.attentionMessageKey) ?? `Marked ${value}.`;
-      add(kataEntry(`kata:${value}:${issue.qualified_id}`, value, reason, issue, initiativeFor(issue)));
     }
-  }
-  for (const entry of input.carried ?? []) {
-    const initiativeRef = entry.initiativeRef && lanes.has(entry.initiativeRef) ? entry.initiativeRef : null;
-    const target = initiativeRef ? lanes.get(initiativeRef)! : null;
-    add({ ...entry, initiativeRef, initiativeTitle: target?.issue.title ?? null, lane: target?.lane ?? null });
   }
   for (const entry of input.carriedDecisions ?? []) {
-    const target = entry.initiativeRef ? lanes.get(entry.initiativeRef) : undefined;
-    addDecision({ ...entry, initiativeRef: target ? entry.initiativeRef : null, initiativeTitle: target?.issue.title ?? null, lane: target?.lane ?? null });
+    if (flagged.has(entry.ref)) continue;
+    flagged.add(entry.ref);
+    decisions.push({ ...entry, ...group(entry.initiativeRef) });
   }
-  // Open blockers of each initiative in either lane and of its children that kata show returned.
-  // Closed and excluded items are skipped, and a blocker counts unless kata reports it closed.
-  const eligible = (issue: KataIssue) => issue.status !== "closed" && !isExcluded(issue, excluded);
-  for (const [ref, { issue }] of lanes) {
-    const show = input.shows.get(ref);
-    const candidates = [issue, ...(show && !(show instanceof Error) ? show.children : [])].filter(eligible);
-    for (const candidate of candidates) {
-      const open = candidate.blocked_by.filter(isOpen);
-      if (open.length === 0) continue;
-      const refs = open.map(peer => peer.qualified_id).join(", ");
-      add(kataEntry(`blocked-by:${candidate.qualified_id}`, "blocked by", `Blocked by ${refs}.`, candidate, ref));
-    }
+  for (const entry of input.carried ?? []) {
+    if (!entry.itemRef || flagged.has(entry.itemRef)) continue;
+    flagged.add(entry.itemRef);
+    addFlag({ ...entry, ...group(entry.initiativeRef) });
   }
 
+  const previews = readyByInitiative(input, index, flagged);
   const now: Initiative[] = nowIssues.map(issue => {
     const ref = issue.qualified_id;
     const show = input.shows.get(ref);
     const threadId = meta(issue, config.threadKey);
     const coordinator = !threadId ? null : input.threads.get(threadId)
       ?? (input.threadsUnavailable ? { threadId, title: null, status: "unknown" as const, detail: null } : classifyThread(threadId, undefined));
-    // A state carried over while bb cannot be read counts once, under Waiting, not in Blocked too.
-    if (coordinator && BB_SIGNAL[coordinator.status] && !input.threadsUnavailable) {
-      add({
-        id: `bb:${coordinator.status}:${ref}`, source: "bb", signal: BB_SIGNAL[coordinator.status]!,
-        reason: coordinator.detail ?? BB_REASON[coordinator.status]!,
-        itemRef: ref, itemTitle: issue.title, itemUrl: issue.web_url,
-        initiativeRef: ref, initiativeTitle: issue.title, lane: "now", threadId: coordinator.waitingThreadId ?? coordinator.threadId,
-      });
-    }
+    const failed = coordinator?.status === "failed" && !input.threadsUnavailable;
     let children: Initiative["children"] = null;
     let childrenError: string | null = null;
     if (show instanceof Error) {
@@ -315,37 +365,66 @@ export function buildBoard(input: BoardInput): Omit<MissionSnapshot, "state" | "
     } else if (show) {
       children = childCounts(show, ref);
     }
+    const ready = input.ready === null ? null : (previews.get(ref) ?? []).map(task => {
+      cover(task, ref);
+      return { ref: task.qualified_id, title: task.title, url: task.web_url };
+    });
     return {
       ref, shortId: issue.short_id, title: issue.title, url: issue.web_url,
       rank: rankOf(issue, config.rankKey), stage: meta(issue, config.stageKey), appetite: meta(issue, config.appetiteKey),
-      hill: hillOf(issue, config), children, childrenError, coordinator, blocked: false, updatedAt: issue.updated_at,
+      hill: hillOf(issue, config), children, childrenError, coordinator, blocked: stalled.has(ref) || failed, updatedAt: issue.updated_at,
+      ready, readyPartial: Boolean(truncated || input.ready?.truncated || show instanceof Error || unavailable.has("attention")),
     };
   });
 
-  const blockedRefs = new Set(blocked.map(entry => entry.initiativeRef));
-  for (const initiative of now) initiative.blocked = blockedRefs.has(initiative.ref);
+  // Prefer a coordinator's own failure or prompt when it is also another coordinator's worker.
+  const seenThreads = new Set<string>();
+  const addThread = (ref: string, id: string, reason: string, failure = false) => {
+    if (seenThreads.has(id)) return;
+    seenThreads.add(id);
+    covered.add(id);
+    (failure ? blocked : requests).push({
+      id: `bb:${id}`, source: "bb", signal: failure ? "failed" : "waiting for input", reason,
+      itemRef: null, itemTitle: null, itemUrl: null, threadId: id, ...group(ref),
+    });
+  };
+  if (!input.threadsUnavailable) {
+    for (const { ref, coordinator } of now) {
+      if (coordinator?.status === "failed") {
+        addThread(ref, coordinator.threadId, ["The coordinator's last turn failed.", coordinator.detail].filter(Boolean).join(" "), true);
+      } else if (coordinator?.status === "waiting" && !coordinator.waitingThreadId) {
+        addThread(ref, coordinator.threadId, coordinator.detail ?? "The coordinator is waiting for your input.");
+      }
+    }
+    for (const { ref, coordinator } of now) {
+      if (!coordinator) continue;
+      for (const worker of input.workerWaits?.get(coordinator.threadId) ?? []) {
+        addThread(ref, worker.threadId, `Worker ${worker.title ? `“${worker.title}”` : worker.threadId} is waiting for your input.`);
+      }
+    }
+  }
+
   const next: NextItem[] = nextIssues.map(issue => ({
     ref: issue.qualified_id, shortId: issue.short_id, title: issue.title, url: issue.web_url,
-    stage: meta(issue, config.stageKey), appetite: meta(issue, config.appetiteKey), blocked: blockedRefs.has(issue.qualified_id),
+    stage: meta(issue, config.stageKey), appetite: meta(issue, config.appetiteKey), blocked: stalled.has(issue.qualified_id),
   }));
 
   const order = new Map([...lanes.keys()].map((ref, index) => [ref, index]));
-  blocked.sort((a, b) => (order.get(a.initiativeRef!) ?? 0) - (order.get(b.initiativeRef!) ?? 0));
-  // Cards under an initiative in lane order, the rest last; stable within each.
-  const rank = (entry: DecisionEntry) => entry.initiativeRef ? order.get(entry.initiativeRef) ?? order.size : order.size;
-  decisions.sort((a, b) => rank(a) - rank(b));
+  const rank = (entry: { initiativeRef: string | null }) => entry.initiativeRef ? order.get(entry.initiativeRef) ?? order.size : order.size;
+  for (const entries of [blocked, decisions, requests]) entries.sort((a, b) => rank(a) - rank(b));
   const count = (status: CoordinatorStatus[]) => now.filter(item => item.coordinator && status.includes(item.coordinator.status)).length;
-  const running = count(["running"]), waiting = count(["waiting", "question"]), failed = count(["failed"]), idle = count(["idle"]);
+  const running = count(["running"]), waiting = count(["waiting"]), failed = count(["failed"]), idle = count(["idle", "question"]);
   const unstaffed = now.filter(item => !item.coordinator).length;
+  if (incompleteLinks) warnings.push("Inactive threads omitted because decision links could not be read.");
   return {
-    fetchedAt: input.fetchedAt, truncated, now, next, blocked, other, decisions, counters: input.counters, warnings,
-    unavailable: [...new Set(input.unavailable ?? [])],
+    fetchedAt: input.fetchedAt, truncated, now, next, blocked, other, decisions, requests, counters: input.counters, warnings,
+    unavailable: [...unavailable],
+    inactive: truncated || unavailable.size || incompleteLinks || input.threadsUnavailable ? [] : inactiveOwners(input, covered),
     summary: {
       inFlight: now.length, running, waiting, failed, idle, unstaffed,
-      // Queued, offline, archived, broken and unknown coordinators, so the parts add up to the total.
       other: now.length - running - waiting - failed - idle - unstaffed,
       blocked: blocked.length + other.length,
-      needsYou: decisions.length,
+      needsYou: decisions.length + requests.length,
     },
   };
 }

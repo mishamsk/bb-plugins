@@ -25,6 +25,7 @@ export const issueSchema = z.object({
   short_id: z.string(),
   title: z.string().default(""),
   status: z.string().default("open"),
+  priority: z.number().nullish(),
   labels: z.array(z.string()).nullish().transform(value => value ?? []),
   metadata: metadataSchema,
   updated_at: z.string().nullish().transform(value => value ?? null),
@@ -185,6 +186,12 @@ export class KataClient {
       if (!cursor) return { issues, truncated: page.truncated || (filters.limit === undefined && page.complete === false), total: page.total };
       if (pages >= MAX_PAGES) return { issues, truncated: true, total: page.total };
     }
+  }
+
+  async ready(signal?: AbortSignal): Promise<KataList> {
+    const page = parseOutput(listPageSchema, await this.json(["ready", "--all", "--json"], signal), "ready");
+    const truncated = page.truncated || page.complete === false || !!page.next_cursor || (page.total ?? 0) > page.issues.length;
+    return { issues: page.issues, total: page.total, truncated };
   }
 
   async show(ref: string, signal?: AbortSignal): Promise<KataShow> {

@@ -1,9 +1,9 @@
 import { UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
-import type { Coordinator, Initiative, NextItem } from "../contract.ts";
-import { ago, cx } from "./format.ts";
+import type { Coordinator, Initiative, MissionSnapshot, NextItem } from "../contract.ts";
+import { ago, cx, type RefLink } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { NeedsYouTag } from "./decisions.tsx";
-import { StatusMark, statusLabel } from "./primitives.tsx";
+import { Panel, SectionLabel, StatusMark, statusLabel } from "./primitives.tsx";
 
 /** An arc with a dot on the uphill (figuring it out) or downhill (making it happen) side. */
 export function HillGlyph({ hill }: { hill: Initiative["hill"] }) {
@@ -93,7 +93,26 @@ function BlockedTag() {
 /** The task view's By initiative tab for one initiative, when that plugin is installed. */
 export type TasksLink = ((ref: string) => string) | null;
 
-export function InitiativeRow({ item, position, now, tasksHref = null, needsYou = 0 }: { item: Initiative; position: number; now: number; tasksHref?: TasksLink; needsYou?: number }) {
+function ReadyTasks({ item, href }: { item: Initiative; href: RefLink }) {
+  if (!item.ready) return <span className="text-xs text-warning-text">Ready unavailable</span>;
+  if (!item.ready.length && !item.readyPartial) return null;
+  const style = "text-foreground underline decoration-muted-foreground/40 underline-offset-2 hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring";
+  return <div className="flex min-w-0 items-baseline gap-2 text-xs">
+    <span className={cx("shrink-0 font-medium", item.readyPartial ? "text-warning-text" : "text-muted-foreground")}>
+      {item.readyPartial ? "Ready · partial" : "Ready"}
+    </span>
+    <ul className="min-w-0 space-y-1.5">{item.ready.map(task => {
+      const link = href?.(task.ref);
+      const title = task.title || task.ref;
+      return <li key={task.ref} className="wrap-anywhere" title={task.ref}>
+        {link ? <a href={link} className={style}>{title}</a>
+          : task.url ? <UrlLink href={task.url} className={style}>{title}</UrlLink> : title}
+      </li>;
+    })}</ul>
+  </div>;
+}
+
+export function InitiativeRow({ item, position, now, tasksHref = null, readyHref, needsYou = 0 }: { item: Initiative; readyHref: RefLink; position: number; now: number; tasksHref?: TasksLink; needsYou?: number }) {
   const tasks = tasksHref ? tasksHref(item.ref) : null;
   return <li className={cx("relative grid grid-cols-[2rem_minmax(0,1fr)] gap-x-3 gap-y-2 px-4 py-3 @min-[46rem]/now:grid-cols-[2rem_minmax(0,1fr)_5.5rem_2rem_2.5rem_7rem_minmax(0,11rem)] @min-[46rem]/now:items-center",
     item.blocked && "bg-surface-destructive/40 before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-r-full before:bg-destructive")}>
@@ -101,12 +120,12 @@ export function InitiativeRow({ item, position, now, tasksHref = null, needsYou 
       {item.rank === null ? "—" : position}
     </span>
     <div className="min-w-0">
-      <p className="flex min-w-0 items-center gap-2">
+      <p className="flex min-w-0 flex-wrap items-center gap-2">
         {item.blocked ? <BlockedTag /> : null}
         <NeedsYouTag count={needsYou} />
         <span className="truncate text-sm font-medium text-foreground" title={item.title}>{item.title}</span>
       </p>
-      <p className="mt-0.5 flex items-center gap-2"><Ref refText={item.ref} url={item.url} /><span className="text-[11px] text-muted-foreground/70">· {ago(item.updatedAt, now)}</span>
+      <p className="mt-0.5 flex flex-wrap items-center gap-2"><Ref refText={item.ref} url={item.url} /><span className="text-[11px] text-muted-foreground/70">· {ago(item.updatedAt, now)}</span>
         {tasks ? <a href={tasks} className="text-[11px] text-muted-foreground hover:text-foreground hover:underline">Tasks →</a> : null}</p>
     </div>
     <div className="col-start-2 flex flex-wrap items-center gap-x-3 gap-y-2 @min-[46rem]/now:contents">
@@ -118,13 +137,14 @@ export function InitiativeRow({ item, position, now, tasksHref = null, needsYou 
         : <ChildProgress counts={item.children} error={item.childrenError} />}</span>
       <span className="min-w-0 @min-[46rem]/now:justify-self-end"><CoordinatorChip coordinator={item.coordinator} /></span>
     </div>
+    <div className="col-start-2 col-end-[-1] empty:hidden"><ReadyTasks item={item} href={readyHref} /></div>
   </li>;
 }
 
 export function NextStrip({ items, unavailable, tasksHref = null, needsYou }: { items: NextItem[]; unavailable?: boolean; tasksHref?: TasksLink; needsYou?: Map<string, number> }) {
   if (items.length === 0) return <p className="px-1 text-xs text-muted-foreground">{unavailable ? "Unavailable: Kata could not be read." : "Nothing queued in Next."}</p>;
   return <ul className="flex flex-wrap gap-2">
-    {items.map(item => <li key={item.ref} className={cx("flex max-w-full items-center gap-2 rounded-lg border bg-card px-2.5 py-1.5",
+    {items.map(item => <li key={item.ref} className={cx("flex max-w-full flex-wrap items-center gap-2 rounded-lg border bg-card px-2.5 py-1.5",
       item.blocked ? "border-destructive/40" : "border-border")}>
       {item.blocked ? <><Glyph name="warning" className="size-3 shrink-0 text-destructive" /><span className="sr-only">Blocked:</span></> : null}
       <Ref refText={item.shortId} url={item.url} />
@@ -135,4 +155,23 @@ export function NextStrip({ items, unavailable, tasksHref = null, needsYou }: { 
       {tasksHref ? <a href={tasksHref(item.ref)} className="text-[11px] text-muted-foreground hover:text-foreground hover:underline">Tasks →</a> : null}
     </li>)}
   </ul>;
+}
+
+export function InactiveThreads({ items, now }: { items: MissionSnapshot["inactive"]; now: number }) {
+  const navigate = useBbNavigate();
+  if (!items.length) return null;
+  return <section aria-label="Inactive threads">
+    <SectionLabel>Inactive threads</SectionLabel>
+    <Panel>
+      <ul className="divide-y divide-border">{items.map(item => <li key={item.threadId}>
+        <button type="button" onClick={() => navigate.toThread(item.threadId)}
+          className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-xs hover:bg-surface-raised focus-visible:ring-2 focus-visible:ring-ring">
+          <Glyph name="thread" className="size-3 shrink-0 text-muted-foreground" />
+          <span className="shrink-0 text-muted-foreground">{item.role}</span>
+          <span className="min-w-0 flex-1 wrap-anywhere">{item.role === "PR owner" ? item.title.slice(item.title.indexOf(":") + 1).trim() || item.threadId : item.title}</span>
+          <span className="shrink-0 font-mono text-muted-foreground" title={new Date(item.updatedAt).toLocaleString()}>{ago(item.updatedAt, now)}</span>
+        </button>
+      </li>)}</ul>
+    </Panel>
+  </section>;
 }

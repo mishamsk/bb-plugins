@@ -38,6 +38,9 @@ export const initiativeSchema = z.object({
   children: z.object({ open: z.number(), closed: z.number(), total: z.number() }).strict().nullable(),
   /** Why the children could not be read; the row still shows. */
   childrenError: z.string().nullable(),
+  /** Null when unreadable. A partial list may be missing higher priority work. */
+  ready: z.array(z.object({ ref: z.string(), title: z.string(), url: z.string().nullable() }).strict()).max(2).nullable(),
+  readyPartial: z.boolean(),
   /** Null when the initiative has no linked coordinator thread (unstaffed). */
   coordinator: coordinatorSchema.nullable(),
   blocked: z.boolean(),
@@ -59,7 +62,7 @@ export type NextItem = z.infer<typeof nextItemSchema>;
 export const blockedEntrySchema = z.object({
   id: z.string(),
   source: z.enum(["kata", "bb"]),
-  /** Short signal name: the attention value, "blocked by", or the bb thread state. */
+  /** Short signal name: the attention value or the bb thread state. */
   signal: z.string(),
   reason: z.string(),
   itemRef: z.string().nullable(),
@@ -96,7 +99,7 @@ export const kataErrorKindSchema = z.enum(["daemon_unavailable", "executable_mis
 export type KataErrorKind = z.infer<typeof kataErrorKindSchema>;
 
 /** Parts of the board that could not be read; they show the last good data where there is some. */
-export const unavailablePartSchema = z.enum(["attention", "coordinators", "children"]);
+export const unavailablePartSchema = z.enum(["attention", "coordinators", "children", "ready"]);
 export type UnavailablePart = z.infer<typeof unavailablePartSchema>;
 
 export const missionSnapshotSchema = z.object({
@@ -114,10 +117,15 @@ export const missionSnapshotSchema = z.object({
   other: z.array(blockedEntrySchema),
   /** Decision cards that need the user, Now and Next initiatives' first in lane order. Not in `blocked` or `other`. */
   decisions: z.array(decisionEntrySchema),
+  /** Non-card requests for input, including each distinct waiting thread. */
+  requests: z.array(blockedEntrySchema),
+  inactive: z.array(z.object({
+    threadId: z.string(), title: z.string(), updatedAt: z.number(), role: z.enum(["coordinator", "PR owner"]),
+  }).strict()),
   counters: z.object({ triage: z.number().nullable(), decay: z.number().nullable() }).strict(),
   /**
-   * In flight splits the Now coordinators into running, waiting (for input or with a question),
-   * failed, idle, unstaffed and other. `needsYou` counts decision cards, apart from both.
+   * In flight splits the Now coordinators into running, waiting for input,
+   * failed, idle, unstaffed and other. `needsYou` counts cards and requests independently.
    */
   summary: z.object({
     inFlight: z.number(), running: z.number(), waiting: z.number(), failed: z.number(), idle: z.number(),
@@ -244,7 +252,7 @@ export const rpcContract = defineRpcContract({
     tags: () => [tags.disk],
   },
   badge: {
-    experimental_description: "What needs the user from the cached snapshot (blocked entries plus decision cards); never contacts Kata.",
+    experimental_description: "What needs the user from the cached snapshot (Blocked plus Needs you); never contacts Kata.",
     input: z.object({}).strict().nullable(),
     output: z.object({ count: z.number() }).strict(),
     tags: () => [tags.badge],

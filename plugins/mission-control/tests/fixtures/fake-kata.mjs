@@ -38,7 +38,12 @@ const print = value => process.stdout.write(JSON.stringify({ kata_api_version: 1
 const flag = name => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : null; };
 const metas = args.flatMap((arg, index) => arg === "--meta" ? [args[index + 1]] : []);
 
-if (args[0] === "show") {
+if (args[0] === "ready") {
+  if (env.FAKE_READY === "error") fail("Ready unavailable");
+  print({ complete: env.FAKE_READY !== "partial", issues: env.FAKE_READY === "empty" ? [] : [
+    issue("tools#build", { title: "Build a prototype", labels: [], parent: { qualified_id: "acme#task1" }, metadata: { thread: "thr_deep" } }),
+  ] });
+} else if (args[0] === "show") {
   const ref = args[1];
   const links = ref === "acme#alpha"
     ? [{ type: "parent", from: { qualified_id: "acme#task1", status: "open" }, to: { qualified_id: ref, status: "open" } },
@@ -67,14 +72,16 @@ if (args[0] === "show") {
     const complete = !(env.FAKE_KATA_PARTIAL_FILE && existsSync(env.FAKE_KATA_PARTIAL_FILE));
     print({ issues: [issue("acme#alpha", { metadata: { lane: "now", rank: "1000", stage: "building", appetite: "M", hill: "uphill", thread: "thr_alpha" } })], complete });
   } else {
-    print({ issues: [issue("acme#beta", { metadata: { lane: "now", rank: "2000", stage: "building", appetite: "S" } })], complete: false, next_cursor: "page2" });
+    print({ issues: [issue("acme#beta", { metadata: { lane: "now", rank: "2000", stage: "building", appetite: "S", thread: env.FAKE_SHARED ? "thr_alpha" : undefined } })], complete: false, next_cursor: "page2" });
   }
 } else if (metas.includes("lane=next")) {
   print({ issues: [issue("acme#gamma", { metadata: { lane: "next", stage: "shaped", appetite: "L" } })] });
+} else if (metas.includes("attention=needs-human")) {
+  print({ issues: [issue("acme#request", { labels: [], parent: { qualified_id: "acme#alpha" }, metadata: { attention: "needs-human" } })] });
 } else if (metas.includes("attention=help-wanted")) {
   print({ issues: [
     issue("acme#task1", { labels: [], parent: { qualified_id: "acme#alpha" }, metadata: { attention: "help-wanted", attention_msg: "Choose the rollout date" } }),
-    issue("acme#card1", { title: "Decide: vendor", labels: ["decision"], parent: { qualified_id: "acme#alpha" }, metadata: { attention: "help-wanted", attention_msg: "Vendor A or B?" } }),
+    issue("acme#card1", { title: "Decide: vendor", labels: ["decision"], parent: { qualified_id: "acme#alpha" }, metadata: { attention: "help-wanted", attention_msg: "Vendor A or B?", "decision.links": JSON.stringify([{ kind: "thread", threadId: "thr_linked" }]) } }),
   ] });
 } else if (metas.includes("stage=triage")) {
   print({ issues: [], total: 3 });

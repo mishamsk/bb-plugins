@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.0
+
+- Blocked shows explicit stalls and failed coordinators. Dependency edges
+  stay in Tasks. Needs you groups decision cards, human requests and pending
+  bb interactions, including workers. Each issue or thread counts once.
+- Now links to up to two Ready tasks per initiative using one cached Kata read.
+- Inactive threads lists uncovered coordinators and PR owners separately.
+  The new `inactiveHours` setting defaults to 48.
+- The board discards snapshots from earlier versions. The snapshot RPC adds
+  `requests`, `inactive`, and per-Now-row `ready` and `readyPartial`.
+
 ## 0.10.1
 
 Author: @mishamsk

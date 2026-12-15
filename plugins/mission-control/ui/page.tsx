@@ -5,7 +5,7 @@ import { missionSnapshotSchema, rpcContract, type DecisionEntry, type MissionSna
 import { BlockedList } from "./blocked.tsx";
 import { CardModal } from "./card-modal.tsx";
 import { NeedsYouList, needsYouByInitiative } from "./decisions.tsx";
-import { InitiativeRow, NextStrip } from "./board.tsx";
+import { InactiveThreads, InitiativeRow, NextStrip } from "./board.tsx";
 import { DiskPanel } from "./disk.tsx";
 import { focusBoard, focusLost } from "./focus.ts";
 import { ago, cx, tasksLinks, useNow, type TaskViewLinks } from "./format.ts";
@@ -71,32 +71,30 @@ function BlockedTile({ snapshot }: { snapshot: MissionSnapshot }) {
   if (snapshot.state === "error") {
     return <StatTile label="Blocked" value="Unavailable"><span>Kata could not be read</span></StatTile>;
   }
-  const partial = unavailable.length > 0 ? <span className="text-warning-text">Some sources could not be read</span>
+  const partial = snapshot.state === "stale" ? <span>Last known count</span> : unavailable.some(part => part !== "ready") ? <span className="text-warning-text">Some sources could not be read</span>
     : snapshot.truncated ? <span className="text-warning-text">Kata cut a lane off</span> : null;
   if (summary.blocked > 0) {
     return <StatTile label="Blocked" value={summary.blocked} tone="critical">
-      <span className="text-destructive-text">Needs you — see the list</span>{partial}
+      <span className="text-destructive-text">Reported stalls and failures</span>{partial}
     </StatTile>;
   }
   if (partial) return <StatTile label="Blocked" value={0}>{partial}</StatTile>;
-  return <StatTile label="Blocked" value="All clear" tone="calm"><span>{summary.needsYou > 0 ? "Nothing is blocked" : "Nothing is waiting on you"}</span></StatTile>;
+  return <StatTile label="Blocked" value="All clear" tone="calm"><span>No reported stalls or failures</span></StatTile>;
 }
 
-/**
- * Decision cards waiting on you. Kept apart from In flight's "waiting", which counts Now
- * coordinators waiting for input: cards are counted per card, and adding them there would break
- * In flight's parts adding up to the number of initiatives.
- */
+const requestsPartial = (snapshot: MissionSnapshot) => snapshot.state === "stale" || snapshot.truncated
+  || snapshot.unavailable.some(part => part !== "ready");
+
 function NeedsYouTile({ snapshot }: { snapshot: MissionSnapshot }) {
   const count = snapshot.summary.needsYou;
   if (snapshot.state === "error") return <StatTile label="Needs you" value="Unavailable"><span>Kata could not be read</span></StatTile>;
-  const partial = snapshot.unavailable.includes("attention") ? <span className="text-warning-text">Some flags could not be read</span> : null;
+  const partial = requestsPartial(snapshot) ? <span className="text-warning-text">Requests may be missing or out of date</span> : null;
   if (count > 0) {
-    return <StatTile label="Needs you" value={count} tone="critical" focusId="needs-you-tile">
-      <span className="text-destructive-text">{count === 1 ? "decision card waits" : "decision cards wait"} on your answer</span>{partial}
+    return <StatTile label="Needs you" value={count} focusId="needs-you-tile">
+      <span>Decisions and requests for input</span>{partial}
     </StatTile>;
   }
-  return <StatTile label="Needs you" value={partial ? 0 : "None"} tone={partial ? "neutral" : "calm"} focusId="needs-you-tile">{partial ?? <span>No decision cards wait on you</span>}</StatTile>;
+  return <StatTile label="Needs you" value={partial ? 0 : "None"} tone={partial ? "neutral" : "calm"} focusId="needs-you-tile">{partial ?? <span>No requests for input</span>}</StatTile>;
 }
 
 function Tiles({ snapshot }: { snapshot: MissionSnapshot }) {
@@ -208,7 +206,13 @@ export function MissionControlPage() {
   // An older build's board: read it again rather than render it.
   const outdated = snapshot.data !== undefined && data === undefined;
   useEffect(() => { if (outdated) void snapshot.refetch(); }, [outdated]);
-  const needsYou = useMemo(() => needsYouByInitiative(data?.decisions ?? []), [data]);
+  const entries = useMemo(() => {
+    if (!data) return [];
+    const order = new Map([...data.now, ...data.next].map((item, i) => [item.ref, i]));
+    const rank = (ref: string | null) => order.get(ref ?? "") ?? order.size;
+    return [...data.decisions, ...data.requests].sort((a, b) => rank(a.initiativeRef) - rank(b.initiativeRef));
+  }, [data]);
+  const needsYou = useMemo(() => needsYouByInitiative(entries), [entries]);
   const setup = data?.state === "setup";
   const incompatible = !data && outdated && !snapshot.isFetching;
   // The modal sits beside the scrolling board, not in it, so the board behind neither scrolls nor takes focus.
@@ -217,7 +221,7 @@ export function MissionControlPage() {
     <div className="mx-auto w-full max-w-[96rem] space-y-6 p-4 md:p-6">
       {/* Accounts at their 5-hour limit, first on the page: the usage cards themselves sit at the bottom. */}
       <LimitStrip data={usage.data} failed={Boolean(usage.error)} />
-      {snapshot.error && !data ? <ErrorBanner title="The board could not be loaded">{snapshot.error.message}</ErrorBanner> : null}
+      {snapshot.error ? <ErrorBanner title={data ? "Refresh failed. Showing the previous board." : "The board could not be loaded"}>{snapshot.error.message}</ErrorBanner> : null}
       {/* The read again still has another build's shape: say so, with Retry, rather than load forever. */}
       {incompatible ? <ErrorBanner title="The board's data does not match this version of the page">
         Retry, or reload bb if it stays like this.
@@ -240,7 +244,7 @@ export function MissionControlPage() {
                 {!data ? <SkeletonRows rows={4} />
                   : data.now.length === 0 && data.state === "error" ? <EmptyState icon="warning" title="Now is unavailable">Kata could not be read.</EmptyState>
                   : data.now.length === 0 ? <EmptyState icon="inbox" title="Nothing in Now — pick from Next" />
-                  : <ul className="divide-y divide-border">{data.now.map((item, index) => <InitiativeRow key={item.ref} item={item} position={index + 1} now={now} tasksHref={tasksHref} needsYou={needsYou.get(item.ref) ?? 0} />)}</ul>}
+                  : <ul className="divide-y divide-border">{data.now.map((item, index) => <InitiativeRow key={item.ref} item={item} position={index + 1} now={now} tasksHref={tasksHref} readyHref={links.ready} needsYou={needsYou.get(item.ref) ?? 0} />)}</ul>}
               </Panel>
             </div>
             <div>
@@ -249,14 +253,15 @@ export function MissionControlPage() {
             </div>
           </section>
           <section className="order-1 min-w-0 space-y-6 @min-[900px]:order-2" aria-label="Needs you and Blocked">
-            {data && data.decisions.length > 0 ? <div tabIndex={-1} data-focus="needs-you-list" aria-label="Needs you" className="outline-none">
-              <SectionLabel aside={<span className="font-mono tabular-nums text-destructive-text">{data.decisions.length}</span>}>Needs you</SectionLabel>
-              <NeedsYouList decisions={data.decisions} canReply={links.reply} onReview={setReviewing} partial={data.unavailable.includes("attention")} />
+            {data && entries.length > 0 ? <div tabIndex={-1} data-focus="needs-you-list" aria-label="Needs you" className="outline-none">
+              <SectionLabel aside={<span className="font-mono tabular-nums">{entries.length}</span>}>Needs you</SectionLabel>
+              <NeedsYouList entries={entries} itemHref={links.item} canReply={links.reply} onReview={setReviewing} partial={requestsPartial(data)} />
             </div> : null}
             <div>
             <SectionLabel aside={data && data.summary.blocked > 0 ? <span className="font-mono tabular-nums text-destructive-text">{data.summary.blocked}</span> : null}>Blocked</SectionLabel>
-            {data ? <BlockedList blocked={data.blocked} other={data.other} unavailable={data.state === "error" ? "all" : data.unavailable} truncated={data.truncated} itemHref={links.item} /> : <Panel><SkeletonRows rows={3} /></Panel>}
+            {data ? <BlockedList stale={data.state === "stale"} blocked={data.blocked} other={data.other} unavailable={data.state === "error" ? "all" : data.unavailable} truncated={data.truncated} itemHref={links.item} /> : <Panel><SkeletonRows rows={3} /></Panel>}
             </div>
+            {data && !snapshot.error ? <InactiveThreads items={data.inactive} now={now} /> : null}
           </section>
         </div>
       </> : null}
@@ -281,7 +286,7 @@ export function MissionControlPage() {
   </div>;
 }
 
-/** The nav badge: blocked entries plus decision cards from the cached board, red when above zero. */
+/** The nav badge: Blocked plus Needs you from the cached board, red when above zero. */
 export function useBlockedBadge() {
   const { data } = useRpcQuery({ contract: rpcContract, method: "badge", input: {} });
   const count = data?.count ?? 0;

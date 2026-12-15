@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { readCoordinators, WORKER_LIMIT } from "../threads.ts";
+import { readCoordinators, readOwnerTree, WORKER_LIMIT } from "../threads.ts";
 
 type Row = Record<string, unknown> & { id: string };
 const row = (id: string, fields: Record<string, unknown> = {}): Row => ({
@@ -62,6 +62,14 @@ test("an idle coordinator counts as running while one of its workers runs, and a
   assert.deepEqual([read.partial.size, read.workersUnread.size], [0, 0]);
   // Bounded: the coordinators, their descendants in one call, and the descendants' rows.
   assert.deepEqual(calls, ["list", "descendants", "list"]);
+  // No guessed root when linked threads disagree or one link cannot be read.
+  const first = read.rows.get("thr_busy")!, second = read.rows.get("thr_quiet")!;
+  first.parentThreadId = "thr_one";
+  second.parentThreadId = "thr_two";
+  for (const id of ["thr_quiet", "thr_missing"]) {
+    assert.equal(await readOwnerTree(sdk, ["thr_busy", id], read.rows, new AbortController().signal), null);
+  }
+  assert.equal(calls.length, 3);
 });
 
 test("with its workers unread, a coordinator shows only what its own row proves", async () => {
@@ -71,8 +79,8 @@ test("with its workers unread, a coordinator shows only what its own row proves"
   ], { descendantsFail: true });
   const read = await readCoordinators(sdk, ["thr_quiet", "thr_asks", "thr_busy", "thr_away"], new AbortController().signal);
   assert.deepEqual([...read.coordinators.values()].map(c => c.status), ["unknown", "waiting", "running", "unknown"]);
-  // Its own question decides the waiting coordinator; a running one could still hide a waiting worker.
-  assert.deepEqual([[...read.partial], [...read.workersUnread]], [[], ["thr_quiet", "thr_busy", "thr_away"]]);
+  // Even a waiting coordinator could have other workers waiting.
+  assert.deepEqual([[...read.partial], [...read.workersUnread]], [[], ["thr_quiet", "thr_asks", "thr_busy", "thr_away"]]);
 });
 
 test("a coordinator with more workers than the cap shows only what its own row proves", async () => {

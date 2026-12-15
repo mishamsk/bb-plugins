@@ -68,13 +68,14 @@ export type RefLink = ((ref: string) => string) | null;
  * through its `reply`. `card`: the card's page in the task view. `item`: any Kata item's detail
  * there, on its Blocked tab.
  */
-export type TaskViewLinks = { known: boolean; tasks: RefLink; card: RefLink; item: RefLink; read: boolean; reply: boolean };
+export type TaskViewLinks = { known: boolean; tasks: RefLink; ready: RefLink; card: RefLink; item: RefLink; read: boolean; reply: boolean };
 export function tasksLinks(found: readonly string[] | null, canReply: boolean): TaskViewLinks {
   const methods = found ?? [];
   const read = methods.includes("detail");
   return {
     known: found !== null,
     tasks: methods.includes("view") ? ref => `/plugins/kata-task-view/tasks/initiatives/${encodeURIComponent(ref)}` : null,
+    ready: methods.includes("view") ? ref => `/plugins/kata-task-view/tasks/ready/${encodeURIComponent(ref)}` : null,
     card: methods.includes("view") ? ref => `/plugins/kata-task-view/tasks/decisions/${encodeURIComponent(ref)}` : null,
     item: methods.includes("view") ? ref => `/plugins/kata-task-view/tasks/blocked/${encodeURIComponent(ref)}` : null,
     read,
