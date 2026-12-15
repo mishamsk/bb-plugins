@@ -240,8 +240,10 @@ answer when no dispatch began. It never posts another answer or clears fields.
 
 A draft is bound to its card, round, question, requester and routing settings.
 Changes require review. A submitted reply cannot be redirected on Finish,
-even after a scope change. A changed answer with the same author and request
-tag fails verification too. **Use for round N** starts a separate request
+even after a scope change. Finish verifies the original question and answer
+before each clear, including from another page. A changed answer with the
+same author and request tag fails verification too. Recovery requires the
+expected revision of the guarded final clear. **Use for round N** starts a separate request
 after you review a new round.
 
 After installing a new version of this plugin or Mission control, install

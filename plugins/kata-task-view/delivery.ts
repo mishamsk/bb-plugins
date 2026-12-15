@@ -108,16 +108,19 @@ export function replyBinding({ issue, comments }: KataShow, config: Config) {
 
 // One digest-only record from before the answer post until the routed/applied ledger entry.
 // The key deliberately excludes destination and body: editing either cannot start a new attempt.
-type Guard = { answer: string; question: string; pending: boolean };
+type Guard = { answer: string; question: string; pending: boolean; cleared?: string };
+function guardKey({ issue }: KataShow, tag: string) {
+  return "reply:" + digest([issue.uid, issue.qualified_id, roundOf(issue.metadata), tag]);
+}
 function proof(show: KataShow, config: Config, body: string) {
   const { issue } = show;
   const round = roundOf(issue.metadata);
   const header = body.split("\n", 1)[0]!;
   const tag = / · req ([0-9a-f]{8})$/.exec(header)?.[1];
   if (!tag || header !== `answer r:${issue.short_id}.r${round} · src button · req ${tag}`) return null;
-  const key = "reply:" + digest([issue.uid, issue.qualified_id, round, tag]);
+  const key = guardKey(show, tag);
   const answer = digest([replyBinding(show, config), body]);
-  const question = digest(issue.metadata[config.attentionMessageKey]?.trim() || null);
+  const question = digest(issue.metadata[config.attentionMessageKey] ?? null);
   return { key, answer, question };
 }
 
@@ -139,22 +142,45 @@ export async function bindSubmission(route: ReplyRoute, body: string) {
   return { onRefusal: () => removeGuard(route.kv, key) };
 }
 
-/** Only a unique canonical button answer matching the original submission is deliverable.
- * A cleared question can be absent. A replacement question must never inherit the reply. */
+/** Undefined means no guard (chat or an independent answer). Null means the ledger or
+ * guard cannot be verified. Check the ledger's tag before trusting its author or markup. */
 export async function submission(kv: Kv, show: KataShow, config: Config) {
   const { issue } = show;
   const round = roundOf(issue.metadata);
   if (!round || show.commentsTruncated) return null;
   const answers = show.comments.filter(c => answerOf([c], issue.short_id, round));
   const answer = answers[0];
-  if (!answer || answers.length !== 1 || answer.author !== config.writeActor) return null;
+  if (!answer || answers.length !== 1) return null;
+  const tag = /· req ([0-9a-f]{8})(?:\s|$)/.exec(answer.body.trimStart().split("\n", 1)[0]!)?.[1];
+  if (!tag) return undefined;
+  const saved = await within(kv.get<Guard>(guardKey(show, tag)), timing.notifyTimeoutMs);
+  if (saved === undefined) return undefined;
   const record = proof(show, config, answer.body);
-  if (!record) return null;
-  const saved = await within(kv.get<Guard>(record.key), timing.notifyTimeoutMs);
-  if (!saved || saved.answer !== record.answer || typeof saved.pending !== "boolean"
-    || ((issue.metadata[config.attentionKey] || Object.hasOwn(issue.metadata, config.attentionMessageKey))
-      && saved.question !== record.question)) return null;
+  if (!record || answer.author !== config.writeActor || !saved || saved.answer !== record.answer
+    || typeof saved.pending !== "boolean") return null;
+  const cleared = !Object.hasOwn(issue.metadata, config.attentionMessageKey) && !issue.metadata[config.attentionKey];
+  if (cleared ? saved.cleared !== digest([saved.question, issue.revision]) : saved.question !== record.question) return null;
   return { ...record, saved, body: answer.body };
+}
+
+/** Comments can change without a Kata revision bump. Re-read the ledger for each clear,
+ * including Finish from a different page. Kata still checks the revision and raw value. */
+export async function verifyClear(route: ReplyRoute, ref: string, body: string, revision: number, last: boolean) {
+  const { kata, config, kv } = route;
+  const read = async () => {
+    const show = await kata.show(ref);
+    if (show.issue.status !== "open" || !isDecision(show.issue, config) || show.issue.revision !== revision
+      || replyBinding(show, config) !== replyBinding(route.show, config)) return null;
+    const record = await submission(kv, show, config);
+    return record?.body === body && await route.current() ? record : null;
+  };
+  const record = await read();
+  if (!record || !last) return Boolean(record);
+  // Authorize only the next revision so a lost final unset response is recoverable.
+  // Check again after the KV write in case the ledger or settings changed during it.
+  const cleared = digest([record.saved.question, revision + 1]);
+  await within(kv.set(record.key, { ...record.saved, cleared }), timing.notifyTimeoutMs);
+  return (await read())?.saved.cleared === cleared;
 }
 
 /** Only explicit delivery recovery can act on a fully cleared answer, even after a page reload. */

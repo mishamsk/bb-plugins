@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { ReplyInput } from "bb-kata-decision-card/types.ts";
-import { bindSubmission, deliverReply, marked, recoveryFor, replyBinding, submission, type ReplyRoute } from "./delivery.ts";
+import { bindSubmission, deliverReply, marked, recoveryFor, replyBinding, submission, verifyClear, type ReplyRoute } from "./delivery.ts";
 import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
 import { inheritedKataEnv, WriteScopes } from "./scope.ts";
 import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, MAX_BODY, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
@@ -807,6 +807,7 @@ export default async function plugin(bb: BbPluginApi) {
        * flag and message is left is cleared under the same guards, or the reply is refused.
        */
       let existing: { body: string } | null = null;
+      let guardedAnswer: string | undefined;
       /** Where the answer on the card came from, from its ledger line (`src chat`). */
       let source: string | null = null;
       if (request.kind === "reply") {
@@ -851,13 +852,16 @@ export default async function plugin(bb: BbPluginApi) {
           log("preflight", "already answered");
           return { status: "conflict", step: "preflight", posted: ownOnCard ? "yes" : "no", message: `An answer for round ${round} is already on the card.`, fresh };
         }
-        if (ownOnCard) {
+        // Ownership decides whose draft was posted and who can deliver it. The stored
+        // question and answer guard protects both clears regardless of the draft id.
+        if (existing) {
           const recorded = marked(route.show, `${short}.r${round}`);
           const original = await submission(route.kv, route.show, config).catch(() => null);
-          if (!recorded && config.decisionNotifyThread && !original) {
-            return { status: "conflict", step: "preflight", posted: "unknown", fresh, message: "The original question, requester or answer could not be verified. Check Kata and the thread. Nothing was cleared or sent." };
+          if (original === null || (ownOnCard && !recorded && config.decisionNotifyThread && !original)) {
+            return { status: "conflict", step: "preflight", posted: ownOnCard ? "unknown" : "no", fresh, message: "The original question, requester or answer could not be verified. Check Kata and the thread. Nothing was cleared or sent." };
           }
-          route.expected = original?.body ?? existing!.body;
+          guardedAnswer = original?.body;
+          if (ownOnCard) route.expected = existing.body;
         }
         if (!existing && !request.body.trim()) {
           return { status: "error", step: "preflight", posted: "no", message: "Nothing was written: write an answer first.", fresh };
@@ -890,6 +894,7 @@ export default async function plugin(bb: BbPluginApi) {
             return { status: "error", step: "preflight", posted: "no", fresh, message: "Could not bind this reply to the original card and answer. Nothing was written. Check Kata before retrying." };
           }
           onRefusal = guard.onRefusal;
+          guardedAnswer = body;
         }
         if (facts.route) facts.route.expected = body;
         let receipt;
@@ -913,7 +918,12 @@ export default async function plugin(bb: BbPluginApi) {
       // clears, and the message unset runs only at the revision the first unset returned.
       let cleared;
       let revision: number | null = meta.revision;
+      const guardFailure = (step: "attention" | "message"): WriteResult => ({
+        status: "conflict", step, posted: done.includes("comment") || ownOnCard ? "yes" : "no", fresh,
+        message: "The answer is on the card, but the original question, requester or answer could not be verified. Remaining fields were kept. Nothing was sent.",
+      });
       if (planned.includes("attention")) {
+        if (guardedAnswer && !await verifyClear(facts.route!, ref, guardedAnswer, meta.revision, !hasMessage).catch(() => false)) return guardFailure("attention");
         try { cleared = await kata.unset(ref, config.attentionKey, meta.revision, rawValue); } catch (error) { return await failedStep("attention", error); }
         revision = cleared.revision;
         done.push("attention");
@@ -924,6 +934,7 @@ export default async function plugin(bb: BbPluginApi) {
       }
       if (planned.includes("message")) {
         if (revision === null) return stop("message", new KataError("refused", "Kata did not report the revision to guard the message with"));
+        if (guardedAnswer && !await verifyClear(facts.route!, ref, guardedAnswer, revision, true).catch(() => false)) return guardFailure("message");
         try { cleared = await kata.unset(ref, config.attentionMessageKey, revision, rawMessage!); } catch (error) { return await failedStep("message", error); }
         revision = cleared.revision;
         done.push("message");

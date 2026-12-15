@@ -639,7 +639,8 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   await harness.behavior.setSettings({ decisionNotifyThread: "thr_other1" });
   rmSync(join(dir, "unset-hold"));
   const moved = await moving;
-  assert.deepEqual([moved.status, moved.notified, sent.length], ["ok", "failed", 2]);
+  assert.deepEqual([moved.status, moved.step, moved.notified, sent.length], ["conflict", "message", undefined, 2]);
+  assert.equal((await detailOf("plans#d1")).decision!.messageSet, true);
   await harness.behavior.setSettings({ decisionNotifyThread: "thr_router1" });
   // The write scope after the settings changed back; a card with nothing to answer has no writer to read it from.
   let scope = "";
@@ -733,26 +734,44 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   assert.deepEqual([lostFirst.status, lostFirst.posted, answers() - answered], ["unknown", "yes", 1]);
   const stateFile = join(dir, "decision.json");
   type Card = { metadata: Record<string, string>; comments: { author: string; body: string }[] };
-  // Even a fresh page with the original request id cannot redirect or replace the submitted answer.
+  // Even a fresh page without the original request id cannot clear a replacement question.
   const original = readFileSync(stateFile, "utf8");
   const edits: ((card: Card) => void)[] = [
+    card => { card.metadata.attention_msg = "Replacement question?"; },
+    card => { card.metadata.attention_msg = "    Approve the lean plan (B)?"; },
     card => { card.metadata["bb.thread"] = "thr_router1"; },
     card => { card.comments[0]!.body += "\n> replacement"; },
-    card => { card.metadata.attention_msg = "Replacement question?"; },
+    card => { card.comments[0]!.body = card.comments[0]!.body.replace("src button", "src chat"); },
+    card => { card.comments[0]!.author = "other"; },
+    card => { card.metadata["decision.options"] = "[]"; },
     card => { card.comments.push({ author: "other", body: "question r:d1.r1\nReplacement" }); },
   ];
   before = writes().length;
   sentAt = attempts.length;
+  ({ bb, harness } = await harness.lifecycle.reload(plugin));
+  scope = "";
   for (const edit of edits) {
     const changed = JSON.parse(original) as Card;
     edit(changed);
     writeFileSync(stateFile, JSON.stringify(changed));
-    const refused = await reply({ requestId: "req-finish", priorRequestIds: ["req-lost1"], revision: 80, scope: await live(), body: "", message: changed.metadata.attention_msg });
-    assert.match(refused.message, /could not be verified/);
+    for (const priorRequestIds of [[], ["req-lost1"]]) {
+      const refused = await reply({ requestId: "req-finish", priorRequestIds, revision: 80, scope: await live(), body: "", message: changed.metadata.attention_msg });
+      assert.equal(refused.status, "conflict");
+      assert.match(refused.message, /could not be verified/);
+      assert.deepEqual(JSON.parse(readFileSync(stateFile, "utf8")), changed);
+      assert.equal((await detailOf("plans#d1")).decision!.recovery, undefined);
+    }
   }
+  // Even if another writer removes both fields, absence alone never authorizes recovery.
+  const removed = JSON.parse(original) as Card;
+  delete removed.metadata.attention;
+  delete removed.metadata.attention_msg;
+  writeFileSync(stateFile, JSON.stringify({ ...removed, revision: 82 }));
+  const erased = await harness.behavior.callRpc("detail", { ref: "plans#d1", refresh: true }) as TaskDetail;
+  assert.equal(erased.decision!.recovery, undefined);
   writeFileSync(stateFile, original);
   await harness.behavior.setSettings({ decisionNotifyProvider: "claude-code" });
-  const changedSettings = await reply({ requestId: "req-lost1", revision: 80, scope: await live(), body: "" });
+  const changedSettings = await reply({ requestId: "req-new-tab", revision: 80, scope: await live(), body: "" });
   assert.match(changedSettings.message, /could not be verified/);
   assert.deepEqual([writes().length, attempts.length], [before, sentAt]);
   await harness.behavior.setSettings({ decisionNotifyProvider: "" });
@@ -767,6 +786,36 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   assert.match(sent[sentAt]!.input[0]!.text, /> B\n> keep it small/);
   await harness.behavior.setSettings({ attentionValues: "needs-help,stuck" });
   scope = "";
+
+  // A concurrent question comment does not bump Kata's revision. A second page must
+  // still stop before clearing the message, even though the flag clear already began.
+  reflag(83);
+  writeFileSync(join(dir, "comment-lost"), "");
+  const another = await reply({ requestId: "req-other-page", revision: 83, scope: await live() });
+  rmSync(join(dir, "comment-lost"));
+  assert.equal(another.posted, "yes");
+  const posted = JSON.parse(readFileSync(stateFile, "utf8")) as Card;
+  sentAt = attempts.length;
+  writeFileSync(join(dir, "unset-hold"), "");
+  const finishing = reply({ requestId: "req-next-page", revision: 83, scope: await live(), body: "" });
+  const deadline = Date.now() + 5_000;
+  while (!writes().some(args => args[3] === "attention" && args.includes("83"))) {
+    assert.ok(Date.now() < deadline, "expected a guarded attention clear");
+    await delay(10);
+  }
+  writeFileSync(stateFile, JSON.stringify({ ...posted, comments: [...posted.comments, { author: "other", body: "question r:d1.r1\nChanged" }] }));
+  rmSync(join(dir, "unset-hold"));
+  const interrupted = await finishing;
+  assert.deepEqual([interrupted.status, interrupted.step, attempts.length], ["conflict", "message", sentAt]);
+  const remaining = JSON.parse(readFileSync(stateFile, "utf8")) as Card;
+  assert.equal(remaining.metadata.attention_msg, posted.metadata.attention_msg);
+  // With the original ledger restored, another page can finish safely. It cannot
+  // claim the post or dispatch it as a side effect of clearing the remaining field.
+  writeFileSync(stateFile, JSON.stringify({ ...remaining, comments: posted.comments }));
+  const safe = await reply({ requestId: "req-last-page", revision: 84, attention: null, scope: await live(), body: "" });
+  assert.deepEqual([safe.status, safe.posted, attempts.length], ["ok", "no", sentAt]);
+  assert.match((await detailOf("plans#d1")).decision!.recovery!, /^[a-f0-9]{64}$/);
+
   // Comments Kata cut off could hide an answer: refused rather than risk a second one.
   reflag(60, "1", { truncated: true });
   before = writes().length;
