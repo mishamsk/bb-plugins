@@ -255,7 +255,7 @@ export function decisionGroups(config: Config, data: ViewData): DecisionGroups |
 
 const optionsSchema = z.array(z.object({ key: z.string().trim().min(1).max(40), label: z.string().max(500).default("") }).loose()).max(26);
 const linkInputSchema = z.object({ label: z.string().max(300).optional(), kind: z.unknown().optional() }).loose();
-const THREAD_ID = /^thr_[A-Za-z0-9]+$/;
+export const THREAD_ID = /^thr_[A-Za-z0-9]+$/;
 /** A thread-storage path: relative, no `..` segments, no backslashes. */
 const isStoragePath = (path: string) => path.length > 0 && path.length <= 1000 && !path.startsWith("/") && !path.includes("\\") && !path.split("/").includes("..");
 const isAbsolutePath = (path: string) => path.startsWith("/") && path.length <= 4000 && !path.split("/").includes("..");

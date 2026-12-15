@@ -44,6 +44,9 @@ export type WriteResult = {
   notified?: "yes" | "failed" | "off" | "queued" | undefined;
   queuedUntil?: number | undefined;
   queuedFor?: string | undefined;
+  routeRecorded?: boolean | undefined;
+  receipt?: "sent" | "queued" | "failed" | undefined;
+  receiptQueuedUntil?: number | undefined;
   fresh: { revision: number; attention: string | null; attentionMessage: string | null } | null;
 };
 

@@ -47,6 +47,15 @@ each document note as a reference line (file and lines or a CSS selector) and
 a short quoted excerpt before the note. The
 label must match the task view's `decisionLabel`.
 
+Put the exact live requester thread id in the decision card's metadata
+under the Kata task view's `threadKey`. Its Reply RPC handles all sends.
+With `decisionNotifyThread` set, the requester gets the quoted answer and
+that configured thread gets only a routing receipt. When they match, it gets
+one reminder to read the card. Empty disables both. Never relay a receipt
+or automatically resend an unmarked answer. Check the current round and
+`applied r:<id>` before acting on a decision. After applying it, record
+`applied r:<id>` with `--idempotency-key ap-<id>` on the card.
+
 Pending bb questions or approvals on Now coordinators and their workers
 already appear in Needs you with a thread link. An unread question mark
 is only a hint. Report a real stall explicitly.

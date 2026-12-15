@@ -469,8 +469,8 @@ export const writes = {
       result = await call(sending, text);
     } catch (error) {
       // The request may have reached the plugin and Kata before the answer was lost.
-      const reason = error instanceof Error ? error.message : String(error);
-      result = { status: "unknown", step: null, posted: "unknown", message: `The page got no answer (${reason}), so whether anything was written is not known. Reload to check.`, fresh: null };
+      const reason = kind === "reply" ? "" : ` (${error instanceof Error ? error.message : String(error)})`;
+      result = { status: "unknown", step: null, posted: "unknown", message: `The page got no answer${reason}, so whether anything was written is not known. Reload to check.`, fresh: null };
     }
     update(ref, entry => ({ busy: null, result, draft: settleDraft(entry.draft, result, newRequestId, kind) }));
   },

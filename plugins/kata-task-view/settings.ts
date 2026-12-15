@@ -32,15 +32,15 @@ export const settingsDescriptors = {
   initiativeLabel: text("Initiative label", "Label that marks initiatives; leave empty to take every item in the lanes."),
   laneKey: text("Lane key", "Metadata key for an initiative's lane. By initiative needs it."),
   initiativeLaneValues: text("Initiative lanes", "Comma-separated lane values whose initiatives By initiative shows, in order, such as the Now and Next values."),
-  threadKey: text("Thread key", "Metadata key holding the bb thread id that coordinates an initiative."),
+  threadKey: text("Thread key", "Metadata key for the bb thread coordinating an initiative or requesting a decision. Reply reads it on the decision card itself."),
   attentionKey: text("Attention key", "Metadata key that flags an item as needing attention. Blocked, Comment and Resolve need it."),
   attentionValues: text("Attention values", "Comma-separated attention values that count as blocked."),
   attentionMessageKey: text("Attention message key", "Metadata key with the attention reason."),
   somedayKey: text("Someday key", "Metadata key that parks an item; parked items are hidden unless you show them."),
   recentDays: { type: "number", label: "Recent window (days)", description: "How far back Recent and the closed toggle look.", default: 7, experimental_schema: int(1, 30) },
   decisionLabel: { type: "string", label: "Decision label", description: "Label that marks decision cards in the initiative project. The Decisions tab lists them even when that project is excluded. Empty turns Decisions off.", default: "decision" },
-  decisionNotifyThread: { ...text("Decision notify thread", "bb thread id told when you answer a decision card with Reply, such as the thread that routes your decisions. Empty: nobody is told; the reply stays on the card."), experimental_schema: z.string().refine(value => /^[A-Za-z0-9_-]*$/.test(value.trim()), "Use a bb thread id such as thr_abc123") },
-  decisionNotifyProvider: { ...text("Decision notify provider", "Provider whose usage limit holds the Reply notice, by provider id such as claude-code: while its five-hour or weekly window is full (100%), the notice is queued on the decision thread until 2 minutes after the reset. provider:machine reads only that machine's accounts (a bb machine id or name); provider:machine:model, or provider::model, also counts that model's own windows (such as opus), which are ignored otherwise. Empty sends the notice right away, as does usage that cannot be read."), experimental_schema: z.string().refine(value => !value.trim() || parseProviderTarget(value) !== null, "Use a provider id such as claude-code, optionally with :machine and :model") },
+  decisionNotifyThread: { ...text("Decision receipt thread", "Set a bb thread id to enable direct replies to the requester on the card. This thread gets only a receipt, or a reminder to read the card if it requested the decision. Leave empty to disable both messages."), experimental_schema: z.string().refine(value => /^[A-Za-z0-9_-]*$/.test(value.trim()), "Use a bb thread id such as thr_abc123") },
+  decisionNotifyProvider: { ...text("Decision receipt provider", "Queue receipts until two minutes after the usage limit resets. Use provider, provider:machine, provider:machine:model or provider::model. Empty or unknown usage sends immediately. Provider and host limits for the requester are checked separately."), experimental_schema: z.string().refine(value => !value.trim() || parseProviderTarget(value) !== null, "Use a provider id such as claude-code, optionally with :machine and :model") },
   decisionFileHost: text("Decision file host", "bb host id that file links on decision cards open on when a link names none. Empty shows such paths as text to copy."),
   writeActor: { ...text("Write actor", "Kata actor that comments and resolves are posted as (--as). Empty keeps the page read-only. When the Kata token carries an identity, it must be this actor, or writes stay off."), experimental_schema: actorSchema },
 } as const;
@@ -61,7 +61,7 @@ export type Config = KataSettings & {
   recentDays: number;
   decisionLabel: string;
   decisionNotifyThread: string;
-  /** The provider whose usage limit holds the Reply notice; null sends it right away. */
+  /** The provider whose usage limit holds the receipt; null sends it right away. */
   decisionNotifyProvider: ProviderTarget | null;
   decisionFileHost: string;
 };

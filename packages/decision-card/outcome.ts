@@ -1,9 +1,6 @@
 import type { WriteResult } from "./types.ts";
 
-/**
- * How the task view's server says when a queued Reply notice goes out, in the result's message. It
- * has no clock time in it: the page puts the send time in, in its own time zone (`outcomeMessage`).
- */
+/** Older task view servers use this phrase in a scheduled notice. */
 export const queuedPhrase = (provider: string) => `when the ${provider} limit resets`;
 
 /** A send time as the page's clock shows it: HH:MM today, with the date when it is another day. */
@@ -13,11 +10,15 @@ export function localClock(at: number, now = Date.now()): string {
   return date.toDateString() === new Date(now).toDateString() ? time : `${date.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`;
 }
 
-/**
- * A write result's message as the card shows it. A queued Reply notice names its send time in this
- * page's clock: "… will be told at 14:32 (queued until claude-code limit resets)."
- */
-export function outcomeMessage(result: Pick<WriteResult, "message" | "notified" | "queuedUntil" | "queuedFor">, clock: (at: number) => string = localClock): string {
-  if (result.notified !== "queued" || typeof result.queuedUntil !== "number" || !result.queuedFor) return result.message;
-  return result.message.replace(queuedPhrase(result.queuedFor), `at ${clock(result.queuedUntil)} (queued until ${result.queuedFor} limit resets)`);
+/** Display both schedules in the reader's time zone, including legacy single notices. */
+export function outcomeMessage(result: Pick<WriteResult, "message" | "notified" | "queuedUntil" | "queuedFor" | "receiptQueuedUntil">, clock: (at: number) => string = localClock): string {
+  let message = result.message;
+  if (result.notified === "queued" && result.queuedUntil) {
+    const at = clock(result.queuedUntil);
+    const phrase = result.queuedFor && queuedPhrase(result.queuedFor);
+    if (phrase && message.includes(phrase)) return message.replace(phrase, `at ${at} (queued until ${result.queuedFor} limit resets)`);
+    message += ` Requester scheduled for ${at}.`;
+  }
+  if (result.receiptQueuedUntil) message += ` Receipt scheduled for ${clock(result.receiptQueuedUntil)}.`;
+  return message;
 }

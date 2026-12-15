@@ -7,9 +7,10 @@ provider usage), for two plugins in this repository:
 - [Mission control](../../plugins/mission-control) reads every account for its
   usage cards and limit banner, with the response schemas and machine matching
   from here;
-- the [Kata task view](../../plugins/kata-task-view) asks `readProviderLimit`
-  whether the provider set in `decisionNotifyProvider` is at its usage limit,
-  to queue Reply's message until the limit resets.
+- the [Kata task view](../../plugins/kata-task-view) uses `readProviderLimit`
+  separately for the requester's provider and exact host id and for the
+  receipt provider set in `decisionNotifyProvider`. Codex requesters bypass
+  subscription limits because credits may still be available.
 
 `index.ts` holds the RPC names, `usageSchemas(z)` (the response schemas, built
 from the caller's zod), `onMachine` (a host-scoped resource on a bb machine,

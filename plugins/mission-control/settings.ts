@@ -49,7 +49,7 @@ export const settingsDescriptors = {
   hillKey: text("Hill key", "Metadata key for the hill position."),
   hillUphillValue: text("Uphill value", "Hill value shown as uphill."),
   hillDownhillValue: text("Downhill value", "Hill value shown as downhill."),
-  threadKey: text("Thread key", "Metadata key holding the coordinator's bb thread id."),
+  threadKey: text("Thread key", "Metadata key holding the coordinator's bb thread id. Decision replies use the Kata task view's thread key on the card itself."),
   inactiveHours: { type: "number", label: "Inactive threads (hours)", description: "Show uncovered coordinators and PR owners inactive longer than this.", default: 48, experimental_schema: z.number().int().positive() },
   attentionKey: text("Attention key", "Metadata key that flags an item as needing attention."),
   attentionValues: text("Attention values", "Comma-separated flags. needs-human requests input. Other values indicate a stall. Decision cards always go to Needs you."),

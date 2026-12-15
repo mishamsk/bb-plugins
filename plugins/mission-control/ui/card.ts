@@ -80,6 +80,9 @@ const writeResultSchema = z.object({
   notified: z.enum(["yes", "failed", "off", "queued"]).optional(),
   queuedUntil: z.number().optional(),
   queuedFor: z.string().optional(),
+  routeRecorded: z.boolean().optional(),
+  receipt: z.enum(["sent", "queued", "failed"]).optional(),
+  receiptQueuedUntil: z.number().optional(),
   fresh: z.object({ revision: z.number(), attention: z.string().nullable(), attentionMessage: z.string().nullable() }).loose().nullable(),
 }).loose();
 

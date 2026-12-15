@@ -218,17 +218,13 @@ export const writeResultSchema = z.object({
   reconcile: z.enum(["mismatch", "scope"]).optional(),
   /** The actor Kata recorded a write as, when it is not the one shown. */
   wroteAs: z.string().optional(),
-  /**
-   * Reply only: whether the thread that handles decision replies was told. `off` when
-   * `decisionNotifyThread` is empty; `failed` leaves the reply in Kata for that thread's next sweep;
-   * `queued` when `decisionNotifyProvider` was at its usage limit, so the notice waits in that
-   * thread's queue until `queuedUntil`.
-   */
+  /** Delivery to the requester. A busy queue need not have a scheduled time. */
   notified: z.enum(["yes", "failed", "off", "queued"]).optional(),
-  /** With `notified: "queued"`: when bb sends the notice (epoch ms), shortly after the limit resets. */
   queuedUntil: z.number().optional(),
-  /** With `notified: "queued"`: the provider whose limit holds it (`decisionNotifyProvider`). */
   queuedFor: z.string().optional(),
+  routeRecorded: z.boolean().optional(),
+  receipt: z.enum(["sent", "queued", "failed"]).optional(),
+  receiptQueuedUntil: z.number().optional(),
   /** The item's attention as last read from Kata, when it was read. */
   fresh: z.object({ revision: z.number(), attention: z.string().nullable(), attentionMessage: z.string().nullable() }).strict().nullable(),
 }).strict();
@@ -282,7 +278,7 @@ export const rpcContract = defineRpcContract({
     output: writeResultSchema,
   },
   reply: {
-    experimental_description: "Answer a decision card: post the reply as an answer comment, clear its attention flag and message only if the card has not changed since it was read, then notify the thread that handles decision replies.",
+    experimental_description: "Answer a decision card: post the reply as an answer comment, clear its attention flag and message only if the card has not changed since it was read, then deliver the posted answer to the requester and send a reference-only receipt when enabled.",
     input: z.object({
       ref: refInput, body: z.string().max(20_000), requestId: requestIdInput, ...writerInput,
       /**

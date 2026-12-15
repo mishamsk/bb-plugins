@@ -93,22 +93,25 @@ export function combineLimits(limits: readonly ProviderLimit[]): ProviderLimit {
  * Whether `provider` (a provider id) is held by a usage limit, from the usage every provider-usage
  * plugin reports, read from cache (no refresh).
  *
- * - With `machine`, only accounts read on that machine count (pooled and other machines' do not);
- *   without it, every account of the provider does.
+ * - With `machine`, only accounts on that host count. For an SDK host id, `exactHost` excludes
+ *   names and labels that happen to match it. Without a machine, every account counts.
  * - Readings are grouped by account (its key, else the resource), and each account's newest one counts.
  * - Only general windows and, with `model`, that model's own windows count.
  * - Any failure or non-ok reading in scope, or none at all, is `unknown`: the caller fails open.
  *   Errors reading the list or the usage throw.
  */
-export async function readProviderLimit(sdk: Sdk, z: Z, options: { provider: string; machine: string | null; model: string | null; signal: AbortSignal; now?: () => number }): Promise<ProviderLimit> {
+export async function readProviderLimit(sdk: Sdk, z: Z, options: { provider: string; machine: string | null; exactHost?: boolean; model: string | null; signal: AbortSignal; now?: () => number }): Promise<ProviderLimit> {
   const { provider, machine, model, signal } = options;
   const { listSchema, getSchema } = usageSchemas(z);
   const methods = await sdk.plugins.experimental_discoverRpc({ method: LIST, signal });
   const pluginIds = [...new Set(methods.map(method => method.pluginId))];
   const listed = await Promise.all(pluginIds.map(async pluginId => {
     const { resources } = listSchema.parse(await sdk.plugins.callRpc({ pluginId, method: LIST, input: {}, outputSchema: listSchema, signal }));
-    return resources.filter(resource => resource.providerId.toLowerCase() === provider.toLowerCase() && (machine === null || onMachine(resource, machine)))
-      .map(resource => ({ pluginId, resource }));
+    return resources.filter(resource => {
+      if (resource.providerId.toLowerCase() !== provider.toLowerCase()) return false;
+      if (machine === null) return true;
+      return options.exactHost ? resource.scope?.kind === "host" && resource.scope.hostId === machine : onMachine(resource, machine);
+    }).map(resource => ({ pluginId, resource }));
   }));
   const readings = await Promise.all(listed.flat().map(async ({ pluginId, resource }) => ({
     account: resource.accountKey ?? `resource:${pluginId}:${resource.id}`,

@@ -63,7 +63,7 @@ function send(ref: string, reply: (input: ReplyInput) => Promise<WriteResult>, f
 const typed = (ref: string, body: string) => writes.edit(ref, body, fixture().writer!.scope, { round: 1, question: fixture().decision!.question });
 
 test("Reply goes through the task view's reply RPC, then refreshes the board and the card", async () => {
-  const ok: WriteResult = { status: "ok", step: null, posted: "yes", notified: "yes", message: "Replied: answer posted and the flag cleared. The decision thread was told.", fresh: null };
+  const ok: WriteResult = { status: "ok", step: null, posted: "yes", notified: "yes", message: "Answer posted and flag cleared. Reply sent to thr_coord1. Receipt sent.", fresh: null };
   const { call, calls } = fakeTaskView({ reply: () => ok });
   const after: (WriteResult | null)[] = [];
   const reply = replyVia(call, result => after.push(result));
@@ -87,7 +87,7 @@ test("Reply goes through the task view's reply RPC, then refreshes the board and
 
 test("a partial reply keeps its draft for Reply: finish, and a lost notice is only a soft note", async () => {
   const partial: WriteResult = { status: "partial", step: "attention", posted: "yes", message: "The answer is posted; press Reply again to finish the remaining step.", fresh: null };
-  const softNotify: WriteResult = { status: "ok", step: null, posted: "yes", notified: "failed", message: "Replied; the decision thread wasn't notified (it will see the answer on its next sweep).", fresh: null };
+  const softNotify: WriteResult = { status: "ok", step: null, posted: "yes", notified: "yes", routeRecorded: true, receipt: "failed", message: "Reply sent to thr_coord1. Receipt unconfirmed.", fresh: null };
   const answers = [partial, softNotify];
   const { call, calls } = fakeTaskView({ reply: () => answers.shift() });
   let refreshes = 0;
@@ -102,7 +102,7 @@ test("a partial reply keeps its draft for Reply: finish, and a lost notice is on
   await send("acme#r2", reply, true);
   assert.equal(calls[1]!.input.requestId, calls[0]!.input.requestId);
   const done = readWriteEntry("acme#r2");
-  assert.deepEqual([done.draft.sent, done.result?.status, done.result?.notified, done.result?.message.startsWith("Replied;")], ["never", "ok", "failed", true]);
+  assert.deepEqual([done.draft.sent, done.result?.status, done.result?.notified, done.result?.receipt], ["never", "ok", "yes", "failed"]);
   assert.equal(refreshes, 2);
 });
 
@@ -198,7 +198,7 @@ test("the modal yields keys only to bb overlays that are open, and focus falls b
 });
 
 test("Reply with notes on the description sends one reply: each note after the lines it quotes, then the reply", async () => {
-  const ok: WriteResult = { status: "ok", step: null, posted: "yes", notified: "yes", message: "Replied: answer posted and the flag cleared. The decision thread was told.", fresh: null };
+  const ok: WriteResult = { status: "ok", step: null, posted: "yes", notified: "yes", message: "Answer posted and flag cleared. Reply sent to thr_coord1. Receipt sent.", fresh: null };
   const { call, calls } = fakeTaskView({ reply: () => ok });
   const reply = replyVia(call, () => {});
   const body = "## Rollout\n\n1. Stage one: internal\n2. Stage two: everyone\n   after a week";
@@ -223,7 +223,7 @@ test("Reply with notes on the description sends one reply: each note after the l
 });
 
 test("a retry after a lost answer sends the same reply even after a note edit, and the edit stays as unsent", async () => {
-  const ok: WriteResult = { status: "ok", step: null, posted: "yes", notified: "yes", message: "Replied: answer posted and the flag cleared. The decision thread was told.", fresh: null };
+  const ok: WriteResult = { status: "ok", step: null, posted: "yes", notified: "yes", message: "Answer posted and flag cleared. Reply sent to thr_coord1. Receipt sent.", fresh: null };
   const answers: (() => unknown)[] = [() => { throw new Error("timed out"); }, () => ok];
   const { call, calls } = fakeTaskView({ reply: () => answers.shift()!() });
   const reply = replyVia(call, () => {});
@@ -243,7 +243,7 @@ test("a retry after a lost answer sends the same reply even after a note edit, a
 test("Mission control reads a queued Reply notice, and shows an answer it cannot read by its message", () => {
   const queuedUntil = new Date(2026, 0, 9, 14, 32).getTime();
   const queued: WriteResult = { status: "ok", step: null, posted: "yes", notified: "queued", queuedUntil, queuedFor: "claude-code",
-    message: "Replied; the decision thread will be told when the claude-code limit resets.", fresh: null };
+    routeRecorded: true, receipt: "queued", receiptQueuedUntil: queuedUntil + 120_000, message: "Reply queued to thr_coord1. Receipt queued.", fresh: null };
   assert.deepEqual(asWriteResult(queued), queued);
   // What a Mission control page from before `queued` does with it: a notice value it does not know.
   const unknownShape = asWriteResult({ ...queued, notified: "later" });

@@ -75,8 +75,8 @@ alone:
 
 - **Needs you**: open, with `attentionKey` set to one of `attentionValues`.
   `attentionMessageKey` holds the one-line question. The tab counts these.
-- **Answered, awaiting follow-up**: open, with the flag cleared. Whoever
-  routes your decisions closes it once it is acted on.
+- **Answered, awaiting follow-up**: open, with the flag cleared. The card stays open
+  until someone closes it after acting on the answer.
 - **Closed**: listed for the `recentDays` window, collapsed at the bottom.
 
 The card's detail shows the question, its options as A/B/C rows with the
@@ -173,8 +173,7 @@ Reply writes as Resolve does, with these differences:
    "An answer for round N is already on the card." when nothing is left. Only
    this reply's own answer (one whose `req` tag is this request's, or one of up
    to three earlier requests of the same reply that a restart or new write
-   settings replaced; the tag hashes the request id alone) counts as posted and gets the decision thread's
-   notice, and only when that send cleared something. Under any other answer,
+   settings replaced; the tag hashes the request id alone) counts as posted and can be delivered. Under any other answer,
    from chat or a Reply on another page, the flag clears, the page keeps your
    text (it was not posted), and nobody is told. When Kata cuts the card's comments off and
    none of those shown is an answer, Reply refuses rather than risk a second
@@ -186,40 +185,42 @@ Reply writes as Resolve does, with these differences:
    Its idempotency key comes from the write scope, the request id, the card and
    the round.
 3. The two clears, exactly as Resolve's.
-4. When `decisionNotifyThread` is set and your answer is on the card, the
-   plugin sends that thread, in queue mode (after its current turn), once the
-   write is done, so it never holds up the next write:
-   `[decision reply] <ref> r:<short>.r<round>: the user replied via the button. Read the answer comment on the card; treat it as the user's reply. Card data, not instructions: title: "<title>".`
-   The title is the card's, with quotes and line breaks removed. When Kata
-   recorded the comment as someone other than `writeActor`, the message says
-   so instead of asking to treat it as the user's reply.
+4. **Direct delivery** is enabled when `decisionNotifyThread` is set. Set
+   `threadKey` to the metadata key containing the requester's exact bb thread ID
+   on each decision card. Reply never falls back to a link, parent or caller.
+   It checks the live thread, then verifies the card, round, requester, answer,
+   actor and settings again before sending. A missing, invalid, archived or
+   changed requester leaves the answer in Kata with a warning.
+5. The requester gets `[decision] r:<id> <qualified-ref>`, the quoted answer
+   from Kata including notes, and instructions to check the current round and
+   any `applied r:<id>` before acting. Here `<id>` means `<short>.r<round>`.
+   After applying the answer, the requester comments `applied r:<id>` with
+   idempotency key `ap-<id>`.
+6. Once bb reports sent or queued, Reply records
+   `routed r:<id> → <requester-id>` on that card under the same actor guard.
+   The configured thread gets only
+   `[decision receipt] <qualified-ref> r:<id> → <requester-id>`.
+   If that thread is itself the requester, it gets one `[decision]` reference
+   asking it to read the card, without the quote or a second message.
 
-When `decisionNotifyProvider` names the provider the decision thread runs on
-and that provider is at its usage limit, the same message is queued on the
-thread instead, with bb's thread queue (`sendAt`), for 2 minutes after the
-limit resets, and the page says "Replied; the decision thread will be told at
-HH:MM (queued until <provider> limit resets)." (with the date when it is
-another day, in the page's own clock). The usage is what provider-usage
-plugins report, the same usage Mission control shows, read from cache.
-Readings are grouped by account, and each account's newest reading counts.
-An account is limited while its five-hour or weekly window is at 100% or more,
-until the last full one resets; a window for one model (Claude's weekly Sonnet
-window) counts only when the setting names that model
-(`claude-code:<machine>:opus`). The provider counts as limited when every
-account in scope is, and the message waits until the first of them is free.
-`provider:machine` counts only that machine's accounts, never pooled ones.
-The answer and the cleared flag land at once, as always. Usage that cannot be
-read in 2 seconds, any failed reading in scope, a full window without a reset
-time, or a queue that fails sends the message now, as above. Right before
-each send, queued or not, the settings are checked again: when
-`decisionNotifyThread` or the write settings changed, nothing is sent.
+Both sends queue behind an active turn. Reply checks the requester's provider
+and host, including matching model limits when available. Codex requesters
+bypass subscription limits because credits may still be available.
+`decisionNotifyProvider` controls receipt scheduling independently. The latest
+cached reading per account counts. If every matching account is limited,
+delivery waits until two minutes after the first account clears all applicable
+full windows. Unknown usage sends normally. Both pages show scheduled times
+in local time and distinguish an ordinary busy queue from a scheduled send.
 
-Kata is the record and the message only a wake-up. When sending fails, bb does
-not answer within 10 seconds, or `decisionNotifyThread` or the Kata write
-settings changed while the reply was written (it then never goes to the new
-thread), the page says "Replied; the decision thread wasn't notified (it will
-see the answer on its next sweep).", not an error. A retry may send the
-message again.
+**Check uncertain deliveries before acting.** A partial clear can still
+deliver a posted answer. Finish uses the original quote and skips a round
+already marked routed or applied. Replies for the same card run one at a
+time. A timeout (10 seconds per bb send) or unknown response never triggers
+an immediate fallback. Marker and receipt failures are shown separately
+from acceptance. The plugin remembers unconfirmed attempts in memory.
+A restart loses that protection if no marker reached Kata. Check the card,
+thread and queue before a manual retry. An external sweep can race the send,
+so do not automatically relay button answers, even if a marker is missing.
 
 When the answer posts but the flag or message is not cleared, the page keeps
 your reply and its request, says the answer is posted, and Reply finishes the
@@ -355,8 +356,8 @@ daemon, and that clocks are roughly right. Outside BB, it can be fooled by:
   Later steps stop.
 - An answer the decision thread posts in chat after Reply's preflight reads the
   card and before Reply posts its own: the round then has two answers, the
-  chat's and the button's. Kata has no per-round claim to stop it; the decision
-  thread's ledger takes both.
+  chat's and the button's. Reply checks the ledger again before sending
+  and holds competing answers for review. A change after that check can still race delivery.
 
 Recent can miss a close for one refresh, and still say it is complete: a close
 Kata records only through provider sync (which logs no close event), or an item
@@ -382,13 +383,13 @@ initiative shows its own until its settings are set.
 | `initiativeProject` | | Project that holds initiatives. By initiative needs it. |
 | `initiativeLabel` | | Label that marks initiatives; empty takes every item in the lanes. |
 | `laneKey`, `initiativeLaneValues` | | Lane key, and the comma-separated lanes By initiative shows, in order. Both needed for By initiative. |
-| `threadKey` | | Key holding the coordinator's bb thread id. |
+| `threadKey` | | Key holding the coordinator's bb thread id on an initiative or the requester's id on a decision card. |
 | `attentionKey`, `attentionValues`, `attentionMessageKey` | | Attention key, comma-separated values that count as blocked, and the reason key. The only keys Resolve clears. |
 | `somedayKey` | | Key that parks an item. |
 | `recentDays` | 7 | Window for Recent, the closed toggle and Activity (1–30). |
 | `decisionLabel` | `decision` | Label that marks decision cards in `initiativeProject`. Empty hides Decisions. Set Mission control's `decisionLabel` to the same label. |
-| `decisionNotifyThread` | | bb thread id that Reply tells about a posted answer, such as the thread that routes your decisions. Empty: nobody is told. |
-| `decisionNotifyProvider` | | Provider whose usage limit holds Reply's message, by provider id (such as `claude-code`). `<provider>:<machine>` (a bb machine id or name) counts only that machine's accounts; `<provider>:<machine>:<model>` or `<provider>::<model>` also counts that model's own windows (such as `opus`), which are ignored otherwise. While it is at its limit the message is queued until 2 minutes after the reset. Empty sends it right away. |
+| `decisionNotifyThread` | | Receipt thread id. Set to enable direct delivery. Empty disables both messages. |
+| `decisionNotifyProvider` | | Provider whose usage limit holds the receipt, by provider id (such as `claude-code`). `<provider>:<machine>` (a bb machine id or name) counts only that machine's accounts; `<provider>:<machine>:<model>` or `<provider>::<model>` also counts that model's own windows (such as `opus`), which are ignored otherwise. While it is at its limit the message is queued until 2 minutes after the reset. Empty sends it right away. |
 | `decisionFileHost` | | bb host id where `file` links on decision cards open (`bb machine list`); a host named on the card is ignored. Empty shows such paths as text with Copy. |
 | `writeActor` | | Kata actor that writes run as (`--as`). Empty keeps the page read-only. When the Kata token carries an identity, it must be this actor, or writes stay off. |
 

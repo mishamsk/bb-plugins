@@ -218,8 +218,8 @@ function UnsentEdits({ itemRef, draft, busy, description, links, inBox, own }: {
 /**
  * Reply to a card that needs you. One tap posts the reply as an answer comment, clears the flag
  * and message only if the card is as this read showed it (revision, flag, message, round), and
- * tells the decision thread. It reuses the draft store, so a retry keeps the request id and Kata
- * posts the answer at most once; a draft written for another round or question waits for review.
+ * delivers the posted answer to the requester when enabled. The draft store keeps the request id
+ * across retries. A draft written for another round or question waits for review.
  */
 function ReplyBox({ item, decision, writer, target, reply: call, description }: { item: CardItem; decision: Decision; writer: Writer; target: DraftTarget; reply: ReplyCall; description: string | null }) {
   const { draft, busy } = useWriteEntry(item.ref);
@@ -255,7 +255,7 @@ function ReplyBox({ item, decision, writer, target, reply: call, description }: 
         className="min-h-11 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 sm:min-h-0 sm:py-1.5 sm:text-xs">
         {busy === "reply" ? "Replying…" : "Reply"}
       </button>
-      <span className="min-w-0 flex-1 text-[11px] text-muted-foreground">Posts your answer on the card, clears the flag if the card has not changed, and tells the decision thread.</span>
+      <span className="min-w-0 flex-1 text-[11px] text-muted-foreground">Posts your answer on the card and clears the flag if unchanged. When delivery is on, the requester gets your answer. Receipts contain only references.</span>
     </div>
   </div>;
 }
@@ -345,11 +345,12 @@ const OUTCOME_LABEL: Record<WriteResult["status"], string> = { ok: "Done", confl
 /** The last write's result for an item; shown outside the reply box, so it outlives it. */
 export function WriteOutcome({ itemRef, className = "mx-5 mb-4" }: { itemRef: string; className?: string }) {
   const { result } = useWriteEntry(itemRef);
-  const tone = !result ? "" : result.status === "ok" && !result.wroteAs ? "border-success/40 text-success" : result.status === "partial" || result.status === "unknown" || result.wroteAs ? "border-warning/40 text-warning-text" : "border-destructive/40 text-destructive-text";
+  const warning = result && (result.wroteAs || result.notified === "failed" || result.receipt === "failed" || result.routeRecorded === false);
+  const tone = !result ? "" : result.status === "ok" && !warning ? "border-success/40 text-success" : result.status === "partial" || result.status === "unknown" || warning ? "border-warning/40 text-warning-text" : "border-destructive/40 text-destructive-text";
   return <div aria-live="polite" role="status" className={result ? className : undefined}>
     {result ? <div className={cx("flex items-start gap-2 rounded-lg border px-3 py-2 text-xs", tone)}>
       <p className="min-w-0 flex-1">
-        {/* A reply's message starts with "Replied" itself. */}
+        {/* A reply reports its Kata and delivery outcomes separately. */}
         {result.notified && result.status === "ok" && !result.wroteAs ? null : <span className="font-medium">{result.wroteAs ? "Written as another actor" : OUTCOME_LABEL[result.status]}: </span>}
         {outcomeMessage(result)}
         {result.status === "conflict" && result.fresh ? <span className="block opacity-80">Kata now has revision {result.fresh.revision}{result.fresh.attention ? `, ${result.fresh.attention}` : ", no attention flag"}.</span> : null}

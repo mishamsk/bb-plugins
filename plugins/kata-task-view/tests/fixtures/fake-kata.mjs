@@ -81,7 +81,7 @@ const isCard = ref => ref === "plans#d1";
 const readDecision = () => decisionPath && existsSync(decisionPath) ? JSON.parse(readFileSync(decisionPath, "utf8")) : {
   revision: 4,
   metadata: {
-    attention: "needs-help", attention_msg: "Approve the lean plan (B)?", someday: "true", "decision.round": "1", "decision.recommendation": "B",
+    "bb.thread": "thr_request1", attention: "needs-help", attention_msg: "Approve the lean plan (B)?", someday: "true", "decision.round": "1", "decision.recommendation": "B",
     "decision.options": JSON.stringify([{ key: "A", label: "Keep it as is" }, { key: "B", label: "Lean plan" }, { key: "C", label: "Full plan" }]),
     "decision.links": JSON.stringify([
       { label: "Coordinator", kind: "thread", threadId: "thr_coord1" },

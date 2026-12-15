@@ -124,14 +124,18 @@ view's README). **Annotate** on a linked Markdown or HTML file closes the modal 
 in bb's file preview, where notes on selected text join the card's reply as a
 compact reference (lines or a CSS selector) and a short excerpt, listed in the
 modal under **Notes on linked documents**. After updating, install both plugins and **reload bb**: an
-earlier version still running in the page sends replies without their notes. Mission control writes
-nothing itself: the modal reads the card through the task view's `detail` RPC
-and answers through its `reply` RPC, so the task view's preflight, answer
-line, idempotency and notice to the thread that routes your decisions all
-apply unchanged. When a reply settles, the board reads Kata again, so an
-answered card leaves Needs you; the modal stays open on the result ("Replied
-…", "Reply: finish" after a partial write, or the soft note when the thread
-was not told). Esc, the close button or a click outside closes it; focus stays
+earlier version still running in the page sends replies without their notes. Mission control
+reads the card through the task view's `detail` RPC and uses its sole
+`reply` writer. With delivery enabled, that writer sends the posted answer
+and notes to the live requester identified by the **task view's** `threadKey`
+on the card. It records accepted routes in Kata and sends only a routing
+receipt to `decisionNotifyThread`. If the threads match, one reminder asks
+the requester to read the card. An empty receipt setting disables both sends.
+See [direct delivery](../kata-task-view/README.md#decisions).
+
+After Reply the board reads Kata again. Answered cards leave Needs you and
+the modal stays open on the result, including local queue times, partial
+clears, and independent delivery, marker or receipt warnings. Esc, the close button or a click outside closes it; focus stays
 inside while it is open and returns to the card's button.
 
 A draft typed in the modal is kept when you close it and open it again. Both

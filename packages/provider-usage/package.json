@@ -1,6 +1,6 @@
 {
   "name": "bb-provider-usage",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Reading bb's provider-usage contract, shared by the mission-control and kata-task-view plugins: the RPC names, the response schemas, machine matching, and whether a provider is held by a usage limit. Source only; each plugin's build bundles it.",

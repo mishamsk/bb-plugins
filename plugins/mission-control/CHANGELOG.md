@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.0
+
+- Review & reply uses Kata task view 0.7.0's direct delivery to the requester. The modal shows requester and receipt queue times in local time and warns separately about routing and receipt failures.
+- Update both plugins and reload bb to use the new shared card. Older task view results still display.
+
 ## 0.11.0
 
 - Blocked shows explicit stalls and failed coordinators. Dependency edges
