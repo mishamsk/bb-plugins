@@ -166,7 +166,7 @@ export default async function plugin(bb: BbPluginApi) {
       writesOff: null,
     };
   }
-  /** Kata's idempotency key for a request id under a scope: a reused id under a new scope is a new comment. */
+  /** Derive the initial key. A verified unanswered decision retry reuses its original key. */
   const idempotencyKey = (nonce: string, requestId: string) => createHash("sha256").update(`${nonce}:${requestId}`).digest("hex").slice(0, 40);
 
   /** Bumped on every settings change; a run from an older generation never stores or changes shared state. */
@@ -882,23 +882,26 @@ export default async function plugin(bb: BbPluginApi) {
         log("preflight", "changed");
         return { status: "conflict", step: "preflight", posted: "no", message: "The item changed since it was read. Nothing was written; review it and try again.", fresh };
       }
-      const body = request.kind === "reply" ? answerComment(short, request.round, request.body, requestTag(request.requestId)) : request.body;
+      let body = request.kind === "reply" ? answerComment(short, request.round, request.body, requestTag(request.requestId)) : request.body;
       if (body.length > MAX_BODY) {
         return { status: "error", step: "preflight", posted: "no", message: `Nothing was written: the reply is too long for a Kata comment (${MAX_BODY.toLocaleString("en")} characters with its answer line and quoting).`, fresh };
       }
       // Kata's key: from the scope and the request id; a reply's also names the card and its round.
-      const key = idempotencyKey(request.scope, request.kind === "reply" ? `${request.requestId}:${ref}:r${request.round}` : request.requestId);
+      let key = idempotencyKey(request.scope, request.kind === "reply" ? `${request.requestId}:${ref}:r${request.round}` : request.requestId);
       // Whether there is a message to clear is decided on the raw value: one of only spaces is cleared too.
       if (request.kind !== "comment") planned = [...existing ? [] : ["comment" as const], ...flagged ? ["attention" as const] : [], ...hasMessage ? ["message" as const] : []];
 
       if (!existing) {
         let onRefusal: (() => Promise<void>) | undefined;
-        if (facts.route && config.decisionNotifyThread) {
-          const guard = await bindSubmission(facts.route, body).catch(() => null);
+        if (request.kind === "reply" && facts.route && config.decisionNotifyThread) {
+          const guard = await bindSubmission(facts.route, request, key).catch(() => null);
           if (!guard) {
             return { status: "error", step: "preflight", posted: "no", fresh, message: "Could not bind this reply to the original card and answer. Nothing was written. Check Kata before retrying." };
           }
           onRefusal = guard.onRefusal;
+          key = guard.commentKey;
+          body = guard.body;
+          facts.route.submittedTag = guard.tag;
           guardedAnswer = body;
         }
         if (facts.route) facts.route.expected = body;

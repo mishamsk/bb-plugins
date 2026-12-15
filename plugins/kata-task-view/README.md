@@ -182,8 +182,11 @@ Reply writes as Resolve does, with these differences:
    `answer r:<short>.r<round> · src button · req <tag>` (`<short>` is the id
    after `#`; `<tag>` is 8 hex characters of the request id's hash), then your
    text, each line quoted with `> `.
-   Its idempotency key comes from the write scope, the request id, the card and
-   the round.
+   Its idempotency key comes from the original write scope, request id, card
+   and round. If a comment times out and a fresh read confirms the round is
+   still unanswered, **Start a new reply** can retry the identical submission
+   with the original tag and key. This requires the same question, card and
+   route, a complete ledger and no previous dispatch.
 3. The two clears, exactly as Resolve's.
 4. **Direct delivery** is enabled when `decisionNotifyThread` is set. Set
    `threadKey` to the metadata key containing the requester's exact bb thread ID
@@ -220,7 +223,8 @@ already marked routed or applied. Replies for the same card run one at a
 time. A timeout (10 seconds per bb send) or unknown response never triggers
 an immediate fallback. Marker and receipt failures are shown separately
 from acceptance. For each enabled reply the plugin saves digests of the
-submission and question in its existing KV, marks dispatch pending before
+submission and question in its existing KV, along with the hashed request
+tag and comment key for an unanswered retry. It marks dispatch pending before
 calling bb, and removes the guard once Kata confirms the final clear and
 a routing or application marker. While delivery is enabled, Finish requires
 the original proof for every button answer, even with a routing marker.

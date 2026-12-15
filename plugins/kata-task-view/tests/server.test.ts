@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type { TaskDetail, TaskView, WriteResult } from "../contract.ts";
 import { outcomeMessage } from "bb-kata-decision-card/outcome.ts";
+import { entryOf, replyInputOf, targetFor, writes as drafts } from "bb-kata-decision-card/store.ts";
 import plugin, { timing } from "../server.ts";
 import { currentDetail, currentView, currentWriteResult } from "../ui/current.ts";
 
@@ -730,6 +731,70 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   sentAt = sent.length;
   const noop = await reply({ requestId: "req-done1", revision: 65, attention: null, message: null, scope: await live() });
   assert.deepEqual([noop.status, noop.posted, noop.message, sent.length - sentAt], ["conflict", "yes", "An answer for round 1 is already on the card.", 0]);
+
+  // A timeout before the comment lands. Exercise the shared Start a new reply flow
+  // against a reloaded writer with a new scope and the same durable guard.
+  const stateFile = join(dir, "decision.json");
+  const ref = "plans#d1";
+  const readCard = async () => await harness.behavior.callRpc("detail", { ref, refresh: true }) as TaskDetail;
+  const submit = async ({ item, decision, writer }: TaskDetail) => {
+    await drafts.send(ref, "reply", writer!.scope, async (draft, text) => {
+      const input = replyInputOf(item!, decision!, writer!, draft, text);
+      return await harness.behavior.callRpc("reply", input) as WriteResult;
+    }, { target: targetFor(decision!) });
+    return entryOf(ref).result!;
+  };
+  reflag(75);
+  const unanswered = readFileSync(stateFile, "utf8");
+  const firstCard = await readCard();
+  drafts.edit(ref, "B\nkeep it small", firstCard.writer!.scope, targetFor(firstCard.decision!));
+  const originalId = entryOf(ref).draft.requestId;
+  const retryKeys = await bb.storage.kv.list("reply:");
+  before = writes().length;
+  sentAt = attempts.length;
+  writeFileSync(join(dir, "comment-lost"), "before");
+  const lost = await submit(firstCard);
+  rmSync(join(dir, "comment-lost"));
+  assert.deepEqual([lost.status, lost.posted, readFileSync(stateFile, "utf8")], ["unknown", "unknown", unanswered]);
+  const [retryKey] = (await bb.storage.kv.list("reply:")).filter(key => !retryKeys.includes(key));
+  assert.ok(retryKey);
+  const saved = await bb.storage.kv.get<{ answer: string; question: string; retry: { tag: string; commentKey: string } }>(retryKey);
+  assert.ok(saved);
+  assert.match(saved.answer, /^[a-f0-9]{64}$/);
+  assert.match(saved.question, /^[a-f0-9]{64}$/);
+  assert.deepEqual(saved, {
+    answer: saved.answer, question: saved.question, pending: false,
+    retry: { tag: createHash("sha256").update(originalId).digest("hex").slice(0, 8), commentKey: writes()[before]![5]!.slice("bb-ktv-".length) },
+  });
+  ({ bb, harness } = await harness.lifecycle.reload(plugin));
+  const retryCard = await readCard();
+  scope = retryCard.writer!.scope;
+  assert.notEqual(scope, firstCard.writer!.scope);
+  assert.equal(retryCard.decision!.answered, false);
+  drafts.startNew(ref, scope);
+  const restartedDraft = entryOf(ref).draft;
+  assert.notEqual(restartedDraft.requestId, originalId);
+  assert.deepEqual(restartedDraft.priorRequestIds, [originalId]);
+  const retryInput = replyInputOf(retryCard.item!, retryCard.decision!, retryCard.writer!, restartedDraft, restartedDraft.body);
+  for (const change of ["answer", "question", "requester", "marker"]) {
+    const state = JSON.parse(unanswered);
+    if (change === "question") state.metadata.attention_msg = "Different question?";
+    if (change === "requester") state.metadata["bb.thread"] = "thr_router1";
+    if (change === "marker") state.comments = [{ author: "tester", body: "routed r:d1.r1 → thr_request1" }];
+    writeFileSync(stateFile, JSON.stringify(state));
+    const refused = await reply({ ...retryInput, binding: await binding(), message: state.metadata.attention_msg,
+      body: change === "answer" ? "Different answer" : retryInput.body });
+    assert.equal(refused.step, "preflight");
+  }
+  assert.deepEqual([writes().length - before, attempts.length - sentAt], [1, 0]);
+  writeFileSync(stateFile, unanswered);
+  const retried = await submit(retryCard);
+  assert.deepEqual([retried.status, retried.notified, retried.receipt, attempts.length - sentAt], ["ok", "yes", "sent", 2]);
+  // Exact original ledger tag, quote and --idempotency-key despite the new draft and scope.
+  assert.deepEqual(writes()[before + 1], writes()[before]);
+  assert.equal((await readCard()).comments.filter(c => c.body.startsWith("answer r:d1.r1")).length, 1);
+  assert.equal(await bb.storage.kv.get(retryKey), undefined);
+
   // A first Reply whose answer lands but whose receipt is lost; then new write settings force a new
   // request; its Finish carries the old id, finds that answer as its own, posts nothing, clears the
   // flag, and delivers the original quote once.
@@ -739,7 +804,6 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   const lostFirst = await reply({ requestId: "req-lost1", revision: 80, scope: await live() });
   rmSync(join(dir, "comment-lost"));
   assert.deepEqual([lostFirst.status, lostFirst.posted, answers() - answered], ["unknown", "yes", 1]);
-  const stateFile = join(dir, "decision.json");
   type Card = { uid: string; metadata: Record<string, string>; comments: { author: string; body: string }[] };
   // Even a fresh page without the original request id cannot clear a replacement question.
   const original = readFileSync(stateFile, "utf8");
@@ -1018,6 +1082,15 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
     assert.match(guard!.question, /^[0-9a-f]{64}$/);
     ({ bb, harness } = await harness.lifecycle.reload(plugin));
     scope = "";
+    if (failure === "timeout") {
+      // A missing answer is never permission to replay an uncertain bb dispatch.
+      const posted = readFileSync(stateFile, "utf8");
+      writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(posted), comments: [] }));
+      const afterTimeout = writes().length;
+      const refused = await reply({ requestId: "req-ambiguous", priorRequestIds: [requestId], revision: revision - 1, scope: await live() });
+      assert.deepEqual([refused.step, writes().length, attempts.length - count], ["preflight", afterTimeout, 1]);
+      writeFileSync(stateFile, posted);
+    }
     const done = await reply({ requestId: "req-reloaded", priorRequestIds: [requestId], revision: revision - 1, scope: await live(), body: "" });
     assert.deepEqual([done.posted, done.status, attempts.length - count], ["yes", "ok", expected]);
     if (failure === "receipt") assert.equal(await bb.storage.kv.get(keys[0]!), undefined);

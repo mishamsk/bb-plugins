@@ -16,6 +16,7 @@ export type ReplyRoute = {
   uid: string | null;
   requester: string | undefined;
   expected: string | null;
+  submittedTag?: string;
   kv: Kv;
   show: KataShow;
   current: () => Promise<boolean>;
@@ -109,7 +110,14 @@ export function replyBinding({ issue, comments }: KataShow, config: Config) {
 // Keep the digest until both the guarded clears and the routed/applied marker are verified.
 // The UID and round identify the single answer. Editable ledger text, including the
 // source and request tag, belongs in the verified digest and cannot select the guard.
-type Guard = { answer: string; question: string; pending: boolean; cleared?: string };
+type Guard = {
+  answer: string;
+  question: string;
+  pending: boolean;
+  cleared?: string;
+  // The two hashes used for the original attempt, independent of the live write scope.
+  retry?: { tag: string; commentKey: string };
+};
 function guardKey(uid: string, round: number) {
   return "reply:" + digest([uid, round]);
 }
@@ -129,18 +137,32 @@ async function removeGuard(kv: Kv, key: string) {
   try { await within(kv.delete(key), timing.notifyTimeoutMs); } catch { /* The ledger still wins. */ }
 }
 
-export async function bindSubmission(route: ReplyRoute, body: string) {
-  const record = proof(route.show, route.config, body);
-  if (!record) return null;
-  const { key, answer, question } = record;
-  const prior = await within(route.kv.get<Guard>(key), timing.notifyTimeoutMs);
+export async function bindSubmission(route: ReplyRoute, request: ReplyInput, commentKey: string) {
+  const { uid, config, kv } = route;
+  if (!uid) return null;
+  const key = guardKey(uid, request.round);
+  const prior = await within(kv.get<Guard>(key), timing.notifyTimeoutMs);
+  // A restart changes the scope and Start a new reply changes the draft ID. Only an
+  // unanswered, undispatched attempt can reuse the original canonical comment and key.
+  const retry = prior === undefined ? { tag: requestTag(request.requestId), commentKey } : prior.retry;
+  if (!retry || !/^[0-9a-f]{8}$/.test(retry.tag) || !/^[0-9a-f]{40}$/.test(retry.commentKey)) return null;
+  const show = prior === undefined ? route.show : await route.kata.show(request.ref);
+  const { issue } = show;
+  if (issue.uid !== uid || issue.status !== "open" || !isDecision(issue, config) || issue.revision !== request.revision
+    || issue.metadata[config.attentionKey]?.trim() !== request.attention
+    || replyBinding(show, config) !== request.binding || show.commentsTruncated
+    || answerOf(show.comments, issue.short_id, request.round) || marked(show, `${issue.short_id}.r${request.round}`)) return null;
+  const body = answerComment(issue.short_id, request.round, request.body, retry.tag);
+  const record = proof(show, config, body);
+  if (!record || record.key !== key || !await route.current()) return null;
+  const { answer, question } = record;
   if (prior !== undefined) {
-    if (prior.answer !== answer || prior.question !== question || prior.pending !== false) return null;
-    return { onRefusal: undefined };
+    if (prior.answer !== answer || prior.question !== question || prior.pending !== false || prior.cleared !== undefined) return null;
+    return { ...retry, body, onRefusal: undefined };
   }
-  await within(route.kv.set(key, { answer, question, pending: false }), timing.notifyTimeoutMs);
+  await within(kv.set(key, { answer, question, pending: false, retry }), timing.notifyTimeoutMs);
   // Only this attempt may discard a newly created guard on a definite refusal.
-  return { onRefusal: () => removeGuard(route.kv, key) };
+  return { ...retry, body, onRefusal: () => removeGuard(kv, key) };
 }
 
 /** Undefined means no guard required (chat or disabled delivery). Null means the ledger or
@@ -170,7 +192,10 @@ export async function submission(kv: Kv, show: KataShow, config: Config) {
     // failed KV deletion cannot authorize a reopened round, even with identical text.
     if (saved.cleared && (issue.revision === null || saved.cleared !== digest([saved.question, issue.revision + 1]))) return null;
   }
-  return { ...record, saved, body: answer.body, cleared };
+  // Once Kata shows the verified post, subsequent guard writes retain its full proof
+  // but no longer need the comment retry identity.
+  const { retry: _retry, ...posted } = saved;
+  return { ...record, saved: posted, body: answer.body, cleared };
 }
 
 /** Comments can change without a Kata revision bump. Re-read the ledger for each clear,
@@ -215,8 +240,8 @@ function postedAnswer(show: KataShow, request: ReplyInput, route: ReplyRoute, sh
   const answer = answers[0];
   if (answers.length !== 1 || !answer || answer.author !== request.actor || answer.body !== route.expected) return null;
   const [line, ...lines] = answer.body.split("\n");
-  const tag = request.recovery ? / · req ([0-9a-f]{8})$/.exec(line)?.[1]
-    : [request.requestId, ...request.priorRequestIds].map(requestTag).find(tag => line.endsWith(` · req ${tag}`));
+  const tag = route.submittedTag ?? (request.recovery ? / · req ([0-9a-f]{8})$/.exec(line)?.[1]
+    : [request.requestId, ...request.priorRequestIds].map(requestTag).find(tag => line.endsWith(` · req ${tag}`)));
   const text = lines.map(line => line.slice(2)).join("\n");
   if (!tag || !text.trim() || answerComment(short, request.round, text, tag) !== answer.body) return null;
   return { quote: lines.join("\n"), tag };

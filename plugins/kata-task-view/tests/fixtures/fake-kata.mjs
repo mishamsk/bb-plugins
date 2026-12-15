@@ -190,6 +190,11 @@ if (words === "projects list") {
   if (env.FAKE_KATA_MAYBE_FILE && existsSync(env.FAKE_KATA_MAYBE_FILE)) fail(7, "daemon_unavailable", "kata timed out while connecting to the daemon; mutation result may be unknown");
   print({ issue: { revision: state.revision }, event: { actor: recordedActor() }, changed: true });
 } else if (args[0] === "comment") {
+  // Indistinguishable to the caller from a lost response after commit.
+  if (env.FAKE_KATA_COMMENT_LOST_FILE && existsSync(env.FAKE_KATA_COMMENT_LOST_FILE)
+    && readFileSync(env.FAKE_KATA_COMMENT_LOST_FILE, "utf8") === "before") {
+    fail(7, "daemon_unavailable", "timed out awaiting response headers");
+  }
   // Like Kata, a comment leaves the issue's revision as it was. With the race file, another
   // writer replaces the attention message (and so bumps the revision) while the comment posts.
   if (env.FAKE_KATA_RACE_FILE && existsSync(env.FAKE_KATA_RACE_FILE)) {
