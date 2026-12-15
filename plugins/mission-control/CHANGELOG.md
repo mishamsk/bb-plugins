@@ -7,7 +7,11 @@
   bb interactions, including workers. Each issue or thread counts once.
 - Now links to up to two Ready tasks per initiative using one cached Kata read.
 - Inactive threads lists uncovered coordinators and PR owners separately.
-  The new `inactiveHours` setting defaults to 48.
+  The new `inactiveHours` setting defaults to 48. Archived branches are
+  excluded from activity, while cards and tasks referencing archived
+  workers still cover their live owners.
+- Ready reads run alongside coordinator reads. Slow or missing previews
+  leave alerts and their cached fallback intact.
 - The board discards snapshots from earlier versions. The snapshot RPC adds
   `requests`, `inactive`, and per-Now-row `ready` and `readyPartial`.
 

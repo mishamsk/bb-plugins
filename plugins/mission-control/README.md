@@ -193,9 +193,9 @@ in the In flight tile without creating fresh alerts, and show as unknown after
 that. A coordinator read only partly, such as one whose workers could not be
 read, shows only what its own thread proves (its pending question, failure,
 running turn or background work) and is otherwise unknown. A partial board
-can replace the last good one only when the sole gap is worker data.
-A failed Ready read affects previews and inactivity. Blocked and Needs you
-remain independent of Ready.
+can replace the last good one when the only gaps are worker data or Ready
+previews. The coordinator and Ready reads start together. A failed or partial
+Ready read still lets the board save new alerts and clear resolved ones.
 
 ## Inactive threads
 
@@ -209,7 +209,9 @@ unrelated siblings or miss owners with different titles. The extra discovery
 only feeds this neutral list.
 
 A thread qualifies strictly more than `inactiveHours` after its own bb
-`updatedAt` (48 hours by default). The list skips archived threads, threads
+`updatedAt` (48 hours by default). This is approximate. Reading or renaming
+a thread can advance its timestamp and postpone the warning.
+The list skips archived threads, threads
 already in alerts and subtrees with running, queued, pending or background work.
 Displayed decision cards, human requests, waits and the two displayed Ready
 tasks cover their exact thread and its ancestors. The board uses the item's
@@ -218,6 +220,13 @@ or the waiting thread's ID. With no specific reference, it uses the linked
 initiative's coordinator. Coverage never flows down to a PR owner from its
 parent or sideways from a sibling. Stalls alone and further Ready tasks
 provide no coverage.
+
+bb can return live descendants below an omitted archived parent. The board
+checks missing parents in batches and skips branches confirmed archived for
+worker activity and inactivity candidates. For a visible item referencing a
+thread outside the live tree, it looks up ancestors in batches of up to 200.
+This preserves coverage of the live PR owner and coordinator even after
+the referenced worker is archived.
 
 An absent or ambiguous parent, stale board, incomplete lane, attention,
 ancestry, Ready or thread reads, or unreadable decision links suppress this

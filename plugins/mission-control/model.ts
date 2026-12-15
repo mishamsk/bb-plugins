@@ -14,7 +14,6 @@ export type BoardInput = {
   attention: AttentionHits[];
   ready?: KataList | null;
   workerWaits?: Map<string, Workers["waiting"]>;
-  ownerTree?: { root: string; rows: Map<string, ThreadRow> } | null;
   /** Kata entries from the last good board for attention values that could not be read now. */
   carried?: BlockedEntry[];
   /** Decision cards from the last good board for attention values that could not be read now. */
@@ -237,10 +236,8 @@ function readyByInitiative(input: BoardInput, index: ReturnType<typeof initiativ
 }
 
 /** Propagate evidence up to ancestors only. A parent's card cannot cover its other children. */
-function inactiveOwners(input: BoardInput, covered: Set<string>): MissionSnapshot["inactive"] {
-  const tree = input.ownerTree;
-  if (!tree) return [];
-  const { root, rows } = tree;
+export function inactiveOwners(tree: { root: string; rows: Map<string, ThreadRow>; covered: Set<string> }, cutoff: number): MissionSnapshot["inactive"] {
+  const { root, rows, covered } = tree;
   const skip = new Set<string>();
   for (const row of rows.values()) {
     if (covered.has(row.id) || isRunning(row) || row.hasPendingInteraction || row.queuedWork === "waiting"
@@ -254,7 +251,6 @@ function inactiveOwners(input: BoardInput, covered: Set<string>): MissionSnapsho
     }
   }
   const inactive: MissionSnapshot["inactive"] = [];
-  const cutoff = input.fetchedAt - input.config.inactiveHours * 3_600_000;
   for (const row of rows.values()) {
     if (skip.has(row.id) || row.archivedAt !== null || row.updatedAt === undefined || !Number.isFinite(row.updatedAt) || row.updatedAt >= cutoff) continue;
     const direct = row.parentThreadId === root;
@@ -265,7 +261,7 @@ function inactiveOwners(input: BoardInput, covered: Set<string>): MissionSnapsho
 }
 
 /** Build the board from Kata and thread data. Pure: all I/O happens before. */
-export function buildBoard(input: BoardInput): Omit<MissionSnapshot, "state" | "missingSettings" | "error"> {
+export function buildBoard(input: BoardInput) {
   const { config } = input;
   const index = input.index ?? initiativeIndex(input);
   const { nowIssues, nextIssues, truncated, lanes, initiativeFor } = index;
@@ -419,7 +415,7 @@ export function buildBoard(input: BoardInput): Omit<MissionSnapshot, "state" | "
   return {
     fetchedAt: input.fetchedAt, truncated, now, next, blocked, other, decisions, requests, counters: input.counters, warnings,
     unavailable: [...unavailable],
-    inactive: truncated || unavailable.size || incompleteLinks || input.threadsUnavailable ? [] : inactiveOwners(input, covered),
+    covered: truncated || unavailable.size || incompleteLinks || input.threadsUnavailable ? null : covered,
     summary: {
       inFlight: now.length, running, waiting, failed, idle, unstaffed,
       other: now.length - running - waiting - failed - idle - unstaffed,

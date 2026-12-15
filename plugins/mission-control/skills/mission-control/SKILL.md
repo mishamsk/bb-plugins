@@ -71,8 +71,10 @@ bb plugin rpc call mission-control missionSnapshot --json
   share a parent. Its live direct children count as coordinators and their
   direct children titled `PR owner:` or `PR-owner:` (case insensitive) count
   as owners. A candidate must be older than `values.inactiveHours` since
-  `updatedAt` (default 48). Decision cards, human requests, waits and displayed
-  Ready items cover their exact thread and its ancestors. Use `threadKey`
+  `updatedAt` (default 48 hours). Reading or renaming a thread can postpone
+  the warning. Decision cards, human requests, waits and displayed
+  Ready items cover their exact thread and its ancestors, even when the
+  referenced worker has been archived. Use `threadKey`
   or thread references in `decision.links` for precise ownership. Otherwise
   coverage falls back to the initiative's coordinator. Missing or ambiguous
   ancestry and incomplete reads can suppress the list.

@@ -16,12 +16,18 @@ function fakeSdk(threads: Row[], options: { descendantsFail?: boolean } = {}) {
   const below = (id: string): string[] => threads.filter(t => t.parentThreadId === id).flatMap(t => [t.id, ...below(t.id)]);
   const sdk = {
     threads: {
-      list: async ({ threadIds }: { threadIds: string[] }) => { calls.push("list"); return threads.filter(t => threadIds.includes(t.id)); },
+      list: async ({ threadIds, archived }: { threadIds: string[]; archived?: boolean }) => {
+        calls.push("list");
+        return threads.filter(t => threadIds.includes(t.id) && Boolean(t.archivedAt) === Boolean(archived));
+      },
       // Like bb, hidden descendants are left out unless asked for.
       experimental_listDescendants: async ({ threadIds, includeHidden }: { threadIds: readonly string[]; includeHidden?: boolean }) => {
         calls.push("descendants");
         if (options.descendantsFail) throw new Error("bb is busy");
-        const shown = (id: string) => includeHidden || threads.find(t => t.id === id)?.visibility !== "hidden";
+        const shown = (id: string) => {
+          const item = threads.find(t => t.id === id)!;
+          return !item.archivedAt && (includeHidden || item.visibility !== "hidden");
+        };
         return { threads: threadIds.map(threadId => ({ threadId, descendantIds: below(threadId).filter(shown) })) };
       },
       interactions: { list: async () => [{ payload: { questions: [{ question: "Ship it?" }] } }] },
@@ -70,6 +76,19 @@ test("an idle coordinator counts as running while one of its workers runs, and a
     assert.equal(await readOwnerTree(sdk, ["thr_busy", id], read.rows, new AbortController().signal), null);
   }
   assert.equal(calls.length, 3);
+});
+
+test("live work counts beside an archived branch, but an unverified gap stays unknown", async () => {
+  const threads = [row("lead"), row("live", { parentThreadId: "lead", ...running }),
+    row("old", { parentThreadId: "lead", archivedAt: 5 }), row("wait", { parentThreadId: "old", hasPendingInteraction: true })];
+  const { sdk } = fakeSdk(threads);
+  const signal = new AbortController().signal;
+  const read = await readCoordinators(sdk, ["lead"], signal);
+  assert.deepEqual([read.coordinators.get("lead")?.status, read.workersUnread.size, read.workerWaits.size], ["running", 0, 0]);
+  const list = sdk.threads.list;
+  sdk.threads.list = async args => args.archived ? [] : list(args);
+  const gap = await readCoordinators(sdk, ["lead"], signal);
+  assert.deepEqual([gap.coordinators.get("lead")?.status, [...gap.workersUnread]], ["unknown", ["lead"]]);
 });
 
 test("with its workers unread, a coordinator shows only what its own row proves", async () => {

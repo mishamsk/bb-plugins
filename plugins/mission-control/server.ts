@@ -7,7 +7,7 @@ import { mapLimit } from "./exec.ts";
 import { KataClient, KataConnections, KataError, type KataList, type KataShow } from "./kata.ts";
 import { ghCredential, ghExec, GithubReads, type GhCredential } from "./github.ts";
 import { emptyPrs, groupPrs, linkedPrs } from "./prs.ts";
-import { buildBoard, initiativeIndex, isExcluded, type AttentionHits } from "./model.ts";
+import { buildBoard, inactiveOwners, initiativeIndex, isExcluded, type AttentionHits } from "./model.ts";
 import { missingKataSettings, parseConfig, settingsDescriptors, type Config, type DiskMachine } from "./settings.ts";
 import { readCoordinators, readOwnerTree } from "./threads.ts";
 import { readProviderUsage } from "./usage.ts";
@@ -164,7 +164,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (current !== undefined) await bb.storage.kv.set(key, current).catch(() => {});
   }));
 
-  /** The last complete board, with the settings scope it was read under. */
+  /** The last board suitable for alert fallback, with its settings scope. */
   let lastGood: Scoped<MissionSnapshot> | null = null;
   /** When the coordinator states a board carried over from the last good one expire. */
   const carriedUntil = new WeakMap<MissionSnapshot, number>();
@@ -246,26 +246,29 @@ export default async function plugin(bb: BbPluginApi) {
         .filter(entry => entry.source === "kata" && failedValues.has(entry.signal));
       const carriedDecisions = (last?.decisions ?? []).filter(entry => failedValues.has(entry.attention));
       const index = initiativeIndex({ config, now, next, shows });
-      const ready = index.nowIssues.length ? await kata.ready(signal).catch((error: Error) => {
-        warnings.push(`Ready tasks could not be read. ${error.message}`);
-        return null;
-      }) : undefined;
-      if (ready?.truncated) warnings.push("Kata returned only part of the Ready list. Higher priority tasks may be missing.");
-      ensureCurrent(run);
       const threadIds = config.threadKey
         ? index.nowIssues.map(issue => issue.metadata[config.threadKey]?.trim()).filter((id): id is string => Boolean(id))
         : [];
       const lastKnown = new Map<string, Coordinator>((last?.now ?? []).flatMap(item => item.coordinator ? [[item.coordinator.threadId, item.coordinator] as const] : []));
-      let carryUntil: number | null = null;
-      const read = await readCoordinators(bb.sdk, threadIds, signal).catch(error => {
-        unavailable.push("coordinators");
-        // Last known states expire after two cache periods; then the coordinators are unknown.
-        const carry = typeof last?.fetchedAt === "number" && Date.now() - last.fetchedAt <= 2 * config.cacheMs;
-        if (carry) carryUntil = last!.fetchedAt! + 2 * config.cacheMs;
-        warnings.push(`Reading coordinator threads failed${carry ? "; showing their last known state" : ""}: ${error instanceof Error ? error.message : String(error)}`);
+      // Start bb before the optional preview can consume the remaining board deadline.
+      const coordinators = readCoordinators(bb.sdk, threadIds, signal)
+        .catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
+      const preview = index.nowIssues.length ? kata.ready(signal).catch((error: Error) => {
+        warnings.push(`Ready tasks could not be read. ${error.message}`);
         return null;
-      });
+      }) : undefined;
+      const [result, ready] = await Promise.all([coordinators, preview]);
       ensureCurrent(run);
+      // Check fallback age after both reads settle. A slow preview can outlast the carry period.
+      const read = result instanceof Error ? null : result;
+      let carryUntil: number | null = null;
+      if (result instanceof Error) {
+        unavailable.push("coordinators");
+        const expires = last?.fetchedAt ? last.fetchedAt + 2 * config.cacheMs : 0;
+        if (Date.now() < expires) carryUntil = expires;
+        warnings.push(`Reading coordinator threads failed${carryUntil ? "; showing their last known state" : ""}: ${result.message}`);
+      }
+      if (ready?.truncated) warnings.push("Kata returned only part of the Ready list. Higher priority tasks may be missing.");
       // A partial read shows only what the current rows prove. Carry old states only on total failure.
       const threads = read?.coordinators ?? (carryUntil ? lastKnown : new Map<string, Coordinator>());
       const workerGapsOnly = read && !read.partial.size && read.workersUnread.size > 0;
@@ -273,22 +276,23 @@ export default async function plugin(bb: BbPluginApi) {
         unavailable.push("coordinators");
         warnings.push("Some coordinator threads or their workers could not be read completely.");
       }
-      const ownerTree = read && !index.truncated && !unavailable.length && ready && !ready.truncated
-        ? await readOwnerTree(bb.sdk, threadIds, read.rows, signal).catch(() => {
+      const { covered, ...board } = buildBoard({
+        ready, workerWaits: read?.workerWaits,
+        index, config, now, next, shows, attention, carried, carriedDecisions, threads, threadsUnavailable: !read, unavailable,
+        counters: { triage, decay }, fetchedAt: Date.now(),
+      });
+      const tree = read && covered
+        ? await readOwnerTree(bb.sdk, threadIds, read.rows, signal, covered).catch(() => {
           warnings.push("Inactive threads omitted because the thread tree could not be read completely.");
           return null;
         }) : null;
       ensureCurrent(run);
-      const board = buildBoard({
-        ready, workerWaits: read?.workerWaits, ownerTree,
-        index, config, now, next, shows, attention, carried, carriedDecisions, threads, threadsUnavailable: !read, unavailable,
-        counters: { triage, decay }, fetchedAt: Date.now(),
-      });
-      const snapshot: MissionSnapshot = { state: "ok", missingSettings: [], error: null, ...board, warnings: [...board.warnings, ...warnings] };
+      const inactive = tree ? inactiveOwners(tree, board.fetchedAt - config.inactiveHours * 3_600_000) : [];
+      const snapshot: MissionSnapshot = { state: "ok", missingSettings: [], error: null, ...board, inactive, warnings: [...board.warnings, ...warnings] };
       indexes.set(snapshot, index);
       if (carryUntil !== null) carriedUntil.set(snapshot, carryUntil);
-      // Only a complete board, or one missing only some workers, becomes the last good one.
-      const missingParts = snapshot.unavailable.filter(part => !(part === "coordinators" && workerGapsOnly));
+      // Ready is optional. Persist fresh alerts and their resolution even if previews failed.
+      const missingParts = snapshot.unavailable.filter(part => part !== "ready" && !(part === "coordinators" && workerGapsOnly));
       if (isCurrent(run) && missingParts.length === 0 && !snapshot.truncated) {
         const record = { scope, value: snapshot };
         lastGood = record;
