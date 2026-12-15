@@ -104,7 +104,7 @@ const initiatives = [
 const decisionCards = () => {
   const card = readDecision();
   return [
-    issue("plans#d1", { title: "Decide: lean plan?", owner: "cos", labels: ["decision"], parent: { qualified_id: "plans#one", status: "open" }, metadata: card.metadata, revision: card.revision, priority: 1 }),
+    issue("plans#d1", { uid: card.uid ?? "uid-d1", title: "Decide: lean plan?", owner: "cos", labels: ["decision"], parent: { qualified_id: "plans#one", status: "open" }, metadata: card.metadata, revision: card.revision, priority: 1 }),
     issue("plans#d2", { title: "Decide: billing provider", owner: "cos", labels: ["decision"], parent: { qualified_id: "plans#two", status: "open" }, metadata: { someday: "true", "decision.round": "2" } }),
     issue("plans#d3", { title: "Decide: region", owner: "cos", labels: ["decision"], parent: { qualified_id: "plans#one", status: "open" }, metadata: { attention: "stuck", attention_msg: "Which region?", "decision.options": "[not json", "decision.round": "x" } }),
     // A card hidden by an excluded label, and a plain plans item that is no card.

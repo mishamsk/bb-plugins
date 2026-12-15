@@ -223,7 +223,9 @@ from acceptance. For each enabled reply the plugin saves digests of the
 submission and question in its existing KV, marks dispatch pending before
 calling bb, and removes the guard once Kata confirms the final clear and
 a routing or application marker. While delivery is enabled, Finish requires
-the original proof for tagged button answers, even with a routing marker.
+the original proof for every button answer, even with a routing marker.
+The writer looks up that proof by card UID and round, so changing the
+answer's source or request tag cannot bypass verification.
 No message content goes into this guard. An unresolved dispatch blocks
 another delivery across restarts. Check the card, thread and queue and
 reconcile the ledger manually. An external sweep can race the send,

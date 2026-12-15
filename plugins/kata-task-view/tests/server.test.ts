@@ -613,9 +613,14 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   assert.deepEqual([refs(after.decisions!.needsYou), refs(after.decisions!.answered)], [["plans#d3"], ["plans#d1", "plans#d2"]]);
 
   // A failed or ambiguous send leaves the answer in Kata and never emits a receipt.
-  const reflag = (revision: number, round = "1", extra: Record<string, unknown> = {}) => writeFileSync(join(dir, "decision.json"), JSON.stringify({ revision, metadata: { "bb.thread": requester, attention: "needs-help", attention_msg: "Approve the lean plan (B)?", "decision.round": round }, ...extra }));
+  // Independent scenarios share a fixture ref. Give each a new card UID unless reopening a card.
+  let fixtureId = 0;
+  const reflag = (revision: number, round = "1", extra: Record<string, unknown> = {}) => writeFileSync(join(dir, "decision.json"), JSON.stringify({
+    uid: `uid-card-${++fixtureId}`, revision,
+    metadata: { "bb.thread": requester, attention: "needs-help", attention_msg: "Approve the lean plan (B)?", "decision.round": round }, ...extra,
+  }));
   // A comment key persisted in Kata even when the answer no longer appears on the card.
-  reflag(9);
+  reflag(9, "1", { uid: "uid-d1" });
   const mismatch = await reply({ revision: 9, body: "A different reply" });
   assert.deepEqual([mismatch.reconcile, mismatch.posted, attempts.length], ["mismatch", "no", 2]);
   assert.deepEqual(await bb.storage.kv.list("reply:"), []);
@@ -701,6 +706,9 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   writeFileSync(join(dir, "decision.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "decision.json"), "utf8")), metadata: { attention_msg: "  ", "decision.round": "1" } }));
   const blank = await detailOf("plans#d1");
   assert.deepEqual([blank.decision?.question, blank.decision?.messageSet, blank.decision?.answered, blank.writer !== null], [null, true, true, true]);
+  const untagged = await reply({ requestId: "req-untagged", revision: 57, attention: null, message: null, body: "", scope: await live() });
+  assert.equal(untagged.status, "conflict");
+  assert.equal((await detailOf("plans#d1")).decision!.messageSet, true);
   // A tagged button answer with no submission proof cannot authorize a clear on another page.
   const otherTab = { author: "tester", body: "answer r:d1.r1 · src button · req deadbeef\n> A", created_at: new Date().toISOString() };
   reflag(61, "1", { comments: [otherTab] });
@@ -732,7 +740,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   rmSync(join(dir, "comment-lost"));
   assert.deepEqual([lostFirst.status, lostFirst.posted, answers() - answered], ["unknown", "yes", 1]);
   const stateFile = join(dir, "decision.json");
-  type Card = { metadata: Record<string, string>; comments: { author: string; body: string }[] };
+  type Card = { uid: string; metadata: Record<string, string>; comments: { author: string; body: string }[] };
   // Even a fresh page without the original request id cannot clear a replacement question.
   const original = readFileSync(stateFile, "utf8");
   const edits: ((card: Card) => void)[] = [
@@ -1020,6 +1028,39 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   }
   assert.doesNotMatch(logs.join("\n"), /private|annotated line|keep it small|lean plan/i);
 
+  // The ledger header is editable. Neither a missing/replaced tag nor rewriting
+  // the button answer as chat may hide an outstanding proof from a fresh page.
+  for (const field of ["attention", "attention_msg"]) {
+    writeFileSync(join(dir, "unset-fail"), field);
+    const requestId = `req-header-${field.replace("_", "-")}`;
+    const partial = await replyNow(requestId);
+    rmSync(join(dir, "unset-fail"));
+    assert.deepEqual([partial.status, partial.routeRecorded], ["partial", true]);
+    const original = JSON.parse(readFileSync(stateFile, "utf8")) as Card & { revision: number };
+    const attemptCount = attempts.length;
+    const writeCount = writes().length;
+    const attention = original.metadata.attention ?? null;
+    for (const source of ["button", "button · req deadbeef", "chat", "chat · req deadbeef"]) {
+      const changed = structuredClone(original);
+      changed.comments[0]!.body = changed.comments[0]!.body.replace(/src button · req [0-9a-f]{8}/, `src ${source}`);
+      if (source !== "button · req deadbeef") {
+        changed.metadata.attention_msg = "Replacement question?";
+        changed.revision++;
+      }
+      writeFileSync(stateFile, JSON.stringify(changed));
+      ({ bb, harness } = await harness.lifecycle.reload(plugin));
+      scope = "";
+      const refused = await reply({ requestId: "req-fresh", revision: changed.revision, scope: await live(),
+        attention, message: changed.metadata.attention_msg, body: "" });
+      assert.deepEqual([refused.status, writes().length, attempts.length], ["conflict", writeCount, attemptCount]);
+      assert.deepEqual(JSON.parse(readFileSync(stateFile, "utf8")), changed);
+    }
+    writeFileSync(stateFile, JSON.stringify(original));
+    const retry = await reply({ requestId: "req-retry", priorRequestIds: [requestId], revision: original.revision,
+      attention, scope: await live(), body: "" });
+    assert.deepEqual([retry.status, retry.posted, attempts.length], ["ok", "yes", attemptCount]);
+  }
+
   // Accepted and marked, but still flagged. The marker suppresses a resend and
   // the guard must survive reads and reloads to protect the unfinished clears.
   const priorKeys = await bb.storage.kv.list("reply:");
@@ -1063,7 +1104,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   const completed = readFileSync(stateFile, "utf8");
   assert.ok(await bb.storage.kv.get(keys[0]!));
   // Reopening the same round cannot reuse the completed submission, even for identical text.
-  reflag(revision + 5, "1", { comments: routed.comments });
+  reflag(revision + 5, "1", { uid: routed.uid, comments: routed.comments });
   const reopenedCard = readFileSync(stateFile, "utf8");
   before = writes().length;
   const leftover = await reply({ ...finish, revision: revision + 5 });

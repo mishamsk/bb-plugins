@@ -107,18 +107,19 @@ export function replyBinding({ issue, comments }: KataShow, config: Config) {
 }
 
 // Keep the digest until both the guarded clears and the routed/applied marker are verified.
-// The key deliberately excludes destination and body: editing either cannot start a new attempt.
+// The UID and round identify the single answer. Editable ledger text, including the
+// source and request tag, belongs in the verified digest and cannot select the guard.
 type Guard = { answer: string; question: string; pending: boolean; cleared?: string };
-function guardKey({ issue }: KataShow, tag: string) {
-  return "reply:" + digest([issue.uid, issue.qualified_id, roundOf(issue.metadata), tag]);
+function guardKey(uid: string, round: number) {
+  return "reply:" + digest([uid, round]);
 }
 function proof(show: KataShow, config: Config, body: string) {
   const { issue } = show;
   const round = roundOf(issue.metadata);
   const header = body.split("\n", 1)[0]!;
   const tag = / · req ([0-9a-f]{8})$/.exec(header)?.[1];
-  if (!tag || header !== `answer r:${issue.short_id}.r${round} · src button · req ${tag}`) return null;
-  const key = guardKey(show, tag);
+  if (!issue.uid || !round || !tag || header !== `answer r:${issue.short_id}.r${round} · src button · req ${tag}`) return null;
+  const key = guardKey(issue.uid, round);
   const answer = digest([replyBinding(show, config), body]);
   const question = digest(issue.metadata[config.attentionMessageKey] ?? null);
   return { key, answer, question };
@@ -143,7 +144,7 @@ export async function bindSubmission(route: ReplyRoute, body: string) {
 }
 
 /** Undefined means no guard required (chat or disabled delivery). Null means the ledger or
- * guard cannot be verified. Check the ledger's tag before trusting its author or markup. */
+ * guard cannot be verified. A stored submission always wins over the claimed source. */
 export async function submission(kv: Kv, show: KataShow, config: Config) {
   const { issue } = show;
   const round = roundOf(issue.metadata);
@@ -151,12 +152,11 @@ export async function submission(kv: Kv, show: KataShow, config: Config) {
   const answers = show.comments.filter(c => answerOf([c], issue.short_id, round));
   const answer = answers[0];
   if (!answer || answers.length !== 1) return null;
-  const header = answer.body.trimStart().split("\n", 1)[0]!;
-  const tag = /· req ([0-9a-f]{8})(?:\s|$)/.exec(header)?.[1];
-  const saved = tag ? await within(kv.get<Guard>(guardKey(show, tag)), timing.notifyTimeoutMs) : undefined;
+  if (!issue.uid) return config.decisionNotifyThread ? null : undefined;
+  const saved = await within(kv.get<Guard>(guardKey(issue.uid, round)), timing.notifyTimeoutMs);
   if (saved === undefined) {
-    const taggedButton = /\bsrc\s+button\b/.test(header) && /\breq\b/.test(header);
-    return config.decisionNotifyThread && taggedButton ? null : undefined;
+    const header = answer.body.trimStart().split("\n", 1)[0]!;
+    return config.decisionNotifyThread && /\bsrc\s+button\b/.test(header) ? null : undefined;
   }
   const record = proof(show, config, answer.body);
   if (!record || answer.author !== config.writeActor || !saved || saved.answer !== record.answer
