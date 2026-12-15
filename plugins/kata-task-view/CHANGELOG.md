@@ -3,7 +3,8 @@
 ## 0.8.0
 
 - Share the task composer with Mission control 0.13.0 and report task write availability independently of decision replies.
-- Open web links directly from titles and attention messages.
+- Open web links directly from titles and attention messages in item details.
+- Check the reviewed revision, flag and message before posting a Mission control comment.
 
 ## 0.7.0
 

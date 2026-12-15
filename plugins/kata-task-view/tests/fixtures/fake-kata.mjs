@@ -247,6 +247,7 @@ if (words === "projects list") {
     ...card?.truncated ? { comments_truncated: true } : {},
   });
 } else if (args[0] === "digest") {
+  if (env.FAKE_KATA_STATE) hold(env.FAKE_KATA_STATE + ".digest-hold");
   print({ project_id: Number(flag("--project-id")), actors: [{ actor: "ana", issues: [{ issue_uid: "uid-a1", issue_short_id: "a1", actions: ["commented", "assigned:ana"] }] }] });
 } else if (args[0] === "ready") {
   print({ issues: open().filter(item => ["acme#a4", "tools#t2", "plans#two"].includes(item.qualified_id)) });

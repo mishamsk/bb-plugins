@@ -289,7 +289,7 @@ test("only current human requests can comment or resolve through Tasks, refreshi
   assert.equal(isTask({ ...entry, source: "bb", threadId: "thr_example" }), false);
   assert.equal(isTask({ ...entry, signal: "stuck" }), false);
   const ok = () => ({ status: "ok", posted: "yes", message: "Posted", step: null, fresh: null });
-  const { call, calls } = fakeTaskView({ detail: () => detail, comment: ok, resolve: ok });
+  const { call, calls } = fakeTaskView({ detail: () => detail, guardedComment: ok, resolve: ok });
   const view = await loadCard(call, item.ref, true);
   assert.equal(view.kind, "card");
   assert.equal(taskReadOnly(entry, view, true), null);
@@ -301,10 +301,13 @@ test("only current human requests can comment or resolve through Tasks, refreshi
     assert.ok(taskReadOnly(entry, { ...view, detail: { ...view.detail, ...changed } }, true));
   }
   let refreshes = 0;
-  const actions = taskActions(call, entry, () => { refreshes++; });
+  const actions = taskActions(call, entry, view.detail.item, () => { refreshes++; });
   const { scope, actor, attentionKey } = detail.writer!;
   const input = { scope, actor, attentionKey, ref: item.ref, body: "Looks good.", requestId: "req-1234" };
+  const guard = { revision: item.revision!, attention: entry.signal, message: entry.reason };
+  item.revision = guard.revision + 1; // The refresh cannot rebind the comment to a later revision.
   assert.equal((await actions.comment(input)).status, "ok");
+  item.revision = guard.revision;
   const resolve = { ...input, requestId: "req-1235", attention: entry.signal, message: entry.reason, revision: item.revision! };
   assert.equal((await actions.resolve(resolve)).status, "ok");
   detail.writer!.scope = "changed";
@@ -312,6 +315,10 @@ test("only current human requests can comment or resolve through Tasks, refreshi
   detail.writer!.scope = scope;
   item.attention = "stuck";
   assert.equal((await actions.resolve(resolve)).posted, "no");
-  assert.deepEqual(calls.filter(c => c.method !== "detail"), [{ method: "comment", input }, { method: "resolve", input: resolve }]);
+  assert.deepEqual(calls.filter(c => c.method !== "detail"), [{ method: "guardedComment", input: { ...input, ...guard } }, { method: "resolve", input: resolve }]);
   assert.equal(refreshes, 4);
+  item.attention = entry.signal;
+  const older = fakeTaskView({ detail: () => detail });
+  await assert.rejects(taskActions(older.call, entry, view.detail.item, () => {}).comment(input), /no such method/);
+  assert.deepEqual(older.calls.map(c => c.method), ["detail", "guardedComment"]);
 });

@@ -1,4 +1,3 @@
-import { WebText } from "bb-kata-decision-card/web-text.tsx";
 import { useRef, type KeyboardEvent, type ReactNode } from "react";
 import type { Item, Tab } from "../contract.ts";
 import { ago, cx } from "./format.ts";
@@ -49,7 +48,7 @@ function Context({ item, tab }: { item: Item; tab: Tab }) {
   if (tab === "blocked" || item.attention || item.blockedBy.length > 0) {
     const parts: ReactNode[] = [];
     // A decision card's question is the point of its row: shown whole, wrapped, never cut.
-    if (item.attention && item.attentionMessage) parts.push(<span key="msg" className={cx("min-w-0 text-foreground/90", tab === "decisions" ? "wrap-anywhere" : "truncate")} title={item.attentionMessage}><WebText text={item.attentionMessage} /></span>);
+    if (item.attention && item.attentionMessage) parts.push(<span key="msg" className={cx("min-w-0 text-foreground/90", tab === "decisions" ? "wrap-anywhere" : "truncate")} title={item.attentionMessage}>{item.attentionMessage}</span>);
     if (item.blockedBy.length > 0 && tab === "blocked") {
       parts.push(<span key="by" className="min-w-0 truncate">Blocked by {item.blockedBy.map((peer, index) =>
         <span key={peer.ref}>{index > 0 ? ", " : ""}<span className="font-mono text-[11px] text-foreground/80">{peer.ref}</span>{peer.title ? ` ${peer.title}` : ""}</span>)}</span>);
@@ -65,16 +64,14 @@ export function ItemRow({ item, tab, selected, compact, now, onOpen, depth = 0 }
   item: Item; tab: Tab; selected: boolean; compact: boolean; now: number; onOpen: (ref: string) => void; depth?: number;
 }) {
   const flagged = item.attention !== null;
-  return <li className={cx("group relative grid w-full grid-cols-[auto_minmax(0,1fr)] gap-x-3 text-left transition-colors",
+  return <li className="relative">
+    <button type="button" data-row={item.ref} onClick={() => onOpen(item.ref)} aria-current={selected ? "true" : undefined}
+      className={cx("group grid w-full grid-cols-[auto_minmax(0,1fr)] gap-x-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         "@min-[560px]/list:grid-cols-[2.75rem_8rem_minmax(0,1fr)_4rem] @min-[560px]/list:items-start @min-[800px]/list:grid-cols-[2.75rem_9.5rem_minmax(0,1fr)_minmax(0,7rem)_4rem]",
         compact ? "py-1.5" : "py-2.5", depth === 0 ? "px-4" : depth === 1 ? "pl-9 pr-4" : "pl-14 pr-4",
         selected ? "bg-surface-raised" : "hover:bg-surface-raised/60",
         flagged && "before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-r-full before:bg-destructive",
         item.status === "closed" && "opacity-75")}>
-      {/* Web links sit above the row button so each has its own keyboard and click target. */}
-      <button type="button" data-row={item.ref} onClick={() => onOpen(item.ref)} aria-current={selected ? "true" : undefined}
-        aria-label={`Open ${item.ref} ${item.title}`}
-        className="absolute inset-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" />
       <span className="pt-px"><PriorityMark priority={item.priority} /></span>
       <span className="flex min-w-0 items-baseline justify-between gap-2 pt-px @min-[560px]/list:contents">
         <span className="truncate font-mono text-[11px] text-muted-foreground group-hover:text-foreground @min-[560px]/list:pt-px" title={item.ref}>{item.ref}</span>
@@ -83,7 +80,7 @@ export function ItemRow({ item, tab, selected, compact, now, onOpen, depth = 0 }
       <span className="col-span-2 min-w-0 @min-[560px]/list:col-span-1">
         <span className="flex min-w-0 flex-wrap items-center gap-1.5">
           {item.status === "closed" ? <span className="sr-only">Closed: </span> : null}
-          <span className={cx("min-w-0 text-sm text-foreground", tab === "decisions" ? "wrap-anywhere" : compact ? "truncate" : "line-clamp-2", item.status === "closed" && "line-through decoration-muted-foreground/40")}><WebText text={item.title} /></span>
+          <span className={cx("min-w-0 text-sm text-foreground", tab === "decisions" ? "wrap-anywhere" : compact ? "truncate" : "line-clamp-2", item.status === "closed" && "line-through decoration-muted-foreground/40")}>{item.title}</span>
           {flagged ? <AttentionBadge value={item.attention!} /> : null}
           {item.blockedBy.length > 0 ? <Chip title={`Blocked by ${item.blockedBy.map(peer => peer.ref).join(", ")}`}><Glyph name="lock" className="size-2.5" />{item.blockedBy.length}</Chip> : null}
           {item.someday && tab !== "decisions" ? <Chip>someday</Chip> : null}
@@ -99,6 +96,7 @@ export function ItemRow({ item, tab, selected, compact, now, onOpen, depth = 0 }
       <span className="hidden pt-0.5 text-right text-[11px] tabular-nums text-muted-foreground/80 @min-[560px]/list:block" title={item.updatedAt ?? undefined}>
         {ago(item.status === "closed" ? item.close?.at ?? item.updatedAt : item.updatedAt, now)}
       </span>
+    </button>
   </li>;
 }
 

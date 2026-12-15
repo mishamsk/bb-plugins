@@ -251,6 +251,12 @@ const viewInput = z.object({
   closed: z.boolean().default(false),
 }).strict().nullable().transform(value => value ?? { tab: "ready" as const, refresh: false, closed: false });
 
+/** A write bound to the request the user reviewed. */
+const guardedInput = z.object({
+  ref: refInput, body: bodyInput, requestId: requestIdInput, ...writerInput,
+  revision: z.number().int().nonnegative(), attention: z.string().min(1), message: z.string().nullable(),
+}).strict();
+
 export const rpcContract = defineRpcContract({
   view: {
     experimental_description: "One tab of the task view: ready, in-progress, blocked, initiatives or recent, from cached Kata reads.",
@@ -279,6 +285,11 @@ export const rpcContract = defineRpcContract({
     input: z.object({ ref: refInput, body: bodyInput, requestId: requestIdInput, ...writerInput }).strict(),
     output: writeResultSchema,
   },
+  guardedComment: {
+    experimental_description: "Comment only if the reviewed revision, attention flag and message still match. Leave the flag set.",
+    input: guardedInput,
+    output: writeResultSchema,
+  },
   reply: {
     experimental_description: "Answer a decision card: post the reply as an answer comment, clear its attention flag and message only if the card has not changed since it was read, then deliver the posted answer to the requester and send a reference-only receipt when enabled.",
     input: z.object({
@@ -301,11 +312,7 @@ export const rpcContract = defineRpcContract({
   },
   resolve: {
     experimental_description: "Post a comment and clear the item's attention flag and message, only if the item has not changed since it was read.",
-    input: z.object({
-      ref: refInput, body: bodyInput, requestId: requestIdInput, ...writerInput,
-      /** The revision, attention value and message the user saw. */
-      revision: z.number().int().nonnegative(), attention: z.string().min(1), message: z.string().nullable(),
-    }).strict(),
+    input: guardedInput,
     output: writeResultSchema,
   },
 });

@@ -108,7 +108,8 @@ directly. bb questions and approvals still open the waiting thread.
 with the current request, description, comments, links and Tasks composer.
 **Comment** leaves the flag in place. **Resolve** asks for confirmation,
 posts the comment and clears the attention keys if the task still matches.
-Neither action closes the task or sends a notification. Both refresh the board.
+Both actions check the reviewed revision, flag and message in the Tasks write
+queue. Neither closes the task or sends a notification. Both refresh the board.
 
 Use Kata task view 0.8.0 or later with writes enabled and `needs-human` in
 `attentionValues`. Otherwise the button reads **Review card**. A failed read,

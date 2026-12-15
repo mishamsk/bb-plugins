@@ -197,7 +197,7 @@ export function CardModal({ entry, links, onClose, onReplied }: {
               </ErrorBanner></div> : null}
               {view.detail.state === "error" && view.detail.error ? <div className="mx-5 mb-4"><ErrorBanner tone="warning" title={`Kata could not be read · showing the card from ${ago(view.detail.fetchedAt, now)}`}>{view.detail.error.message}</ErrorBanner></div> : null}
               <div ref={outcomeRef} className="scroll-mt-4"><WriteOutcome itemRef={view.detail.item.ref} /></div>
-              {task ? <TaskPanel entry={task} view={view} enabled={links.taskWrites} actions={taskActions(call, task, () => {
+              {task ? <TaskPanel entry={task} view={view} enabled={links.taskWrites} actions={taskActions(call, task, view.detail.item, () => {
                 onReplied();
                 void load(true);
               })} /> : view.detail.decision

@@ -154,6 +154,37 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   const writesSince = (count: number) => logLines(kataLog).slice(count).filter(entry => isWrite(entry.args)).map(entry => entry.args.slice(0, 4).join(" "));
   const resolve = (revision: number, requestId: string) => call("resolve", { ref: "acme#a1", body: "Done.", requestId, revision, attention: "stuck", message: "Waiting on access" });
 
+  // Two forced reads share a show while activity is pending. A replacement question with
+  // the same flag must still stop the comment inside the write queue.
+  const question = (revision: number, message: string) => writeFileSync(join(dir, "state.json"),
+    JSON.stringify({ revision, metadata: { attention: "needs-help", attention_msg: message } }));
+  question(7, "Ship to staging?");
+  const start = logLines(kataLog).length;
+  const hold = join(dir, "state.json.digest-hold");
+  writeFileSync(hold, "");
+  const refresh = () => harness.behavior.callRpc("detail", { ref: "acme#a1", refresh: true }) as Promise<TaskDetail>;
+  const pendingReads = Promise.all([refresh(), refresh()]);
+  try {
+    const until = Date.now() + 5000;
+    while (!logLines(kataLog).slice(start).some(entry => entry.args[0] === "digest")) {
+      assert.ok(Date.now() < until, "detail did not reach activity lookup");
+      await delay(10);
+    }
+    question(8, "Ship to production?");
+  } finally { rmSync(hold); }
+  const [initialRead, joined] = await pendingReads;
+  assert.deepEqual([initialRead.item?.revision, joined.item?.revision], [7, 7]);
+  const reviewed = { ref: "acme#a1", body: "Yes", requestId: "req-guard", revision: joined.item!.revision, attention: joined.item!.attention, message: joined.item!.attentionMessage };
+  for (const input of [reviewed, { ...reviewed, revision: 8 }, { ...reviewed, message: "Ship to production?" },
+    { ...reviewed, revision: 8, attention: "stuck", message: "Ship to production?" }]) {
+    const result = await call("guardedComment", input);
+    assert.deepEqual([result.status, result.step, result.posted, result.fresh?.revision], ["conflict", "preflight", "no", 8]);
+  }
+  assert.deepEqual(writesSince(start), []);
+  assert.equal((await call("guardedComment", { ...reviewed, revision: 8, message: "Ship to production?" })).posted, "yes");
+  assert.deepEqual(writesSince(start), ["comment acme#a1 --body=Yes --as=tester"]);
+  assert.equal(state().metadata.attention, "needs-help");
+
   // A revision other than the one shown writes nothing; a conflict on clearing stops before the message.
   flag(20);
   let before = logLines(kataLog).length;

@@ -586,7 +586,7 @@ export default async function plugin(bb: BbPluginApi) {
   /** What the page showed: the writer of the detail read it acts on (scope, actor, attention key). */
   type Shown = { scope: string; actor: string; attentionKey: string };
   type Guarded = { revision: number; attention: string; message: string | null };
-  type WriteRequest = ({ kind: "comment"; ref: string; body: string; requestId: string }
+  type WriteRequest = ({ kind: "comment"; ref: string; body: string; requestId: string; guard?: Guarded }
     | ({ kind: "resolve"; ref: string; body: string; requestId: string } & Guarded)
     | ({ kind: "reply" } & ReplyInput)) & Shown;
   type Facts = { generation: number; route?: ReplyRoute };
@@ -878,7 +878,9 @@ export default async function plugin(bb: BbPluginApi) {
         log("preflight", "not flagged");
         return { status: "conflict", step: "preflight", posted: "no", message: "The item changed: it no longer needs attention. Nothing was written.", fresh };
       }
-      if (request.kind !== "comment" && (meta.revision !== request.revision || value !== request.attention || message !== (request.message?.trim() || null))) {
+      // A detail refresh can join an older read. Only this queued preflight checks the live request.
+      const guard = request.kind === "comment" ? request.guard : request;
+      if (guard && (meta.revision !== guard.revision || value !== guard.attention || message !== (guard.message?.trim() || null))) {
         log("preflight", "changed");
         return { status: "conflict", step: "preflight", posted: "no", message: "The item changed since it was read. Nothing was written; review it and try again.", fresh };
       }
@@ -1009,6 +1011,7 @@ export default async function plugin(bb: BbPluginApi) {
       };
     },
     comment: input => write({ kind: "comment", ...input }),
+    guardedComment: ({ revision, attention, message, ...input }) => write({ kind: "comment", ...input, guard: { revision, attention, message } }),
     resolve: input => write({ kind: "resolve", ...input }),
     reply: (input): WriteResult | Promise<WriteResult> => input.binding ? write({ kind: "reply", ...input, binding: input.binding })
       : { status: "error", posted: "no", step: "preflight", fresh: null, message: "Update Tasks and Mission control and reload bb before replying. Nothing was written or sent." },

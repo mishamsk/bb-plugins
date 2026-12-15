@@ -13,7 +13,7 @@ import { z } from "zod";
 export const TASK_VIEW = "kata-task-view";
 
 /** Calls one of the task view's RPC methods and answers with its raw output. */
-export type CallTaskView = (method: "detail" | "reply" | "replyStatus" | keyof TaskActions, input: Record<string, unknown>) => Promise<unknown>;
+export type CallTaskView = (method: "detail" | "reply" | "replyStatus" | "guardedComment" | "resolve", input: Record<string, unknown>) => Promise<unknown>;
 export const replyStatusSchema = z.object({ reply: z.boolean(), taskWrites: z.boolean().optional(), directReply: z.literal(true) }).loose();
 
 // Loose mirrors of the task view's shapes: the fields the card reads are checked, and fields
@@ -205,9 +205,10 @@ export function taskReadOnly(entry: TaskEntry, view: Extract<CardView, { kind: "
   return null;
 }
 
-/** Recheck the open request before handing it to Tasks. Comment alone only checks for any flag. */
-export function taskActions(call: CallTaskView, entry: TaskEntry, after: () => void): TaskActions {
-  const send = async (method: keyof TaskActions, input: Parameters<TaskActions["comment"]>[0]): Promise<WriteResult> => {
+/** Guard the item the user saw, never a newer revision from the refresh. A server downgrade
+ * can remove guardedComment, but must never send this text to the ordinary comment RPC. */
+export function taskActions(call: CallTaskView, entry: TaskEntry, reviewed: NonNullable<CardDetail["item"]>, after: () => void): TaskActions {
+  const send = async (method: "guardedComment" | "resolve", input: Parameters<TaskActions["resolve"]>[0]): Promise<WriteResult> => {
     try {
       const view = await loadCard(call, entry.itemRef, true);
       if (view.kind !== "card" || taskReadOnly(entry, view, true) || view.detail.writer?.scope !== input.scope ||
@@ -219,5 +220,13 @@ export function taskActions(call: CallTaskView, entry: TaskEntry, after: () => v
       try { after(); } catch { /* a refresh failure cannot change the write outcome */ }
     }
   };
-  return { comment: input => send("comment", input), resolve: input => send("resolve", input) };
+  return {
+    comment: async input => {
+      if (reviewed.revision === null || !reviewed.attention) {
+        return { status: "conflict", posted: "no", step: "preflight", fresh: null, message: "The reviewed request is incomplete. Nothing was written." };
+      }
+      return send("guardedComment", { ...input, revision: reviewed.revision, attention: reviewed.attention, message: reviewed.attentionMessage });
+    },
+    resolve: input => send("resolve", input),
+  };
 }

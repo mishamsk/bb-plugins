@@ -34,7 +34,8 @@ initiative, someday items stay hidden unless you show them, and the page keeps
 your grouping, toggles and density per browser. `j`/`k` or the arrow keys move
 between rows, Enter opens one, and Esc closes the detail.
 
-Web URLs in titles and attention messages open directly. Mission control
+In the detail pane, web URLs in titles and attention messages open directly.
+Selecting a list row still opens the item. Mission control
 0.13.0 and later can also show this composer for ordinary `needs-human`
 requests. Its **Review & resolve** dialog shares drafts with Tasks in the same
 page. Comment and Resolve leave the issue open and send no notifications.
@@ -294,7 +295,8 @@ actor Kata reported.
 **Comment**
 
 1. `kata meta get <ref> --json`. If the item is no longer flagged, nothing is
-   written.
+   written. Mission control uses `guardedComment`, which also checks that
+   the revision, flag and message still match the request shown in the dialog.
 2. `kata comment <ref> --body=<text> --as=<actor> --idempotency-key bb-ktv-<id> --json`
 
 **Resolve** first lists exactly what it will write and asks you to confirm. It

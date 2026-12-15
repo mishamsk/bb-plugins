@@ -79,7 +79,7 @@ export function tasksLinks(found: readonly string[] | null, canReply: boolean, t
     card: methods.includes("view") ? ref => `/plugins/kata-task-view/tasks/decisions/${encodeURIComponent(ref)}` : null,
     item: methods.includes("view") ? ref => `/plugins/kata-task-view/tasks/blocked/${encodeURIComponent(ref)}` : null,
     read,
-    taskWrites: read && taskWrites && methods.includes("comment") && methods.includes("resolve"),
+    taskWrites: read && taskWrites && methods.includes("guardedComment") && methods.includes("resolve"),
     reply: read && canReply && methods.includes("reply"),
   };
 }
