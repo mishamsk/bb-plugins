@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { ReplyInput } from "bb-kata-decision-card/types.ts";
-import { bindSubmission, deliverReply, marked, recoveryFor, replyBinding, submission, verifyClear, type ReplyRoute } from "./delivery.ts";
+import { bindSubmission, deliverReply, marked, reconcileDelivery, replyBinding, submission, verifyClear, type ReplyRoute } from "./delivery.ts";
 import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
 import { inheritedKataEnv, WriteScopes } from "./scope.ts";
 import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, MAX_BODY, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
@@ -547,7 +547,7 @@ export default async function plugin(bb: BbPluginApi) {
     const decision = isDecision(issue, config) ? parseDecision(issue, item, config, show.comments) : null;
     if (decision) {
       decision.binding = replyBinding(show, config);
-      const recovery = decision.answered && await recoveryFor(bb.storage.kv, show, config).catch(() => "unconfirmed");
+      const recovery = decision.answered && await reconcileDelivery(bb.storage.kv, show, config).catch(() => "unconfirmed");
       if (recovery) decision.recovery = recovery;
     }
     return {
@@ -603,11 +603,17 @@ export default async function plugin(bb: BbPluginApi) {
     };
     if (request.kind !== "reply") return enqueue();
     const previous = replies.get(request.ref);
-    const job = (previous ? previous.then(enqueue, enqueue) : enqueue()).then(result => {
+    const job = (previous ? previous.then(enqueue, enqueue) : enqueue()).then(async result => {
       const posted = finishHint(result);
-      if (!facts.route || result.posted !== "yes") return posted;
+      const route = facts.route;
+      if (!route) return posted;
+      // A different page can finish an already routed answer without owning its delivery.
+      if (result.status === "ok" && marked(route.show, `${route.show.issue.short_id}.r${request.round}`)) {
+        await route.kata.show(request.ref).then(show => reconcileDelivery(route.kv, show, route.config)).catch(() => {});
+      }
+      if (result.posted !== "yes") return posted;
       if (result.status !== "ok" && result.status !== "partial") return posted;
-      return deliverReply(bb.sdk, request, posted, facts.route);
+      return deliverReply(bb.sdk, request, posted, route);
     }).finally(() => {
       if (replies.get(request.ref) === job) replies.delete(request.ref);
     });
@@ -836,7 +842,7 @@ export default async function plugin(bb: BbPluginApi) {
         if (!ownOnCard) otherAnswer = source;
         const route = facts.route!;
         if (request.recovery) {
-          const recovery = await recoveryFor(route.kv, route.show, config).catch(() => null);
+          const recovery = await reconcileDelivery(route.kv, route.show, config).catch(() => null);
           if (recovery !== request.recovery || request.body || request.attention !== null || request.message !== null
             || meta.revision !== request.revision || !existing) {
             return { status: "conflict", step: "preflight", posted: "no", fresh, message: "Delivery cannot be verified. Reload and check the card and thread." };
@@ -855,9 +861,8 @@ export default async function plugin(bb: BbPluginApi) {
         // Ownership decides whose draft was posted and who can deliver it. The stored
         // question and answer guard protects both clears regardless of the draft id.
         if (existing) {
-          const recorded = marked(route.show, `${short}.r${round}`);
           const original = await submission(route.kv, route.show, config).catch(() => null);
-          if (original === null || (ownOnCard && !recorded && config.decisionNotifyThread && !original)) {
+          if (original === null || (ownOnCard && config.decisionNotifyThread && !original)) {
             return { status: "conflict", step: "preflight", posted: ownOnCard ? "unknown" : "no", fresh, message: "The original question, requester or answer could not be verified. Check Kata and the thread. Nothing was cleared or sent." };
           }
           guardedAnswer = original?.body;

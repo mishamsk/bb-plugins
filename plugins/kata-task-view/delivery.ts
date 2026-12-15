@@ -106,7 +106,7 @@ export function replyBinding({ issue, comments }: KataShow, config: Config) {
     issue.metadata["decision.recommendation"], issue.metadata["decision.links"], questions.map(c => [c.author, c.body])]);
 }
 
-// One digest-only record from before the answer post until the routed/applied ledger entry.
+// Keep the digest until both the guarded clears and the routed/applied marker are verified.
 // The key deliberately excludes destination and body: editing either cannot start a new attempt.
 type Guard = { answer: string; question: string; pending: boolean; cleared?: string };
 function guardKey({ issue }: KataShow, tag: string) {
@@ -142,7 +142,7 @@ export async function bindSubmission(route: ReplyRoute, body: string) {
   return { onRefusal: () => removeGuard(route.kv, key) };
 }
 
-/** Undefined means no guard (chat or an independent answer). Null means the ledger or
+/** Undefined means no guard required (chat or disabled delivery). Null means the ledger or
  * guard cannot be verified. Check the ledger's tag before trusting its author or markup. */
 export async function submission(kv: Kv, show: KataShow, config: Config) {
   const { issue } = show;
@@ -151,16 +151,26 @@ export async function submission(kv: Kv, show: KataShow, config: Config) {
   const answers = show.comments.filter(c => answerOf([c], issue.short_id, round));
   const answer = answers[0];
   if (!answer || answers.length !== 1) return null;
-  const tag = /· req ([0-9a-f]{8})(?:\s|$)/.exec(answer.body.trimStart().split("\n", 1)[0]!)?.[1];
-  if (!tag) return undefined;
-  const saved = await within(kv.get<Guard>(guardKey(show, tag)), timing.notifyTimeoutMs);
-  if (saved === undefined) return undefined;
+  const header = answer.body.trimStart().split("\n", 1)[0]!;
+  const tag = /· req ([0-9a-f]{8})(?:\s|$)/.exec(header)?.[1];
+  const saved = tag ? await within(kv.get<Guard>(guardKey(show, tag)), timing.notifyTimeoutMs) : undefined;
+  if (saved === undefined) {
+    const taggedButton = /\bsrc\s+button\b/.test(header) && /\breq\b/.test(header);
+    return config.decisionNotifyThread && taggedButton ? null : undefined;
+  }
   const record = proof(show, config, answer.body);
   if (!record || answer.author !== config.writeActor || !saved || saved.answer !== record.answer
     || typeof saved.pending !== "boolean") return null;
   const cleared = !Object.hasOwn(issue.metadata, config.attentionMessageKey) && !issue.metadata[config.attentionKey];
-  if (cleared ? saved.cleared !== digest([saved.question, issue.revision]) : saved.question !== record.question) return null;
-  return { ...record, saved, body: answer.body };
+  if (cleared) {
+    if (saved.cleared !== digest([saved.question, issue.revision])) return null;
+  } else {
+    if (saved.question !== record.question) return null;
+    // A failed final unset can retry at the same revision. A guard left behind by a
+    // failed KV deletion cannot authorize a reopened round, even with identical text.
+    if (saved.cleared && (issue.revision === null || saved.cleared !== digest([saved.question, issue.revision + 1]))) return null;
+  }
+  return { ...record, saved, body: answer.body, cleared };
 }
 
 /** Comments can change without a Kata revision bump. Re-read the ledger for each clear,
@@ -183,19 +193,19 @@ export async function verifyClear(route: ReplyRoute, ref: string, body: string, 
   return (await read())?.saved.cleared === cleared;
 }
 
-/** Only explicit delivery recovery can act on a fully cleared answer, even after a page reload. */
-export async function recoveryFor(kv: Kv, show: KataShow, config: Config) {
+/** A marker settles delivery only. Retire the proof only when the same authoritative
+ * read also verifies the final clear. Otherwise keep it for Finish or recovery. */
+export async function reconcileDelivery(kv: Kv, show: KataShow, config: Config) {
   const { issue } = show;
   if (!config.decisionNotifyThread || !issue.uid || issue.status !== "open") return;
   const record = await submission(kv, show, config);
   if (!record) return;
   if (marked(show, `${issue.short_id}.r${roundOf(issue.metadata)}`)) {
-    // A marker may have landed even if its response was lost.
-    await removeGuard(kv, record.key);
+    if (record.cleared) await removeGuard(kv, record.key);
     return;
   }
   if (record.saved.pending) return "unconfirmed";
-  if (!issue.metadata[config.attentionKey] && !Object.hasOwn(issue.metadata, config.attentionMessageKey)) return record.answer;
+  if (record.cleared) return record.answer;
 }
 
 // Take the quote from Kata even on Finish, whose RPC body is empty. Reject competing answers,
@@ -227,7 +237,6 @@ export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteR
   const already = (): WriteResult => ({ ...result, message: `${result.message} Already routed or applied. Nothing resent.` });
   if (marked(route.show, id)) return already();
   let key: string;
-  let guardKey: string;
   let text: string;
   let sendAt: number | undefined;
   let provider: string;
@@ -245,8 +254,7 @@ export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteR
       || card.metadata[config.threadKey] !== requester) return skipped(stale);
     if (show.commentsTruncated) return skipped("Kata cut off the ledger. Nothing was sent.");
     if (marked(show, id)) {
-      const record = proof(show, config, route.expected);
-      if (record) await removeGuard(route.kv, record.key);
+      await reconcileDelivery(route.kv, show, config);
       return already();
     }
     const answer = postedAnswer(show, request, route, short);
@@ -258,22 +266,25 @@ export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteR
     const header = `[decision] r:${id} ${ref}`;
     text = wake ? `${header}\nRead the answer on the card.`
       : `${header}\nQuoted user answer\n${answer.quote}\n\nCheck the question and answer on ${ref}. Act only if round ${round} is current, the quote matches its sole answer and no "applied r:${id}" exists. After applying, comment "applied r:${id} → <what>" with --idempotency-key ap-${id} and describe what you did.`;
-    guardKey = record.key;
-    await within(route.kv.set(guardKey, { ...record.saved, pending: true }), timing.notifyTimeoutMs);
-    let ready = false;
+    await within(route.kv.set(record.key, { ...record.saved, pending: true }), timing.notifyTimeoutMs);
+    let rollback = true;
     try {
       // The durable write may itself take time. Revalidate after it, and only release
       // the reservation if we know we never entered threads.send.
       const live = await liveThread(sdk, requester);
       if (!live || live.providerId !== provider || live.environmentHostId !== thread.environmentHostId) return skipped(stale);
       const final = await kata.show(ref);
-      if (marked(final, id)) return already();
+      if (marked(final, id)) {
+        rollback = false;
+        await reconcileDelivery(route.kv, final, config);
+        return already();
+      }
       const confirmed = await submission(route.kv, final, config);
       if (final.issue.status !== "open" || !isDecision(final.issue, config) || final.issue.revision !== card.revision
         || !confirmed?.saved.pending || confirmed.answer !== record.answer || !await route.current()) return skipped(stale);
-      ready = true;
+      rollback = false;
     } finally {
-      if (!ready) await within(route.kv.set(guardKey, record.saved), timing.notifyTimeoutMs);
+      if (rollback) await within(route.kv.set(record.key, record.saved), timing.notifyTimeoutMs);
       route.invalidate();
     }
   } catch {
@@ -292,21 +303,21 @@ export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteR
   let message = `${result.message} ${wake ? "Card reference" : "Reply"} ${accepted.delivery} to ${requester}.`;
   let routeRecorded = false;
   try {
-    const after = await kata.show(ref);
+    let ledger = await kata.show(ref);
     // Record the accepted destination even if receipt settings changed during send.
     // This KataClient checks the original write scope and actor at each launch.
-    if (after.issue.uid === uid) {
+    if (ledger.issue.uid === uid) {
       const body = `routed r:${id} → ${requester}`;
-      routeRecorded = after.comments.some(comment => comment.body === body);
+      routeRecorded = ledger.comments.some(comment => comment.body === body);
       if (!routeRecorded && (await kata.comment(ref, body, key)).actor === request.actor) {
-        const ledger = await kata.show(ref);
+        ledger = await kata.show(ref);
         routeRecorded = ledger.issue.uid === uid && ledger.comments.some(comment => comment.body === body);
       }
       route.invalidate();
+      if (routeRecorded) await reconcileDelivery(route.kv, ledger, config);
     }
   } catch { /* Never expose diagnostics or downgrade the accepted delivery. */ }
-  if (routeRecorded) await removeGuard(route.kv, guardKey);
-  else message += " Routing marker unconfirmed. Check Kata and the thread before retrying.";
+  if (!routeRecorded) message += " Routing marker unconfirmed. Check Kata and the thread before retrying.";
   const primary: WriteResult = {
     ...result, message, routeRecorded, notified: queued ? "queued" : "yes",
     ...(accepted.at ? { queuedUntil: accepted.at, queuedFor: provider } : {}),

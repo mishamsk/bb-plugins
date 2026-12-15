@@ -701,14 +701,13 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   writeFileSync(join(dir, "decision.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, "decision.json"), "utf8")), metadata: { attention_msg: "  ", "decision.round": "1" } }));
   const blank = await detailOf("plans#d1");
   assert.deepEqual([blank.decision?.question, blank.decision?.messageSet, blank.decision?.answered, blank.writer !== null], [null, true, true, true]);
-  // A stale second page with a different request: another Reply's answer is on the card. The flag
-  // clears, this text is not posted (the page keeps it), and nobody is told.
+  // A tagged button answer with no submission proof cannot authorize a clear on another page.
   const otherTab = { author: "tester", body: "answer r:d1.r1 · src button · req deadbeef\n> A", created_at: new Date().toISOString() };
   reflag(61, "1", { comments: [otherTab] });
   let sentAt = sent.length;
   const stale = await reply({ requestId: "req-stale1", revision: 61, body: "B", scope: await live() });
-  assert.deepEqual([stale.status, stale.posted, stale.message, sent.length - sentAt],
-    ["ok", "no", "An answer for round 1 was already on the card (from another Reply), so this text was not posted; the flag is now cleared.", 0]);
+  assert.deepEqual([stale.status, stale.posted, sent.length - sentAt], ["conflict", "no", 0]);
+  assert.equal((await detailOf("plans#d1")).item!.attention, "needs-help");
   // A chat answer and a clear that stops part way: partial, but this text is not posted, and nobody is told.
   reflag(63, "1", { comments: [{ author: "cos", body: "answer r:d1.r1 · src chat\n> A", created_at: new Date().toISOString() }] });
   writeFileSync(join(dir, "unset-fail"), "attention_msg");
@@ -1002,43 +1001,80 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
     sendFails = "";
     rmSync(join(dir, "unset-fail"));
     const keys = (await bb.storage.kv.list("reply:")).filter(key => !priorKeys.includes(key));
-    if (failure === "receipt") assert.deepEqual(keys, []);
-    else {
-      assert.equal(keys.length, 1);
-      assert.match(keys[0]!, /^reply:[0-9a-f]{64}$/);
-      const guard = await bb.storage.kv.get<{ pending: boolean; answer: string; question: string }>(keys[0]!);
-      assert.deepEqual(Object.keys(guard!).sort(), ["answer", "pending", "question"]);
-      assert.equal(guard!.pending, true);
-      assert.match(guard!.answer, /^[0-9a-f]{64}$/);
-      assert.match(guard!.question, /^[0-9a-f]{64}$/);
-    }
+    assert.equal(keys.length, 1);
+    assert.match(keys[0]!, /^reply:[0-9a-f]{64}$/);
+    const guard = await bb.storage.kv.get<{ pending: boolean; answer: string; question: string }>(keys[0]!);
+    assert.deepEqual(Object.keys(guard!).sort(), ["answer", "pending", "question"]);
+    assert.equal(guard!.pending, true);
+    assert.match(guard!.answer, /^[0-9a-f]{64}$/);
+    assert.match(guard!.question, /^[0-9a-f]{64}$/);
     ({ bb, harness } = await harness.lifecycle.reload(plugin));
     scope = "";
     const done = await reply({ requestId: "req-reloaded", priorRequestIds: [requestId], revision: revision - 1, scope: await live(), body: "" });
     assert.deepEqual([done.posted, done.status, attempts.length - count], ["yes", "ok", expected]);
-    if (keys.length) {
+    if (failure === "receipt") assert.equal(await bb.storage.kv.get(keys[0]!), undefined);
+    else {
       assert.match(done.message, /unconfirmed/);
       assert.equal((await detailOf("plans#d1")).decision!.recovery, "unconfirmed");
     }
   }
   assert.doesNotMatch(logs.join("\n"), /private|annotated line|keep it small|lean plan/i);
 
-  // A fresh plugin has no memory of the partial reply. Its Finish relies on Kata's marker.
+  // Accepted and marked, but still flagged. The marker suppresses a resend and
+  // the guard must survive reads and reloads to protect the unfinished clears.
+  const priorKeys = await bb.storage.kv.list("reply:");
   writeFileSync(join(dir, "unset-fail"), "attention");
   const partial = await replyNow("req-restart1");
   rmSync(join(dir, "unset-fail"));
   assert.equal(partial.routeRecorded, true);
+  const routed = JSON.parse(readFileSync(stateFile, "utf8")) as Card & { revision: number };
+  const prior = attempts.length;
+  before = writes().length;
+  ({ bb, harness } = await harness.lifecycle.reload(plugin));
+  scope = "";
+  const finish = { requestId: "req-new-page", revision: routed.revision, scope: await live(), body: "" };
+  const keys = (await bb.storage.kv.list("reply:")).filter(key => !priorKeys.includes(key));
+  assert.equal(keys.length, 1);
+  for (const edit of edits) {
+    const changed = structuredClone(routed);
+    edit(changed);
+    writeFileSync(stateFile, JSON.stringify(changed));
+    const refused = await reply({ ...finish, message: changed.metadata.attention_msg });
+    assert.equal(refused.status, "conflict");
+    assert.deepEqual(JSON.parse(readFileSync(stateFile, "utf8")), changed);
+  }
+  writeFileSync(stateFile, JSON.stringify(routed));
+  // A new host without the original KV cannot use the marker as proof, even with the old id.
   const restarted = host();
   await plugin(restarted.bb);
   const detail = await restarted.harness.behavior.callRpc("detail", { ref: "plans#d1" }) as TaskDetail;
-  const prior = attempts.length;
   const resumed = await restarted.harness.behavior.callRpc("reply", {
     ref: "plans#d1", binding: detail.decision!.binding, requestId: "req-restart2", priorRequestIds: ["req-restart1"], scope: detail.writer!.scope,
     actor: "tester", attentionKey: "attention", revision: detail.item!.revision, attention: detail.item!.attention,
     message: detail.decision!.question, round: 1, body: "",
   }) as WriteResult;
-  assert.deepEqual([resumed.status, resumed.posted, attempts.length - prior], ["ok", "yes", 0]);
+  assert.deepEqual([resumed.status, writes().length, attempts.length], ["conflict", before, prior]);
   await restarted.harness.lifecycle.dispose();
+  const remove = bb.storage.kv.delete.bind(bb.storage.kv);
+  bb.storage.kv.delete = async () => { throw new Error("unavailable"); };
+  const verified = await reply(finish);
+  bb.storage.kv.delete = remove;
+  assert.deepEqual([verified.status, verified.posted, attempts.length], ["ok", "no", prior]);
+  const completed = readFileSync(stateFile, "utf8");
+  assert.ok(await bb.storage.kv.get(keys[0]!));
+  // Reopening the same round cannot reuse the completed submission, even for identical text.
+  reflag(revision + 5, "1", { comments: routed.comments });
+  const reopenedCard = readFileSync(stateFile, "utf8");
+  before = writes().length;
+  const leftover = await reply({ ...finish, revision: revision + 5 });
+  assert.deepEqual([leftover.status, writes().length, attempts.length], ["conflict", before, prior]);
+  // Reading the completed ledger retries cleanup. The marker alone still cannot authorize Finish.
+  writeFileSync(stateFile, completed);
+  await harness.behavior.callRpc("detail", { ref: "plans#d1", refresh: true });
+  assert.equal(await bb.storage.kv.get(keys[0]!), undefined);
+  writeFileSync(stateFile, reopenedCard);
+  const reopened = await reply({ ...finish, revision: revision + 5 });
+  assert.deepEqual([reopened.status, writes().length, attempts.length], ["conflict", before, prior]);
 
   // A card on another round, a changed card, or an item that is no decision card writes nothing.
   reflag(20, "2");
@@ -1060,5 +1096,8 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   const sentSoFar = sent.length;
   const quiet = await reply({ requestId: "req-reply6", revision: 20, round: 2, scope: quietWriter.scope });
   assert.deepEqual([quiet.status, quiet.notified, sent.length - sentSoFar], ["ok", "off", 0]);
+  reflag(100, "1", { comments: [otherTab] });
+  const quietFinish = await reply({ requestId: "req-quiet", body: "", revision: 100, scope: quietWriter.scope });
+  assert.deepEqual([quietFinish.status, quietFinish.posted, attempts.length], ["ok", "no", prior]);
   await harness.lifecycle.dispose();
 });
