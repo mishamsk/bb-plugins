@@ -1,4 +1,5 @@
 import type { ReplyCall, Writer, WriteResult } from "bb-kata-decision-card/types.ts";
+import { unavailableReply, upgradeMessage } from "bb-kata-decision-card/store.ts";
 import { z } from "zod";
 
 /**
@@ -10,7 +11,8 @@ import { z } from "zod";
 export const TASK_VIEW = "kata-task-view";
 
 /** Calls one of the task view's RPC methods and answers with its raw output. */
-export type CallTaskView = (method: "detail" | "reply", input: Record<string, unknown>) => Promise<unknown>;
+export type CallTaskView = (method: "detail" | "reply" | "replyStatus", input: Record<string, unknown>) => Promise<unknown>;
+export const replyStatusSchema = z.object({ reply: z.boolean(), directReply: z.literal(true) }).loose();
 
 // Loose mirrors of the task view's shapes: the fields the card reads are checked, and fields
 // either plugin adds later pass, so one plugin updated before the other keeps working.
@@ -23,6 +25,8 @@ const linkSchema = z.discriminatedUnion("kind", [
 ]);
 
 const decisionSchema = z.object({
+  binding: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  recovery: z.string().optional(),
   state: z.enum(["needs-you", "answered", "closed"]),
   question: z.string().nullable(),
   options: z.array(z.object({ key: z.string(), label: z.string() }).loose()),
@@ -150,6 +154,7 @@ export function replyGate(view: Extract<CardView, { kind: "card" }>, canReply: b
   const { detail, failure } = view;
   if (detail.item.status === "closed") return { writer: null, why: null };
   if (failure) return { writer: null, why: "The last read of this card failed, so Reply is off until a read succeeds. Retry above." };
+  if (!detail.decision?.binding) return { writer: null, why: upgradeMessage };
   if (!canReply) return { writer: null, why: "The Kata task view says replies cannot go out now (its writes are off, or decision cards are not set up there), so this card is read-only here." };
   return { writer: detail.writer, why: detail.writer ? null : detail.writesOff };
 }
@@ -163,7 +168,11 @@ export function replyVia(call: CallTaskView, after: (result: WriteResult | null)
   return async input => {
     let result: WriteResult | null = null;
     try {
-      result = asWriteResult(await call("reply", { ...input }));
+      // A plugin can be replaced while the modal is open. Never send a payload to a legacy writer.
+      const status = replyStatusSchema.safeParse(await call("replyStatus", {}).catch(() => null));
+      result = !input.binding || !status.success ? unavailableReply()
+        : !status.data.reply ? { status: "error", posted: "no", step: "preflight", fresh: null, message: "Reply is disabled in Tasks. Nothing was sent." }
+        : asWriteResult(await call("reply", { ...input }));
       return result;
     } finally {
       try { after(result); } catch { /* a refresh that fails shows on its own */ }

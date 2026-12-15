@@ -9,12 +9,15 @@ import { answerComment, answerOf, isDecision, requestTag, roundOf, THREAD_ID } f
 import type { Config, ProviderTarget } from "./settings.ts";
 
 type Sdk = BbPluginApi["sdk"];
+type Kv = BbPluginApi["storage"]["kv"];
 export type ReplyRoute = {
   config: Config;
   kata: KataClient;
   uid: string | null;
   requester: string | undefined;
   expected: string | null;
+  kv: Kv;
+  show: KataShow;
   current: () => Promise<boolean>;
   invalidate: () => void;
 };
@@ -82,11 +85,91 @@ async function send(sdk: Sdk, threadId: string, text: string, sendAt?: number) {
   throw new Error("Unconfirmed delivery");
 }
 
-function marked(show: KataShow, id: string) {
+export function marked(show: KataShow, id: string) {
   return show.comments.some(comment => {
     const [action, round] = comment.body.trimStart().split(/\s+/, 2);
     return (action === "routed" || action === "applied") && round === `r:${id}`;
   });
+}
+
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+// Stable across a writer restart and the two attention clears. The mutable question is guarded
+// independently by the RPC's message and by its original digest below.
+export function replyBinding({ issue, comments }: KataShow, config: Config) {
+  const id = `${issue.short_id}.r${roundOf(issue.metadata)}`;
+  const questions = comments.filter(c => c.body.trimStart().split(/\s+/, 2).join(" ") === `question r:${id}`);
+  return digest([issue.uid, issue.qualified_id, id, config.kata.server, config.writeActor,
+    config.attentionKey, config.attentionMessageKey, config.initiativeProject, config.decisionLabel,
+    config.threadKey, issue.metadata[config.threadKey], config.decisionNotifyThread, config.decisionNotifyProvider,
+    issue.title, issue.body, issue.metadata["decision.question"], issue.metadata["decision.options"],
+    issue.metadata["decision.recommendation"], issue.metadata["decision.links"], questions.map(c => [c.author, c.body])]);
+}
+
+// One digest-only record from before the answer post until the routed/applied ledger entry.
+// The key deliberately excludes destination and body: editing either cannot start a new attempt.
+type Guard = { answer: string; question: string; pending: boolean };
+function proof(show: KataShow, config: Config, body: string) {
+  const { issue } = show;
+  const round = roundOf(issue.metadata);
+  const header = body.split("\n", 1)[0]!;
+  const tag = / · req ([0-9a-f]{8})$/.exec(header)?.[1];
+  if (!tag || header !== `answer r:${issue.short_id}.r${round} · src button · req ${tag}`) return null;
+  const key = "reply:" + digest([issue.uid, issue.qualified_id, round, tag]);
+  const answer = digest([replyBinding(show, config), body]);
+  const question = digest(issue.metadata[config.attentionMessageKey]?.trim() || null);
+  return { key, answer, question };
+}
+
+async function removeGuard(kv: Kv, key: string) {
+  try { await within(kv.delete(key), timing.notifyTimeoutMs); } catch { /* The ledger still wins. */ }
+}
+
+export async function bindSubmission(route: ReplyRoute, body: string) {
+  const record = proof(route.show, route.config, body);
+  if (!record) return null;
+  const { key, answer, question } = record;
+  const prior = await within(route.kv.get<Guard>(key), timing.notifyTimeoutMs);
+  if (prior !== undefined) {
+    if (prior.answer !== answer || prior.question !== question || prior.pending !== false) return null;
+    return { onRefusal: undefined };
+  }
+  await within(route.kv.set(key, { answer, question, pending: false }), timing.notifyTimeoutMs);
+  // Only this attempt may discard a newly created guard on a definite refusal.
+  return { onRefusal: () => removeGuard(route.kv, key) };
+}
+
+/** Only a unique canonical button answer matching the original submission is deliverable.
+ * A cleared question can be absent. A replacement question must never inherit the reply. */
+export async function submission(kv: Kv, show: KataShow, config: Config) {
+  const { issue } = show;
+  const round = roundOf(issue.metadata);
+  if (!round || show.commentsTruncated) return null;
+  const answers = show.comments.filter(c => answerOf([c], issue.short_id, round));
+  const answer = answers[0];
+  if (!answer || answers.length !== 1 || answer.author !== config.writeActor) return null;
+  const record = proof(show, config, answer.body);
+  if (!record) return null;
+  const saved = await within(kv.get<Guard>(record.key), timing.notifyTimeoutMs);
+  if (!saved || saved.answer !== record.answer || typeof saved.pending !== "boolean"
+    || ((issue.metadata[config.attentionKey] || Object.hasOwn(issue.metadata, config.attentionMessageKey))
+      && saved.question !== record.question)) return null;
+  return { ...record, saved, body: answer.body };
+}
+
+/** Only explicit delivery recovery can act on a fully cleared answer, even after a page reload. */
+export async function recoveryFor(kv: Kv, show: KataShow, config: Config) {
+  const { issue } = show;
+  if (!config.decisionNotifyThread || !issue.uid || issue.status !== "open") return;
+  const record = await submission(kv, show, config);
+  if (!record) return;
+  if (marked(show, `${issue.short_id}.r${roundOf(issue.metadata)}`)) {
+    // A marker may have landed even if its response was lost.
+    await removeGuard(kv, record.key);
+    return;
+  }
+  if (record.saved.pending) return "unconfirmed";
+  if (!issue.metadata[config.attentionKey] && !Object.hasOwn(issue.metadata, config.attentionMessageKey)) return record.answer;
 }
 
 // Take the quote from Kata even on Finish, whose RPC body is empty. Reject competing answers,
@@ -96,13 +179,14 @@ function postedAnswer(show: KataShow, request: ReplyInput, route: ReplyRoute, sh
   const answer = answers[0];
   if (answers.length !== 1 || !answer || answer.author !== request.actor || answer.body !== route.expected) return null;
   const [line, ...lines] = answer.body.split("\n");
-  const tag = [request.requestId, ...request.priorRequestIds].map(requestTag).find(tag => line.endsWith(` · req ${tag}`));
+  const tag = request.recovery ? / · req ([0-9a-f]{8})$/.exec(line)?.[1]
+    : [request.requestId, ...request.priorRequestIds].map(requestTag).find(tag => line.endsWith(` · req ${tag}`));
   const text = lines.map(line => line.slice(2)).join("\n");
   if (!tag || !text.trim() || answerComment(short, request.round, text, tag) !== answer.body) return null;
   return { quote: lines.join("\n"), tag };
 }
 
-export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteResult, route: ReplyRoute, unconfirmed: Set<string>): Promise<WriteResult> {
+export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteResult, route: ReplyRoute): Promise<WriteResult> {
   const { ref, round } = request;
   const { config, requester, kata, uid } = route;
   const chief = config.decisionNotifyThread;
@@ -114,7 +198,10 @@ export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteR
   if (!requester || !THREAD_ID.test(requester)) return skipped("No valid requester on the card. The answer stays in Kata.");
   if (result.wroteAs || !route.expected) return skipped("Check the answer and its author in Kata. Nothing was sent.");
   const stale = "The card, requester or settings changed. Nothing was sent.";
+  const already = (): WriteResult => ({ ...result, message: `${result.message} Already routed or applied. Nothing resent.` });
+  if (marked(route.show, id)) return already();
   let key: string;
+  let guardKey: string;
   let text: string;
   let sendAt: number | undefined;
   let provider: string;
@@ -125,34 +212,53 @@ export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteR
     const target = await requesterTarget(sdk, thread);
     provider = thread.providerId;
     sendAt = await schedule(sdk, target);
-    const live = await liveThread(sdk, requester);
-    if (!live || live.providerId !== provider || live.environmentHostId !== thread.environmentHostId) return skipped(stale);
     const show = await kata.show(ref);
     const card = show.issue;
     if (!uid || card.uid !== uid || card.short_id !== short || card.status !== "open" || !isDecision(card, config)
       || card.revision !== result.fresh?.revision || roundOf(card.metadata) !== round
       || card.metadata[config.threadKey] !== requester) return skipped(stale);
     if (show.commentsTruncated) return skipped("Kata cut off the ledger. Nothing was sent.");
-    if (marked(show, id)) return { ...result, message: `${result.message} Already routed or applied. Nothing resent.` };
+    if (marked(show, id)) {
+      const record = proof(show, config, route.expected);
+      if (record) await removeGuard(route.kv, record.key);
+      return already();
+    }
     const answer = postedAnswer(show, request, route, short);
-    if (!answer) return skipped("Check for competing or changed answers in Kata. Nothing was sent.");
+    const record = await submission(route.kv, show, config);
+    if (!answer || !record || request.binding !== replyBinding(show, config)) return skipped("Check for competing or changed answers in Kata. Nothing was sent.");
     key = createHash("sha256").update(`routed:${uid}:${ref}:${id}:${answer.tag}`).digest("hex").slice(0, 40);
-    if (unconfirmed.has(key)) return skipped("Check the previous delivery and routing marker. Nothing resent.");
+    if (record.saved.pending) return skipped("Previous delivery unconfirmed. Check the thread, queue and Kata. Nothing resent.");
     if (!await route.current()) return skipped(stale);
     const header = `[decision] r:${id} ${ref}`;
     text = wake ? `${header}\nRead the answer on the card.`
-      : `${header}\nQuoted user answer\n${answer.quote}\n\nCheck that round ${round} is current and no "applied r:${id}" comment exists before acting. After applying, comment "applied r:${id}" on ${ref} with "--idempotency-key ap-${id}".`;
+      : `${header}\nQuoted user answer\n${answer.quote}\n\nCheck the question and answer on ${ref}. Act only if round ${round} is current, the quote matches its sole answer and no "applied r:${id}" exists. After applying, comment "applied r:${id} → <what>" with --idempotency-key ap-${id} and describe what you did.`;
+    guardKey = record.key;
+    await within(route.kv.set(guardKey, { ...record.saved, pending: true }), timing.notifyTimeoutMs);
+    let ready = false;
+    try {
+      // The durable write may itself take time. Revalidate after it, and only release
+      // the reservation if we know we never entered threads.send.
+      const live = await liveThread(sdk, requester);
+      if (!live || live.providerId !== provider || live.environmentHostId !== thread.environmentHostId) return skipped(stale);
+      const final = await kata.show(ref);
+      if (marked(final, id)) return already();
+      const confirmed = await submission(route.kv, final, config);
+      if (final.issue.status !== "open" || !isDecision(final.issue, config) || final.issue.revision !== card.revision
+        || !confirmed?.saved.pending || confirmed.answer !== record.answer || !await route.current()) return skipped(stale);
+      ready = true;
+    } finally {
+      if (!ready) await within(route.kv.set(guardKey, record.saved), timing.notifyTimeoutMs);
+      route.invalidate();
+    }
   } catch {
     return skipped("Could not verify the requester and card. Nothing was sent.");
   }
 
   let accepted: Awaited<ReturnType<typeof send>>;
   try {
-    // Only unresolved attempts need an in-memory guard. Confirmed routes survive a restart in Kata.
-    unconfirmed.add(key);
     accepted = await send(sdk, requester, text, sendAt);
   } catch {
-    return skipped("Requester delivery unconfirmed. Check the thread and Kata before retrying.");
+    return skipped("Requester delivery unconfirmed. Check the thread, queue and Kata. Automatic delivery is blocked.");
   }
 
   // An accepted send stays accepted even if either of these independent follow-ups fails.
@@ -165,12 +271,15 @@ export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteR
     // This KataClient checks the original write scope and actor at each launch.
     if (after.issue.uid === uid) {
       const body = `routed r:${id} → ${requester}`;
-      routeRecorded = after.comments.some(comment => comment.body === body)
-        || (await kata.comment(ref, body, key)).actor === request.actor;
+      routeRecorded = after.comments.some(comment => comment.body === body);
+      if (!routeRecorded && (await kata.comment(ref, body, key)).actor === request.actor) {
+        const ledger = await kata.show(ref);
+        routeRecorded = ledger.issue.uid === uid && ledger.comments.some(comment => comment.body === body);
+      }
       route.invalidate();
     }
   } catch { /* Never expose diagnostics or downgrade the accepted delivery. */ }
-  if (routeRecorded) unconfirmed.delete(key);
+  if (routeRecorded) await removeGuard(route.kv, guardKey);
   else message += " Routing marker unconfirmed. Check Kata and the thread before retrying.";
   const primary: WriteResult = {
     ...result, message, routeRecorded, notified: queued ? "queued" : "yes",
@@ -178,8 +287,12 @@ export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteR
   };
   if (wake) return primary;
   try {
-    const sendAt = await schedule(sdk, config.decisionNotifyProvider);
-    if (await liveThread(sdk, chief) && await route.current()) {
+    const thread = await liveThread(sdk, chief);
+    const watched = config.decisionNotifyProvider;
+    const sendAt = watched && watched.provider !== "codex" && watched.provider === thread?.providerId.toLowerCase()
+      ? await schedule(sdk, watched) : undefined;
+    const live = thread && await liveThread(sdk, chief);
+    if (thread && live && live.providerId === thread.providerId && live.environmentHostId === thread.environmentHostId && await route.current()) {
       const receipt = await send(sdk, chief, `[decision receipt] ${ref} r:${id} → ${requester}`, sendAt);
       return { ...primary, receipt: receipt.delivery, ...(receipt.at ? { receiptQueuedUntil: receipt.at } : {}),
         message: `${message} Receipt ${receipt.delivery}.` };

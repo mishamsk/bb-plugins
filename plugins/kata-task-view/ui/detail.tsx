@@ -7,13 +7,18 @@ import { currentDetail, currentWriteResult } from "./current.ts";
 import { ago, cx } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { ErrorBanner, IconButton, SkeletonRows } from "./primitives.tsx";
-import { sendBlock, targetChange, targetOf, writes, useWriteEntry, type Target } from "./draft.ts";
+import { sendBlock, targetChange, targetOf, unavailableReply, writes, useWriteEntry, type Target } from "./draft.ts";
 import { AttentionBadge, PriorityMark } from "./rows.tsx";
 
 /** The card's Reply, through this plugin's own reply RPC; the answer is checked for shape like the reads. */
 function useReplyCall(): ReplyCall {
   const rpc = useRpc<typeof rpcContract>();
-  return useCallback(async input => currentWriteResult(await rpc.call("reply", input)), [rpc]);
+  return useCallback(async input => {
+    const status = await rpc.call("replyStatus", {}).catch(() => null);
+    if (!input.binding || status?.directReply !== true) return unavailableReply();
+    if (!status.reply) return { status: "error", posted: "no", step: "preflight", fresh: null, message: "Reply is disabled in Tasks. Nothing was sent." } as const;
+    return currentWriteResult(await rpc.call("reply", input));
+  }, [rpc]);
 }
 
 /**

@@ -33,6 +33,7 @@
   "writer": { "scope": "scope-1", "actor": "someone", "actorFrom": "setting", "attentionKey": "work.attention", "attentionMessageKey": "work.attention_msg", "issue": "start" },
   "writesOff": null,
   "decision": {
+    "binding": "abcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcd",
     "state": "needs-you",
     "question": "Ship the rollout in two stages?",
     "options": [{ "key": "A", "label": "Two stages" }, { "key": "B", "label": "One stage" }],

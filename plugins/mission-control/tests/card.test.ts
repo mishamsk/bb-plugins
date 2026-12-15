@@ -13,6 +13,7 @@ const fixture = () => JSON.parse(readFileSync(fixtureUrl, "utf8")) as CardDetail
 function fakeTaskView(answers: { detail?: (input: Record<string, unknown>) => unknown; reply?: (input: Record<string, unknown>) => unknown }) {
   const calls: { method: string; input: Record<string, unknown> }[] = [];
   const call: CallTaskView = async (method, input) => {
+    if (method === "replyStatus") return { reply: true, directReply: true };
     calls.push({ method, input });
     const answer = answers[method];
     if (!answer) throw Object.assign(new Error("no such method"), { code: "rpc_method_not_found" });
@@ -57,10 +58,10 @@ test("the modal reads the whole card from the task view, and says why when it ca
 /** What the card's Reply sends for the fixture's card, as the shared reply box builds it. */
 function send(ref: string, reply: (input: ReplyInput) => Promise<WriteResult>, finish = false, description: string | null = null) {
   const card = fixture();
-  const target: DraftTarget = { round: card.decision!.round, question: card.decision!.question };
+  const target: DraftTarget = { round: card.decision!.round, question: card.decision!.question, binding: card.decision!.binding };
   return writes.send(ref, "reply", card.writer!.scope, (draft, text) => reply(replyInputOf({ ...card.item!, ref }, card.decision!, card.writer!, draft, text)), { target, finish, description });
 }
-const typed = (ref: string, body: string) => writes.edit(ref, body, fixture().writer!.scope, { round: 1, question: fixture().decision!.question });
+const typed = (ref: string, body: string) => writes.edit(ref, body, fixture().writer!.scope, { round: 1, question: fixture().decision!.question, binding: fixture().decision!.binding });
 
 test("Reply goes through the task view's reply RPC, then refreshes the board and the card", async () => {
   const ok: WriteResult = { status: "ok", step: null, posted: "yes", notified: "yes", message: "Answer posted and flag cleared. Reply sent to thr_coord1. Receipt sent.", fresh: null };
@@ -76,13 +77,32 @@ test("Reply goes through the task view's reply RPC, then refreshes the board and
   await send("acme#r1", reply);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0], { method: "reply", input: {
-    ref: "acme#r1", body: "A: but keep it behind a flag", requestId, priorRequestIds: [], scope: "scope-1", actor: "someone", attentionKey: "work.attention",
+    binding: fixture().decision!.binding, ref: "acme#r1", body: "A: but keep it behind a flag", requestId, priorRequestIds: [], scope: "scope-1", actor: "someone", attentionKey: "work.attention",
     revision: 7, attention: "needs-human", message: "Ship the rollout in two stages?", round: 1,
   } });
   // The answer is posted: the draft is consumed, the result stays for the modal, the board and card are read again.
   const entry = readWriteEntry("acme#r1");
   assert.deepEqual([entry.draft.body, entry.draft.sent, entry.result?.status, entry.busy], ["", "never", "ok", null]);
   assert.deepEqual(after, [ok]);
+});
+
+test("a legacy card or a downgrade while the modal is open never gets the answer", async () => {
+  const old = fixture();
+  delete old.decision!.binding;
+  const shown = await loadCard(fakeTaskView({ detail: () => old }).call, "acme#d1x2", false);
+  assert.ok(shown.kind === "card");
+  const gate = replyGate(shown, true);
+  assert.equal(gate.writer, null);
+  assert.match(gate.why!, /reload bb/);
+  for (const status of [{ reply: true }, { reply: true, directReply: false }, null]) {
+    const calls: string[] = [];
+    const ref = "acme#legacy";
+    typed(ref, "private note");
+    await send(ref, replyVia(async method => { calls.push(method); return status; }, () => {}));
+    assert.deepEqual(calls, ["replyStatus"]);
+    assert.match(entryOf(ref).result!.message, /reload bb/);
+    assert.equal(entryOf(ref).draft.body, "private note");
+  }
 });
 
 test("a partial reply keeps its draft for Reply: finish, and a lost notice is only a soft note", async () => {
@@ -108,7 +128,7 @@ test("a partial reply keeps its draft for Reply: finish, and a lost notice is on
 
 test("a reply whose answer is lost, or in a shape this page does not know, is an unknown outcome to check", async () => {
   let refreshed = 0;
-  const lost = replyVia(async () => { throw new Error("connection lost"); }, () => { refreshed++; });
+  const lost = replyVia(fakeTaskView({ reply: () => { throw new Error("connection lost"); } }).call, () => { refreshed++; });
   typed("acme#r3", "A");
   const requestId = readWriteEntry("acme#r3").draft.requestId;
   await send("acme#r3", lost);
@@ -116,7 +136,7 @@ test("a reply whose answer is lost, or in a shape this page does not know, is an
   // The same request id stays, so a retry posts the answer at most once; the card is still read again.
   assert.deepEqual([entry.result?.status, entry.draft.sent, entry.draft.requestId, refreshed], ["unknown", "unknown", requestId, 1]);
 
-  const odd = replyVia(async () => ({ message: "Something new." }), () => {});
+  const odd = replyVia(fakeTaskView({ reply: () => ({ message: "Something new." }) }).call, () => {});
   typed("acme#r4", "A");
   await send("acme#r4", odd);
   assert.deepEqual([readWriteEntry("acme#r4").result?.status, readWriteEntry("acme#r4").result?.message], ["unknown", "Something new. Reload to check what was written."]);
@@ -202,7 +222,7 @@ test("Reply with notes on the description sends one reply: each note after the l
   const { call, calls } = fakeTaskView({ reply: () => ok });
   const reply = replyVia(call, () => {});
   const body = "## Rollout\n\n1. Stage one: internal\n2. Stage two: everyone\n   after a week";
-  const target = { round: 1, question: fixture().decision!.question };
+  const target = { round: 1, question: fixture().decision!.question, binding: fixture().decision!.binding };
   const note = (start: number, end: number, text: string) => (list: Parameters<Parameters<typeof writes.annotate>[1]>[0]) =>
     [...list, { id: `n${start}`, start, end, quote: linesOf(body, start, end), note: text }];
 
@@ -228,7 +248,7 @@ test("a retry after a lost answer sends the same reply even after a note edit, a
   const { call, calls } = fakeTaskView({ reply: () => answers.shift()!() });
   const reply = replyVia(call, () => {});
   const body = "## Rollout\n\n1. Stage one: internal";
-  const target = { round: 1, question: fixture().decision!.question };
+  const target = { round: 1, question: fixture().decision!.question, binding: fixture().decision!.binding };
   writes.annotate("acme#r10", list => [...list, { id: "n1", start: 3, end: 3, quote: linesOf(body, 3, 3), note: "Yes." }], "scope-1", target);
   await send("acme#r10", reply, false, body);
   writes.annotate("acme#r10", list => list.map(each => ({ ...each, note: "Actually no." })), "scope-1", target);

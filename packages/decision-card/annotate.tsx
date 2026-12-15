@@ -30,7 +30,7 @@ export function AnnotatedBody({ body, annotate }: { body: string; annotate: Anno
   const [picked, setPicked] = useState<SelectedLineRange | null>(null);
   const [dragging, setDragging] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
-  const edit = useCallback((change: (annotations: Annotation[]) => Annotation[]) => writes.annotate(itemRef, change, writer.scope, target), [itemRef, writer.scope, target.round, target.question]);
+  const edit = useCallback((change: (annotations: Annotation[]) => Annotation[]) => writes.annotate(itemRef, change, writer.scope, target), [itemRef, writer.scope, target.round, target.question, target.binding]);
 
   const file = useMemo<FileContents>(() => ({ name: "description.md", contents: body, cacheKey: `kata-card:${itemRef}:${body.length}:${hash(body)}` }), [itemRef, body]);
   // In the order Reply sends them: under their last line, by that line, then by their first.

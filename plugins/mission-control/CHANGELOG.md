@@ -4,6 +4,7 @@
 
 - Review & reply uses Kata task view 0.7.0's direct delivery to the requester. The modal shows requester and receipt queue times in local time and warns separately about routing and receipt failures.
 - Update both plugins and reload bb to use the new shared card. Older task view results still display.
+- Reply stays off with legacy writers. The modal checks direct delivery support again before sending, protects drafts from route changes and can recover a verified posted answer before dispatch.
 
 ## 0.11.0
 

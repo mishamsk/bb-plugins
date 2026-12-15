@@ -168,6 +168,21 @@ test("a reply is bound to its round and question, and a partial one is finished,
   assert.deepEqual([sent.length, sent[4]!.body], [5, ""]);
 });
 
+test("a changed route blocks the draft and cannot retarget a submitted request after a scope change", async () => {
+  const ref = "plans#bound";
+  const original = { round: 1, question: "Proceed?", binding: "a".repeat(64) };
+  const moved = { ...original, binding: "b".repeat(64) };
+  writes.edit(ref, "Proceed", "scope-a", original);
+  const draft = () => readWriteEntry(ref).draft;
+  assert.equal(sendBlock(draft(), "scope-a", moved), "retarget");
+  await writes.send(ref, "reply", "scope-a", async () => {
+    throw new Error("lost response");
+  }, { target: original });
+  writes.startNew(ref, "scope-b");
+  writes.retarget(ref, "scope-b", moved);
+  assert.deepEqual([draft().target, draft().submitted?.text, sendBlock(draft(), "scope-b", moved)], [original, "Proceed", "retarget"]);
+});
+
 test("a decision card offers Reply, Finish, or nothing, from what the read shows", () => {
   const writer: Writer = { scope: "scope-a", actor: "tester", actorFrom: "setting", attentionKey: "attention", attentionMessageKey: "attention_msg", issue: "start" };
   const card = { status: "open", attention: "needs-help", attentionMessage: "Lean plan?" } as Item;
@@ -178,6 +193,9 @@ test("a decision card offers Reply, Finish, or nothing, from what the read shows
   assert.equal(replyMode(card, { ...decision, answered: true }, writer), "finish");
   assert.equal(replyMode({ ...card, attention: null, attentionMessage: null }, { ...decision, state: "answered", answered: true }, writer), "finish");
   assert.equal(replyMode({ ...card, attention: null, attentionMessage: null }, { ...decision, state: "answered", question: null, answered: true, messageSet: false }, writer), "none");
+  const cleared = { ...decision, answered: true, messageSet: false, question: null, recovery: "a".repeat(64) };
+  assert.equal(replyMode({ ...card, attention: null }, cleared, writer), "recover");
+  assert.equal(replyMode({ ...card, attention: null }, { ...cleared, recovery: "unconfirmed" }, writer), "none");
   // A message of only spaces reads as no question, but its key is still there to clear: Finish stays.
   assert.equal(replyMode({ ...card, attention: null, attentionMessage: null }, { ...decision, state: "answered", question: null, answered: true }, writer), "finish");
   assert.equal(replyMode(card, { ...decision, unreadable: ["decision.round"] }, writer), "round");

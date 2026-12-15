@@ -5,6 +5,8 @@
 - Reply sends the posted answer and notes directly to the live requester in the card's `threadKey`. Set this key before enabling delivery. Empty `decisionNotifyThread` keeps replies in Kata.
 - The configured thread receives only a routing receipt after bb accepts the reply. If it requested the decision itself, it gets one reference to read the card.
 - Reply checks requester usage independently, records accepted routes in Kata and reports delivery, marker and receipt problems separately. An uncertain send has no automatic fallback.
+- Submitted replies retain their original card, route and answer across Finish. The existing plugin KV guards dispatch across restarts. A fresh Kata read reconciles lost writes, with delivery-only recovery for verified answers that were never dispatched.
+- Both destinations bypass Codex subscription limits. Both pages require the direct reply capability and a bound request.
 
 ## 0.6.0
 

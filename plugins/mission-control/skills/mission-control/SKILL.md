@@ -52,9 +52,12 @@ under the Kata task view's `threadKey`. Its Reply RPC handles all sends.
 With `decisionNotifyThread` set, the requester gets the quoted answer and
 that configured thread gets only a routing receipt. When they match, it gets
 one reminder to read the card. Empty disables both. Never relay a receipt
-or automatically resend an unmarked answer. Check the current round and
-`applied r:<id>` before acting on a decision. After applying it, record
-`applied r:<id>` with `--idempotency-key ap-<id>` on the card.
+or automatically resend an unmarked answer. Check the current question,
+round, sole matching answer and any `applied r:<id>` before acting. Record
+`applied r:<id> → <what>` with `--idempotency-key ap-<id>` on the card.
+Older writers without `directReply` are read-only here. Update both plugins
+and reload bb. Unconfirmed attempts stay blocked across restarts until
+the requester thread, queue and ledger are reconciled.
 
 Pending bb questions or approvals on Now coordinators and their workers
 already appear in Needs you with a thread link. An unread question mark

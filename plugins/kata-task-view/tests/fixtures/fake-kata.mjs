@@ -184,7 +184,8 @@ if (words === "projects list") {
   state.revision += 1;
   saveFor(args[2], state);
   // The write lands, but the answer is lost on the way back.
-  if (env.FAKE_KATA_LOST_FILE && existsSync(env.FAKE_KATA_LOST_FILE)) fail(7, "daemon_unavailable", "timed out awaiting response headers");
+  if (env.FAKE_KATA_LOST_FILE && existsSync(env.FAKE_KATA_LOST_FILE)
+    && ["", key].includes(readFileSync(env.FAKE_KATA_LOST_FILE, "utf8"))) fail(7, "daemon_unavailable", "timed out awaiting response headers");
   // kata's wording when a connect-phase timeout may still have delivered the mutation.
   if (env.FAKE_KATA_MAYBE_FILE && existsSync(env.FAKE_KATA_MAYBE_FILE)) fail(7, "daemon_unavailable", "kata timed out while connecting to the daemon; mutation result may be unknown");
   print({ issue: { revision: state.revision }, event: { actor: recordedActor() }, changed: true });

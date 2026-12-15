@@ -13,6 +13,8 @@ export type DecisionLink =
   | { kind: "text"; label: string };
 
 export type Decision = {
+  binding?: string | undefined;
+  recovery?: string | undefined;
   state: "needs-you" | "answered" | "closed";
   question: string | null;
   options: { key: string; label: string }[];
@@ -62,6 +64,8 @@ export type CardItem = {
 
 /** What the reply RPC takes: the draft, and the writer and card state the page showed. */
 export type ReplyInput = {
+  binding: string;
+  recovery?: string | undefined;
   ref: string;
   body: string;
   requestId: string;

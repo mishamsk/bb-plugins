@@ -1,6 +1,6 @@
 import { experimental_useRpcQuery as useRpcQuery, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { z } from "zod";
+import { replyStatusSchema } from "./card.ts";
 import { missionSnapshotSchema, rpcContract, type DecisionEntry, type MissionSnapshot } from "../contract.ts";
 import { BlockedList } from "./blocked.tsx";
 import { CardModal } from "./card-modal.tsx";
@@ -133,8 +133,6 @@ function KataBanners({ snapshot, now }: { snapshot: MissionSnapshot; now: number
   </>;
 }
 
-const replyStatusSchema = z.object({ reply: z.boolean() }).loose();
-
 /**
  * What the Kata task view offers: links to an initiative's tasks and a card's page (bb has no
  * navigation call for another plugin's panel, so these are its documented routes), whether the
@@ -154,7 +152,7 @@ function useTasksLinks(): TaskViewLinks {
       setMethods(names);
       if (!names.includes("replyStatus")) return;
       const status = await sdk.plugins.callRpc({ pluginId: "kata-task-view", method: "replyStatus", input: {}, outputSchema: replyStatusSchema }).catch(() => null);
-      if (live) setCanReply(status?.reply === true);
+      if (live) setCanReply(status?.directReply === true && status.reply);
     })();
     return () => { live = false; };
   }, [sdk]);

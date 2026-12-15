@@ -192,9 +192,10 @@ Reply writes as Resolve does, with these differences:
    actor and settings again before sending. A missing, invalid, archived or
    changed requester leaves the answer in Kata with a warning.
 5. The requester gets `[decision] r:<id> <qualified-ref>`, the quoted answer
-   from Kata including notes, and instructions to check the current round and
-   any `applied r:<id>` before acting. Here `<id>` means `<short>.r<round>`.
-   After applying the answer, the requester comments `applied r:<id>` with
+   from Kata including notes, and instructions to check the question, current
+   round, sole matching answer and any `applied r:<id>` before acting.
+   Here `<id>` means `<short>.r<round>`. After applying the answer, the
+   requester describes the action in `applied r:<id> → <what>` with
    idempotency key `ap-<id>`.
 6. Once bb reports sent or queued, Reply records
    `routed r:<id> → <requester-id>` on that card under the same actor guard.
@@ -204,9 +205,10 @@ Reply writes as Resolve does, with these differences:
    asking it to read the card, without the quote or a second message.
 
 Both sends queue behind an active turn. Reply checks the requester's provider
-and host, including matching model limits when available. Codex requesters
-bypass subscription limits because credits may still be available.
-`decisionNotifyProvider` controls receipt scheduling independently. The latest
+and host, including matching model limits when available. Codex threads
+bypass subscription limits for both messages because credits may still be available.
+`decisionNotifyProvider` applies only when it matches the receipt thread's
+live provider. The latest
 cached reading per account counts. If every matching account is limited,
 delivery waits until two minutes after the first account clears all applicable
 full windows. Unknown usage sends normally. Both pages show scheduled times
@@ -217,9 +219,12 @@ deliver a posted answer. Finish uses the original quote and skips a round
 already marked routed or applied. Replies for the same card run one at a
 time. A timeout (10 seconds per bb send) or unknown response never triggers
 an immediate fallback. Marker and receipt failures are shown separately
-from acceptance. The plugin remembers unconfirmed attempts in memory.
-A restart loses that protection if no marker reached Kata. Check the card,
-thread and queue before a manual retry. An external sweep can race the send,
+from acceptance. For each enabled reply the plugin saves digests of the
+submission and question in its existing KV, marks dispatch pending before
+calling bb, and removes the guard once Kata confirms routing or application.
+No message content goes into this guard. An unresolved dispatch blocks
+another delivery across restarts. Check the card, thread and queue and
+reconcile the ledger manually. An external sweep can race the send,
 so do not automatically relay button answers, even if a marker is missing.
 
 When the answer posts but the flag or message is not cleared, the page keeps
@@ -228,12 +233,16 @@ remaining step without posting it again; a finish that fails again still says
 the answer is posted. After a restart or new write settings, such a reply
 offers **Start a new reply**, whose finish finds the answer on the card. A card whose answer for the round is
 on it while its flag or question is still set offers **Reply: finish**
-instead of the reply box.
+instead of the reply box. After a lost write response, the writer checks
+Kata again. If both fields are already clear and the original answer is
+verified, delivery can proceed. **Deliver posted answer** recovers a verified
+answer when no dispatch began. It never posts another answer or clears fields.
 
-A reply is bound to the round and question it was written for. When the card
-moves to a new round or question, the page never sends it as it is: it shows
-the old text for review, and **Use for round N** sends it as a new request for
-the card as it is now.
+A draft is bound to its card, round, question, requester and routing settings.
+Changes require review. A submitted reply cannot be redirected on Finish,
+even after a scope change. A changed answer with the same author and request
+tag fails verification too. **Use for round N** starts a separate request
+after you review a new round.
 
 After installing a new version of this plugin or Mission control, install
 both and **reload bb**: an earlier version still running in the page shares
@@ -457,9 +466,11 @@ echo '{"tab":"decisions"}' > /tmp/tab.json
 bb plugin rpc call kata-task-view view --input-file /tmp/tab.json --json
 ```
 
-Mission control calls `replyStatus` (no input) to learn whether a reply can go
-out now: `{"reply": true}` when writes are on and decision cards are set up. It
-never contacts Kata. Its card modal then reads a card with `detail` and answers
+Mission control checks `replyStatus` (no input) for both `reply: true` and
+`directReply: true` before enabling Reply. This check never contacts Kata.
+Update both plugins and reload bb if direct replies are unavailable on an
+older version. The writer rejects requests missing the card's binding.
+The modal reads a card with `detail` and answers
 it with `reply`, the same calls this page makes, so every rule above applies
 to a reply sent from there. The card's UI and its drafts are shared code
 (`packages/decision-card` in this repository) that both plugins build in; the

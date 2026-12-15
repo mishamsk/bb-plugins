@@ -96,6 +96,8 @@ export type DecisionLink = z.infer<typeof decisionLinkSchema>;
  * malformed one is empty here, named in `unreadable`, and the body still shows.
  */
 export const decisionSchema = z.object({
+  binding: z.string().optional(),
+  recovery: z.string().optional(),
   state: z.enum(["needs-you", "answered", "closed"]),
   /** The one-line question: the attention message. */
   question: z.string().nullable(),
@@ -270,7 +272,7 @@ export const rpcContract = defineRpcContract({
   replyStatus: {
     experimental_description: "Whether this page can reply to decision cards now: writes are on and decision cards are set up. Does not contact Kata.",
     input: z.object({}).strict().nullable(),
-    output: z.object({ reply: z.boolean() }).strict(),
+    output: z.object({ reply: z.boolean(), directReply: z.literal(true) }).strict(),
   },
   comment: {
     experimental_description: "Post a comment as the configured write actor on an item flagged for attention.",
@@ -281,6 +283,9 @@ export const rpcContract = defineRpcContract({
     experimental_description: "Answer a decision card: post the reply as an answer comment, clear its attention flag and message only if the card has not changed since it was read, then deliver the posted answer to the requester and send a reference-only receipt when enabled.",
     input: z.object({
       ref: refInput, body: z.string().max(20_000), requestId: requestIdInput, ...writerInput,
+      // Accept legacy input only to return a useful upgrade error before doing any work.
+      binding: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+      recovery: z.string().regex(/^[a-f0-9]{64}$/).optional(),
       /**
        * The revision, attention value, message and round the user saw. `attention` is null when
        * an answer is already on the card and only its message is left to clear.

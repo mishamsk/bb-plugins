@@ -102,8 +102,12 @@ export type Draft = {
 export type Submitted = { text: string; body: string; annotations: Annotation[]; earlier?: boolean | undefined };
 
 /** What a reply was written for: the decision's round and its question (the attention message). */
-export type DraftTarget = { round: number; question: string | null };
-const sameTarget = (a: DraftTarget, b: DraftTarget) => a.round === b.round && a.question === b.question;
+export type DraftTarget = { round: number; question: string | null; binding?: string };
+export const targetFor = ({ round, question, binding }: Decision): DraftTarget => ({ round, question, binding });
+const sameTarget = (a: DraftTarget, b: DraftTarget) => a.round === b.round && a.question === b.question && a.binding === b.binding;
+
+export const upgradeMessage = "Direct replies require updated versions of Tasks and Mission control. Update both plugins and reload bb.";
+export const unavailableReply = (): WriteResult => ({ status: "error", posted: "no", step: "preflight", fresh: null, message: upgradeMessage + " Nothing was sent." });
 
 export const newRequestId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9-]/g, "").slice(0, 64);
 
@@ -430,7 +434,12 @@ export const writes = {
    * changed question in the same round it still sends what it sent before, if that may be on the
    * card (the round takes one answer); for a new round, the text it holds now.
    */
-  retarget: (ref: string, scope: string, target: DraftTarget) => update(ref, entry => entry.busy ? entry : { ...entry, draft: { ...restart(entry.draft, scope, target, entry.draft.target?.round !== target.round), priorRequestIds: carried(entry.draft) } }),
+  retarget: (ref: string, scope: string, target: DraftTarget) => update(ref, entry => {
+    const { draft } = entry;
+    const newRound = draft.target?.round !== target.round;
+    if (entry.busy || (!newRound && draft.submitted && draft.target?.binding !== target.binding)) return entry;
+    return { ...entry, draft: { ...restart(draft, scope, target, newRound), priorRequestIds: carried(draft) } };
+  }),
   dismiss: (ref: string) => update(ref, entry => ({ ...entry, result: null })),
   /** After you checked the comments: the same text as a new reply under `scope`, with a new request id. */
   startNew: (ref: string, scope: string) => update(ref, entry => entry.busy ? entry : { ...entry, draft: { ...restart(entry.draft, scope, entry.draft.target), priorRequestIds: carried(entry.draft) } }),
@@ -445,7 +454,7 @@ export const writes = {
    * clears what an answer already on the card left, no text at all, so it is never refused for its
    * length.
    */
-  async send(ref: string, kind: WriteKind, scope: string, call: (draft: Draft, text: string) => Promise<WriteResult>, options: { target?: DraftTarget; finish?: boolean; description?: string | null; links?: readonly DecisionLink[] | null } = {}) {
+  async send(ref: string, kind: WriteKind, scope: string, call: (draft: Draft, text: string) => Promise<WriteResult>, options: { target?: DraftTarget; finish?: boolean; recovery?: boolean; description?: string | null; links?: readonly DecisionLink[] | null } = {}) {
     const { draft: current, busy } = entryOf(ref);
     if (busy) return;
     const finish = kind === "reply" && options.finish === true;
@@ -472,7 +481,8 @@ export const writes = {
       const reason = kind === "reply" ? "" : ` (${error instanceof Error ? error.message : String(error)})`;
       result = { status: "unknown", step: null, posted: "unknown", message: `The page got no answer${reason}, so whether anything was written is not known. Reload to check.`, fresh: null };
     }
-    update(ref, entry => ({ busy: null, result, draft: settleDraft(entry.draft, result, newRequestId, kind) }));
+    // Delivering a verified answer from a different page must not consume an unsent draft.
+    update(ref, entry => ({ busy: null, result, draft: options.recovery && !current.submitted ? current : settleDraft(entry.draft, result, newRequestId, kind) }));
   },
 };
 
@@ -493,12 +503,13 @@ export function pickOption(body: string, key: string, keys: readonly string[]): 
  * already on the card (an earlier Reply that stopped part way, or the decision thread's chat), so
  * Reply only clears what is left of the flag and message. `round`: the round cannot be read.
  */
-export type ReplyMode = "reply" | "finish" | "round" | "none";
+export type ReplyMode = "reply" | "finish" | "recover" | "round" | "none";
 export function replyMode(item: CardItem, decision: Decision, writer: Writer | null): ReplyMode {
   if (item.status === "closed" || writer === null) return "none";
   if (decision.unreadable.includes("decision.round")) return decision.state === "needs-you" ? "round" : "none";
   // Whether the message key is left, blank included: an item shows its message only while flagged.
   if (decision.answered && (item.attention !== null || decision.messageSet)) return "finish";
+  if (decision.answered && decision.recovery && decision.recovery !== "unconfirmed") return "recover";
   return decision.state === "needs-you" && item.attention !== null ? "reply" : "none";
 }
 
@@ -506,8 +517,10 @@ export function replyMode(item: CardItem, decision: Decision, writer: Writer | n
  * What Reply sends: `text` (what `writes.send` hands its call) under the draft's request ids, for
  * the card as this read shows it (revision, flag, message, round).
  */
-export function replyInputOf(item: CardItem, decision: Decision, writer: Writer, draft: Pick<Draft, "requestId" | "priorRequestIds">, text: string): ReplyInput {
+export function replyInputOf(item: CardItem, decision: Decision, writer: Writer, draft: Pick<Draft, "requestId" | "priorRequestIds" | "target">, text: string): ReplyInput {
   return {
+    binding: draft.target || text ? draft.target?.binding ?? "" : decision.binding ?? "",
+    ...(decision.recovery && decision.recovery !== "unconfirmed" ? { recovery: decision.recovery } : {}),
     ref: item.ref, body: text, requestId: draft.requestId, priorRequestIds: draft.priorRequestIds, scope: writer.scope, actor: writer.actor, attentionKey: writer.attentionKey,
     revision: item.revision ?? 0, attention: item.attention, message: item.attention !== null ? item.attentionMessage : decision.question, round: decision.round,
   };

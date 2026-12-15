@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { deliverReply, type ReplyRoute } from "./delivery.ts";
+import type { ReplyInput } from "bb-kata-decision-card/types.ts";
+import { bindSubmission, deliverReply, marked, recoveryFor, replyBinding, submission, type ReplyRoute } from "./delivery.ts";
 import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
 import { inheritedKataEnv, WriteScopes } from "./scope.ts";
 import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, MAX_BODY, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
@@ -543,11 +544,17 @@ export default async function plugin(bb: BbPluginApi) {
     const builder = new ItemBuilder(config, known, cached.recent?.closes);
     const issue = showIssue(show, ref);
     const item = builder.item(issue);
+    const decision = isDecision(issue, config) ? parseDecision(issue, item, config, show.comments) : null;
+    if (decision) {
+      decision.binding = replyBinding(show, config);
+      const recovery = decision.answered && await recoveryFor(bb.storage.kv, show, config).catch(() => "unconfirmed");
+      if (recovery) decision.recovery = recovery;
+    }
     return {
       ...base,
       fetchedAt: Date.now(),
       item,
-      decision: isDecision(issue, config) ? parseDecision(issue, item, config, show.comments) : null,
+      decision,
       body: show.issue.body,
       comments: show.comments.map(comment => ({ author: comment.author, body: comment.body, at: comment.created_at })),
       commentsTruncated: show.commentsTruncated,
@@ -567,7 +574,7 @@ export default async function plugin(bb: BbPluginApi) {
       // The writer is worked out as the detail is served, so it is always the live one; only an
       // item that needs attention can be answered, so only then is Kata asked about the actor.
       // A decision card whose answer is posted but whose message is left can be finished too.
-      const finishable = Boolean(result.decision?.answered && result.decision.messageSet);
+      const finishable = Boolean(result.decision?.answered && (result.decision.messageSet || result.decision.recovery));
       if (!result.item || result.item.status === "closed" || (!result.item.attention && !finishable)) return result;
       return { ...result, ...await writerState(run.config, run.kata, ref, refresh, deadline(run)) };
     });
@@ -581,13 +588,12 @@ export default async function plugin(bb: BbPluginApi) {
   type Guarded = { revision: number; attention: string; message: string | null };
   type WriteRequest = ({ kind: "comment"; ref: string; body: string; requestId: string }
     | ({ kind: "resolve"; ref: string; body: string; requestId: string } & Guarded)
-    | ({ kind: "reply"; ref: string; body: string; requestId: string; priorRequestIds: string[]; round: number } & Omit<Guarded, "attention"> & { attention: string | null })) & Shown;
+    | ({ kind: "reply" } & ReplyInput)) & Shown;
   type Facts = { generation: number; route?: ReplyRoute };
 
   let writeQueue: Promise<unknown> = Promise.resolve();
   // Keep a Finish behind delivery for its own card, without blocking writes on other cards.
   const replies = new Map<string, Promise<WriteResult>>();
-  const unconfirmed = new Set<string>();
   function write(request: WriteRequest): Promise<WriteResult> {
     const facts: Facts = { generation: settingsGeneration };
     const enqueue = () => {
@@ -600,9 +606,8 @@ export default async function plugin(bb: BbPluginApi) {
     const job = (previous ? previous.then(enqueue, enqueue) : enqueue()).then(result => {
       const posted = finishHint(result);
       if (!facts.route || result.posted !== "yes") return posted;
-      if (result.status === "unknown") return { ...posted, message: `${posted.message} No delivery attempted.` };
       if (result.status !== "ok" && result.status !== "partial") return posted;
-      return deliverReply(bb.sdk, request, posted, facts.route, unconfirmed);
+      return deliverReply(bb.sdk, request, posted, facts.route);
     }).finally(() => {
       if (replies.get(request.ref) === job) replies.delete(request.ref);
     });
@@ -612,7 +617,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   /** A reply whose answer is posted but whose flag is not (known to be) cleared: Reply finishes it. */
   function finishHint(result: WriteResult): WriteResult {
-    const unfinished = result.posted === "yes" && (result.status === "partial" || result.status === "unknown");
+    const unfinished = result.posted === "yes" && result.status === "partial";
     return unfinished ? { ...result, message: `${result.message} The answer is posted; press Reply again to finish the remaining step.` } : result;
   }
 
@@ -647,11 +652,12 @@ export default async function plugin(bb: BbPluginApi) {
     // Writes wait in kata's shared queue behind reads. Right before each kata process starts
     // (retries included), the scope must still be live; otherwise nothing more is sent. A change
     // of display settings alone keeps the scope, so it does not stop a write.
-    const kata = new KataClient({ ...config, writeActor: live.actor }, kataConnections, {
+    const guardedClient = () => new KataClient({ ...config, writeActor: live.actor }, kataConnections, {
       beforeLaunch: async () => {
         if (lifetime.signal.aborted || scopeFor(await readConfig()) !== request.scope) throw settingsChanged;
       },
     });
+    const kata = guardedClient();
     /** Trimmed for display and for comparing with what the page showed; guards use the raw values. */
     const freshOf = (meta: { revision: number; metadata: Record<string, string> }) => ({
       revision: meta.revision,
@@ -708,6 +714,26 @@ export default async function plugin(bb: BbPluginApi) {
       // Partial: a step of this send landed. Posted only when the answer on the card is this request's.
       return { status: "partial", step, posted: done.includes("comment") || ownOnCard || request.kind !== "reply" ? "yes" : "no", message: summary(step, false, reason) + notPosted(), fresh };
     };
+    // A client that timed out remembers the outage. Reconcile through a fresh guarded client,
+    // without repeating a mutation or assuming that an unanswered clear failed.
+    const failedStep = async (step: Step, error: unknown): Promise<WriteResult> => {
+      const result = stop(step, error);
+      const route = facts.route;
+      if (request.kind !== "reply" || !route?.expected || result.status !== "unknown") return result;
+      try {
+        route.kata = guardedClient();
+        const shown = await route.kata.show(ref);
+        const card = shown.issue;
+        const record = await submission(route.kv, shown, config);
+        if (record?.body !== route.expected || card.status !== "open" || !isDecision(card, config)
+          || card.revision === null || replyBinding(shown, config) !== request.binding || !await route.current()) return result;
+        const checked = freshOf({ revision: card.revision, metadata: card.metadata });
+        if (!checked.attention && !Object.hasOwn(card.metadata, config.attentionMessageKey)) {
+          return { status: "ok", posted: "yes", step: null, fresh: checked, message: "Kata confirmed the answer and cleared flag." };
+        }
+        return { status: "unknown", posted: "yes", step, fresh: checked, message: "Kata confirmed the posted answer. Review the remaining fields and use Finish. No delivery attempted." };
+      } catch { return result; }
+    };
     /** The actor Kata recorded the comment as, when it said. */
     let recordedAs: string | null = null;
     /**
@@ -747,8 +773,11 @@ export default async function plugin(bb: BbPluginApi) {
             return { status: "conflict", step: "preflight", posted: "no", message: "This is no longer an open decision card. Nothing was written.", fresh };
           }
           if (card.revision === null) throw new KataError("failed", "Kata did not report the card's revision");
+          if (request.binding !== replyBinding(shown, config)) {
+            return { status: "conflict", step: "preflight", posted: "no", message: "The card, requester or delivery settings changed. Review the card before replying. Nothing was written.", fresh };
+          }
           facts.route = {
-            config, kata, uid: card.uid, requester: config.threadKey && card.metadata[config.threadKey],
+            config, kata, kv: bb.storage.kv, show: shown, uid: card.uid, requester: config.threadKey && card.metadata[config.threadKey],
             expected: null,
             current: async () => {
               const now = await readConfig();
@@ -804,7 +833,16 @@ export default async function plugin(bb: BbPluginApi) {
         const src = other ? /· src (\S+)/.exec(lineOf(other))?.[1] ?? null : null;
         source = other ? src === "button" ? "another Reply" : src === "chat" ? "chat" : "another source" : null;
         if (!ownOnCard) otherAnswer = source;
-        if (ownOnCard && answers.length === 1 && !commentsCut) facts.route!.expected = existing!.body;
+        const route = facts.route!;
+        if (request.recovery) {
+          const recovery = await recoveryFor(route.kv, route.show, config).catch(() => null);
+          if (recovery !== request.recovery || request.body || request.attention !== null || request.message !== null
+            || meta.revision !== request.revision || !existing) {
+            return { status: "conflict", step: "preflight", posted: "no", fresh, message: "Delivery cannot be verified. Reload and check the card and thread." };
+          }
+          route.expected = existing.body;
+          return { status: "ok", step: null, posted: "yes", fresh, message: "Answer already posted. No changes to the answer or flags." };
+        }
         if (!existing && commentsCut) {
           log("preflight", "comments cut off");
           return { status: "error", step: "preflight", posted: "no", message: `Kata cut this card's comments off, so whether an answer for round ${round} is already on it cannot be checked. Nothing was written; answer in the decision thread.`, fresh };
@@ -812,6 +850,14 @@ export default async function plugin(bb: BbPluginApi) {
         if (existing && !value && !hasMessage) {
           log("preflight", "already answered");
           return { status: "conflict", step: "preflight", posted: ownOnCard ? "yes" : "no", message: `An answer for round ${round} is already on the card.`, fresh };
+        }
+        if (ownOnCard) {
+          const recorded = marked(route.show, `${short}.r${round}`);
+          const original = await submission(route.kv, route.show, config).catch(() => null);
+          if (!recorded && config.decisionNotifyThread && !original) {
+            return { status: "conflict", step: "preflight", posted: "unknown", fresh, message: "The original question, requester or answer could not be verified. Check Kata and the thread. Nothing was cleared or sent." };
+          }
+          route.expected = original?.body ?? existing!.body;
         }
         if (!existing && !request.body.trim()) {
           return { status: "error", step: "preflight", posted: "no", message: "Nothing was written: write an answer first.", fresh };
@@ -837,10 +883,21 @@ export default async function plugin(bb: BbPluginApi) {
       if (request.kind !== "comment") planned = [...existing ? [] : ["comment" as const], ...flagged ? ["attention" as const] : [], ...hasMessage ? ["message" as const] : []];
 
       if (!existing) {
-        let receipt;
-        try { receipt = await kata.comment(ref, body, key); } catch (error) { return stop("comment", error); }
-        done.push("comment");
+        let onRefusal: (() => Promise<void>) | undefined;
+        if (facts.route && config.decisionNotifyThread) {
+          const guard = await bindSubmission(facts.route, body).catch(() => null);
+          if (!guard) {
+            return { status: "error", step: "preflight", posted: "no", fresh, message: "Could not bind this reply to the original card and answer. Nothing was written. Check Kata before retrying." };
+          }
+          onRefusal = guard.onRefusal;
+        }
         if (facts.route) facts.route.expected = body;
+        let receipt;
+        try { receipt = await kata.comment(ref, body, key); } catch (error) {
+          if (certainlyNotWritten(error) || isIdempotencyMismatch(error)) await onRefusal?.();
+          return await failedStep("comment", error);
+        }
+        done.push("comment");
         log("comment", "posted");
         const commentAs = otherActor("comment", receipt.actor);
         if (commentAs) return commentAs;
@@ -857,7 +914,7 @@ export default async function plugin(bb: BbPluginApi) {
       let cleared;
       let revision: number | null = meta.revision;
       if (planned.includes("attention")) {
-        try { cleared = await kata.unset(ref, config.attentionKey, meta.revision, rawValue); } catch (error) { return stop("attention", error); }
+        try { cleared = await kata.unset(ref, config.attentionKey, meta.revision, rawValue); } catch (error) { return await failedStep("attention", error); }
         revision = cleared.revision;
         done.push("attention");
         log("attention", "cleared");
@@ -867,7 +924,7 @@ export default async function plugin(bb: BbPluginApi) {
       }
       if (planned.includes("message")) {
         if (revision === null) return stop("message", new KataError("refused", "Kata did not report the revision to guard the message with"));
-        try { cleared = await kata.unset(ref, config.attentionMessageKey, revision, rawMessage!); } catch (error) { return stop("message", error); }
+        try { cleared = await kata.unset(ref, config.attentionMessageKey, revision, rawMessage!); } catch (error) { return await failedStep("message", error); }
         revision = cleared.revision;
         done.push("message");
         log("message", "cleared");
@@ -925,11 +982,12 @@ export default async function plugin(bb: BbPluginApi) {
     // Cheap and Kata-free, for Mission control's Reply link: whether a reply can go out at all.
     replyStatus: async () => {
       const config = await readConfig().catch(() => null);
-      return { reply: Boolean(config && writesEnabled(config) && missingSettings(config).length === 0 && missingDecisionSettings(config).length === 0) };
+      return { directReply: true as const, reply: Boolean(config && writesEnabled(config) && missingSettings(config).length === 0 && missingDecisionSettings(config).length === 0) };
     },
     comment: input => write({ kind: "comment", ...input }),
     resolve: input => write({ kind: "resolve", ...input }),
-    reply: input => write({ kind: "reply", ...input }),
+    reply: (input): WriteResult | Promise<WriteResult> => input.binding ? write({ kind: "reply", ...input, binding: input.binding })
+      : { status: "error", posted: "no", step: "preflight", fresh: null, message: "Update Tasks and Mission control and reload bb before replying. Nothing was written or sent." },
   }, { experimental_discoverable: true });
 
 }

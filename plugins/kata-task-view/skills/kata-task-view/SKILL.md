@@ -88,17 +88,21 @@ destination. Leaving `decisionNotifyThread` empty disables all messages.
 
 - A requester receives `[decision] r:<id> <qualified-ref>` with the quoted
   answer and notes. If it also receives receipts, it gets a single reminder
-  to read the card instead. Check that `<id>` (`<short>.r<round>`) is current
-  and has no `applied r:<id>` before acting. After applying, comment
-  `applied r:<id>` with `--idempotency-key ap-<id>`.
+  to read the card instead. Check the question and sole matching answer,
+  that `<id>` (`<short>.r<round>`) is current and that no `applied r:<id>`
+  exists before acting. Describe the action in `applied r:<id> → <what>`
+  with `--idempotency-key ap-<id>`.
 - Once bb accepts the send or queue entry, Reply posts
   `routed r:<id> → <requester-id>`. A distinct `decisionNotifyThread`
   gets only `[decision receipt] <qualified-ref> r:<id> → <requester-id>`.
   Never relay this receipt or automatically forward button answers.
   A missing marker can mean an in-flight send, timeout or failed ledger write.
-  Check the thread and queue before any manual recovery.
+  Unconfirmed attempts stay blocked across restarts. Check the thread,
+  queue and ledger before manual reconciliation. **Deliver posted answer**
+  is for verified answers whose dispatch never began.
 - The requester uses its own provider and host. Codex subscription limits
-  alone never hold it. `decisionNotifyProvider` applies to receipts.
+  alone never hold either message. `decisionNotifyProvider` applies only
+  when it matches the receipt thread's live provider.
   Known limits queue messages until two minutes past reset.
 
 The plugin never closes, relabels, reassigns or moves items. Read the user's

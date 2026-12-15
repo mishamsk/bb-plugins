@@ -123,8 +123,8 @@ sends each note after the lines it quotes, then your reply (see the task
 view's README). **Annotate** on a linked Markdown or HTML file closes the modal and opens it
 in bb's file preview, where notes on selected text join the card's reply as a
 compact reference (lines or a CSS selector) and a short excerpt, listed in the
-modal under **Notes on linked documents**. After updating, install both plugins and **reload bb**: an
-earlier version still running in the page sends replies without their notes. Mission control
+modal under **Notes on linked documents**. Update both plugins and **reload bb**
+to enable direct replies. Mission control
 reads the card through the task view's `detail` RPC and uses its sole
 `reply` writer. With delivery enabled, that writer sends the posted answer
 and notes to the live requester identified by the **task view's** `threadKey`
@@ -142,10 +142,15 @@ A draft typed in the modal is kept when you close it and open it again. Both
 plugins carry the same card code (`packages/decision-card` in this
 repository), and its drafts live in one store per page that both share, so a
 reply started in the modal shows, with the same request, in the task view
-too.
+too. Drafts track the requester and routing settings. A submitted answer
+cannot be redirected on Finish. If both flags cleared before delivery started,
+**Deliver posted answer** can deliver the verified original. An uncertain
+dispatch blocks another attempt across restarts until manually reconciled.
 
 The button reads **Review & reply** when the task view says it can reply now
-(its `replyStatus`: writes on, decision cards set up). The modal replies only
+and explicitly supports direct delivery (`replyStatus` must return both
+`reply: true` and `directReply: true`). The modal checks again at send time.
+It replies only
 then, and only when the card's own read has a writer: a card the task view
 still cannot answer (an unreadable round, a token recorded as another actor)
 says why in the modal. Otherwise the button reads **Review card** and the
