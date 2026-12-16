@@ -265,13 +265,14 @@ function ownState(row: ThreadRow, owners: Set<string>) {
   const display = row.runtime.displayStatus;
   if (row.status === "error" || display === "error") return "failed";
   if (row.hasPendingInteraction) return "waiting";
+  // On disconnect the stored status and background counters can still reflect the last turn.
+  if (display === "waiting-for-host") return "offline";
   if (row.status === "active" || display === "active") return "running";
   if (row.queuedWork === "failed") return "failed";
+  if (row.status === "idle" && display === "idle" && owners.has(row.id)) return "waiting";
   if (backgroundCount(row)) return "background";
-  if (display === "waiting-for-host") return "offline";
   if (row.status === "pending" || display === "pending") return "queued";
   if (row.status !== "idle" || display !== "idle") return "unknown";
-  if (owners.has(row.id)) return "waiting";
   return row.queuedWork === "waiting" ? "queued" : "idle";
 }
 

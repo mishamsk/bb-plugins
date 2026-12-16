@@ -121,18 +121,23 @@ trees already read, including hidden workers at every depth reached. Shared
 threads count once. Archived branches and unstaffed initiatives add nothing.
 The Now heading counts initiatives. Row chips describe coordinator subtrees.
 
-Only an active turn counts as running. Failure and pending bb input take
-precedence. Background work alone counts separately. Queued includes work
-waiting for dispatch, including scheduled messages, unless the idle owner
-is waiting on a card. Failed queued work counts as failed on an otherwise
-idle thread. Transitional or unrecognized
-states show as unknown. Idle owners of current Needs you cards count as waiting
-once per thread, using the configured thread key or explicit decision thread
-links. Storage links, inferred parents, Ready tasks and carried cards add no
-waits. Partial counts use confirmed rows and current card evidence only.
+Thread failures take priority, followed by pending bb input. A thread
+waiting for its host counts as offline even if its stored status still says
+active or its last background counters show work. An active turn takes
+priority over cards and queued work. Failed queued work counts as failed
+on an otherwise idle thread.
 
-Each waiting worker has its own entry even if its coordinator
-also needs input or failed. A coordinator that failed and has a pending
+Idle owners of current Needs you cards count as waiting once per thread,
+even with background commands or scheduled messages. Ownership comes from
+the configured thread key or explicit decision thread links. Storage links,
+inferred parents, Ready tasks and carried cards add no waits. Remaining
+background work counts separately from queued work. Transitional or
+unrecognized states show as unknown. Partial counts use confirmed rows
+and current card evidence only.
+
+Only a pending bb interaction creates a separate worker request, even if
+the coordinator also needs input or failed. A card alone adds no request.
+A coordinator that failed and has a pending
 interaction itself gets one Blocked entry with both facts. Shared threads
 appear under the first ranked relevant initiative, with a thread's own
 coordinator entry taking precedence over a worker entry.

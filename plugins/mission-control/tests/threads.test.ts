@@ -153,3 +153,34 @@ test("Now counts own activity once across shared and nested coordinators and dir
   const nested = await readCoordinators(sdk, [...ids, "one"], new AbortController().signal);
   assert.deepEqual(nested.nowRows, read.nowRows);
 });
+
+test("Now threads prefer live disconnects and idle card waits over stale activity", async () => {
+  const command = { activity: { activeBackgroundCommandCount: 1 } };
+  const offline = { runtime: { displayStatus: "waiting-for-host" } };
+  const worker = (id: string, fields: object) => row(id, { parentThreadId: "lead", ...fields });
+  const { sdk } = fakeSdk([
+    row("lead", { ...running, ...offline }),
+    worker("disconnected", { ...running, ...offline, ...command }),
+    worker("stale", { ...offline, ...command }),
+    worker("owner", command), worker("busy", running),
+    worker("prompt", { ...running, ...offline, hasPendingInteraction: true }),
+    worker("error", { ...offline, status: "error" }),
+  ]);
+  const read = await readCoordinators(sdk, ["lead"], new AbortController().signal);
+  const initiative = issueSchema.parse({ qualified_id: "acme#work", short_id: "work", title: "Work", metadata: { owner: "lead" } });
+  const card = issueSchema.parse({
+    qualified_id: "acme#card", short_id: "card", title: "Choose", labels: ["decision"],
+    metadata: { "decision.links": ["owner", "busy"].map(threadId => ({ kind: "thread", threadId })) },
+  });
+  const board = buildBoard({
+    config: parseConfig({ project: "acme", threadKey: "owner" }), fetchedAt: 1, shows: new Map(),
+    now: { issues: [initiative], truncated: false, total: null }, next: null, counters: { triage: null, decay: null },
+    attention: [{ value: "help-wanted", issues: [card] }],
+    threads: read.coordinators, nowRows: read.nowRows, workerWaits: read.workerWaits,
+  });
+  assert.deepEqual(board.summary.nowThreads, {
+    total: 7, offline: 3, waiting: 2, running: 1, failed: 1, background: 0, idle: 0, queued: 0, unknown: 0, partial: false,
+  });
+  assert.deepEqual(board.requests.map(entry => entry.threadId), ["prompt"]);
+  assert.equal(board.summary.needsYou, 2);
+});

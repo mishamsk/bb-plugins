@@ -85,7 +85,10 @@ bb plugin rpc call mission-control missionSnapshot --json
   waiting Now initiatives, including those sharing a coordinator.
 - `summary.inFlight` and the flat activity counts describe initiatives.
   `summary.nowThreads` counts distinct live Now coordinators and workers by
-  their own state. Waiting includes idle owners named by current cards.
+  their own state. After failures and pending bb input, a disconnected
+  host takes precedence over stored activity. An active turn outranks a
+  card. Idle card owners count as waiting even with background or queued
+  work. Only pending bb interactions create separate worker requests.
   Check `partial` for gaps. Missing counts mean unavailable.
 - `inactive` lists unarchived coordinators and PR owners without active work
   or visible next steps, outside the badge. The linked Now threads must
