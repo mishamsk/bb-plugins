@@ -2,6 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { readCoordinators, readOwnerTree, WORKER_LIMIT } from "../threads.ts";
+import { buildBoard } from "../model.ts";
+import { parseConfig } from "../settings.ts";
+import { issueSchema } from "../kata.ts";
 
 type Row = Record<string, unknown> & { id: string };
 const row = (id: string, fields: Record<string, unknown> = {}): Row => ({
@@ -111,4 +114,42 @@ test("a coordinator with more workers than the cap shows only what its own row p
   const read = await readCoordinators(sdk, ["thr_big"], new AbortController().signal);
   assert.equal(read.coordinators.get("thr_big")?.status, "unknown");
   assert.deepEqual([...read.workersUnread], ["thr_big"]);
+});
+
+test("Now counts own activity once across shared and nested coordinators and direct open card owners", async () => {
+  const worker = (id: string, fields = {}) => row(id, { parentThreadId: "lead", ...fields });
+  const { sdk } = fakeSdk([
+    row("lead"), worker("one", running), worker("two", running),
+    row("background", { activity: { activeBackgroundCommandCount: 1 } }),
+    worker("pr", { title: "PR owner: update", queuedWork: "waiting" }), worker("storage"), worker("closed"),
+    worker("scheduled", { queuedWork: "waiting" }), worker("failed", { status: "error" }),
+    worker("old", { archivedAt: 5 }), row("hiddenByArchive", { parentThreadId: "old", ...running }),
+  ]);
+  const ids = ["lead", "lead", "lead", "background"];
+  const issue = (id: string, metadata: object, status = "open") => issueSchema.parse({
+    qualified_id: "acme#" + id, short_id: id, status, labels: ["decision"], title: id, metadata,
+  });
+  const config = parseConfig({ project: "acme", threadKey: "owner" });
+  const card = { owner: "lead", "decision.links": [
+    ...["pr", "one", "failed"].map(threadId => ({ kind: "thread", threadId })),
+    { kind: "thread-storage", threadId: "storage" },
+  ] };
+  const read = await readCoordinators(sdk, ids, new AbortController().signal);
+  const input = {
+    config, now: { issues: ids.map((owner, i) => issue(String(i), { owner })), truncated: false, total: null },
+    next: null, shows: new Map(), threads: read.coordinators, nowRows: read.nowRows,
+    counters: { triage: null, decay: null }, fetchedAt: 1,
+  };
+  const board = buildBoard({ ...input, attention: [{ value: "help-wanted", issues: [
+    issue("a", card), issue("b", card), issue("c", { owner: "closed" }, "closed"),
+  ] }] });
+  assert.deepEqual([board.summary.running, board.summary.needsYou, board.summary.blocked], [4, 2, 0]);
+  assert.deepEqual(board.summary.nowThreads, {
+    total: 9, running: 2, background: 1, waiting: 2, idle: 2, queued: 1, failed: 1, offline: 0, unknown: 0, partial: false,
+  });
+  const fallback = buildBoard({ ...input, attention: [], unavailable: ["attention"], carriedDecisions: board.decisions });
+  assert.equal(fallback.summary.nowThreads?.waiting, 0);
+  assert.equal(fallback.summary.nowThreads?.partial, true);
+  const nested = await readCoordinators(sdk, [...ids, "one"], new AbortController().signal);
+  assert.deepEqual(nested.nowRows, read.nowRows);
 });

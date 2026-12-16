@@ -124,10 +124,16 @@ export const missionSnapshotSchema = z.object({
   }).strict()),
   counters: z.object({ triage: z.number().nullable(), decay: z.number().nullable() }).strict(),
   /**
-   * In flight splits the Now coordinators into running, waiting for input,
+   * Legacy initiative counts split Now rows into running, waiting for input,
    * failed, idle, unstaffed and other. `needsYou` counts cards and requests independently.
    */
   summary: z.object({
+    /** Distinct live threads by own state. Absent on old boards or a failed bb read. */
+    nowThreads: z.object({
+      total: z.number(), running: z.number(), waiting: z.number(), failed: z.number(),
+      background: z.number(), queued: z.number(), offline: z.number(), idle: z.number(),
+      unknown: z.number(), partial: z.boolean(),
+    }).strict().optional(),
     inFlight: z.number(), running: z.number(), waiting: z.number(), failed: z.number(), idle: z.number(),
     unstaffed: z.number(), other: z.number(), blocked: z.number(), needsYou: z.number(),
   }).strict(),

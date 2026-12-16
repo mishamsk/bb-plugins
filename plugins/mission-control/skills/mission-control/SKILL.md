@@ -83,6 +83,10 @@ bb plugin rpc call mission-control missionSnapshot --json
   and thread waits. The badge adds `summary.blocked` and `summary.needsYou`,
   counting each item or thread once. `summary.waiting` separately counts
   waiting Now initiatives, including those sharing a coordinator.
+- `summary.inFlight` and the flat activity counts describe initiatives.
+  `summary.nowThreads` counts distinct live Now coordinators and workers by
+  their own state. Waiting includes idle owners named by current cards.
+  Check `partial` for gaps. Missing counts mean unavailable.
 - `inactive` lists unarchived coordinators and PR owners without active work
   or visible next steps, outside the badge. The linked Now threads must
   share a parent. Its live direct children count as coordinators and their

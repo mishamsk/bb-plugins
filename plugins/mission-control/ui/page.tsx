@@ -98,18 +98,24 @@ function NeedsYouTile({ snapshot }: { snapshot: MissionSnapshot }) {
 }
 
 function Tiles({ snapshot }: { snapshot: MissionSnapshot }) {
-  const { summary, counters } = snapshot;
+  const { counters } = snapshot;
+  const threads = snapshot.state === "error" ? undefined : snapshot.summary.nowThreads;
   const showCounters = counters.triage !== null || counters.decay !== null;
   return <div className={cx("grid gap-3 @min-[36rem]:grid-cols-2", showCounters ? "@min-[64rem]:grid-cols-4" : "@min-[52rem]:grid-cols-3")}>
     <NeedsYouTile snapshot={snapshot} />
-    <StatTile label="In flight" value={snapshot.state === "error" ? "Unavailable" : summary.inFlight}>
-      {snapshot.state === "error" ? <span>Kata could not be read</span> : <>
-        <Chip status="running" count={summary.running} label="running" />
-        <Chip status="waiting" count={summary.waiting} label="waiting" />
-        {summary.failed > 0 ? <Chip status="failed" count={summary.failed} label="failed" /> : null}
-        <Chip status="idle" count={summary.idle} label="idle" />
-        <Chip status="unstaffed" count={summary.unstaffed} label="unstaffed" />
-        {summary.other > 0 ? <Chip status="offline" count={summary.other} label="other" /> : null}
+    <StatTile label="Now threads" value={threads?.total ?? "Unavailable"}>
+      <span className="basis-full">Coordinators and workers</span>
+      {threads && <>
+        {snapshot.state === "stale" && <span className="text-warning-text">Last known</span>}
+        {threads.partial && <span className="text-warning-text">Partial</span>}
+        <Chip status="running" count={threads.running} label="running" />
+        <Chip status="waiting" count={threads.waiting} label="waiting" />
+        {threads.failed > 0 && <Chip status="failed" count={threads.failed} label="failed" />}
+        {threads.background > 0 && <span>{threads.background} background only</span>}
+        {threads.queued > 0 && <Chip status="queued" count={threads.queued} label="queued" />}
+        {threads.offline > 0 && <Chip status="offline" count={threads.offline} label="offline" />}
+        {threads.unknown > 0 && <Chip status="unknown" count={threads.unknown} label="unknown" />}
+        <Chip status="idle" count={threads.idle} label="idle" />
       </>}
     </StatTile>
     <BlockedTile snapshot={snapshot} />

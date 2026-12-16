@@ -13,6 +13,7 @@ export type BoardInput = {
   index?: ReturnType<typeof initiativeIndex>;
   attention: AttentionHits[];
   ready?: KataList | null;
+  nowRows?: ReadonlyMap<string, ThreadRow>;
   workerWaits?: Map<string, Workers["waiting"]>;
   /** Kata entries from the last good board for attention values that could not be read now. */
   carried?: BlockedEntry[];
@@ -260,6 +261,27 @@ export function inactiveOwners(tree: { root: string; rows: Map<string, ThreadRow
   return inactive.sort((a, b) => a.updatedAt - b.updatedAt);
 }
 
+function ownState(row: ThreadRow, owners: Set<string>) {
+  const display = row.runtime.displayStatus;
+  if (row.status === "error" || display === "error") return "failed";
+  if (row.hasPendingInteraction) return "waiting";
+  if (row.status === "active" || display === "active") return "running";
+  if (row.queuedWork === "failed") return "failed";
+  if (backgroundCount(row)) return "background";
+  if (display === "waiting-for-host") return "offline";
+  if (row.status === "pending" || display === "pending") return "queued";
+  if (row.status !== "idle" || display !== "idle") return "unknown";
+  if (owners.has(row.id)) return "waiting";
+  return row.queuedWork === "waiting" ? "queued" : "idle";
+}
+
+function countNowThreads(rows: ReadonlyMap<string, ThreadRow>, owners: Set<string>, partial: boolean) {
+  const counts = { total: rows.size, running: 0, waiting: 0, failed: 0, background: 0, queued: 0,
+    offline: 0, idle: 0, unknown: 0, partial };
+  for (const row of rows.values()) counts[ownState(row, owners)]++;
+  return counts;
+}
+
 /** Build the board from Kata and thread data. Pure: all I/O happens before. */
 export function buildBoard(input: BoardInput) {
   const { config } = input;
@@ -270,24 +292,28 @@ export function buildBoard(input: BoardInput) {
   const unavailable = new Set(input.unavailable);
   if (input.ready === null || input.ready?.truncated) unavailable.add("ready");
   const covered = new Set<string>();
+  const cardOwners = new Set<string>();
   let incompleteLinks = false;
   const group = (ref: string | null) => {
     const target = ref ? lanes.get(ref) : undefined;
     return { initiativeRef: target ? ref : null, initiativeTitle: target?.issue.title ?? null, lane: target?.lane ?? null };
   };
-  const cover = (issue: KataIssue, ref: string | null, decision = false) => {
+  const cover = (issue: KataIssue, ref: string | null, source: "decision" | "request" | "ready") => {
     const owners = new Set<string>();
     const thread = meta(issue, config.threadKey);
     if (thread) owners.add(thread);
-    const links = decision && meta(issue, "decision.links");
+    if (thread && source !== "ready") cardOwners.add(thread);
+    const links = source === "decision" && meta(issue, "decision.links");
     if (links) {
       try {
         const parsed: unknown = JSON.parse(links);
         if (!Array.isArray(parsed)) incompleteLinks = true;
         else for (const link of parsed) {
           if (link?.kind !== "thread" && link?.kind !== "thread-storage") continue;
-          if (typeof link.threadId === "string" && link.threadId.trim()) owners.add(link.threadId.trim());
-          else incompleteLinks = true;
+          if (typeof link.threadId === "string" && link.threadId.trim()) {
+            owners.add(link.threadId.trim());
+            if (link.kind === "thread") cardOwners.add(link.threadId.trim());
+          } else incompleteLinks = true;
         }
       } catch { incompleteLinks = true; }
     }
@@ -324,13 +350,13 @@ export function buildBoard(input: BoardInput) {
         decisions.push({
           id: `decision:${ref}`, ref, title: issue.title, question: message, attention: value, url: issue.web_url, ...group(initiativeRef),
         });
-        cover(issue, initiativeRef, true);
+        cover(issue, initiativeRef, "decision");
       } else {
         addFlag({
           id: `kata:${ref}`, source: "kata", signal: value, reason: message ?? `Marked ${value}.`,
           itemRef: ref, itemTitle: issue.title, itemUrl: issue.web_url, threadId: null, ...group(initiativeRef),
         });
-        if (value === "needs-human") cover(issue, initiativeRef);
+        if (value === "needs-human") cover(issue, initiativeRef, "request");
       }
     }
   }
@@ -362,7 +388,7 @@ export function buildBoard(input: BoardInput) {
       children = childCounts(show, ref);
     }
     const ready = input.ready === null ? null : (previews.get(ref) ?? []).map(task => {
-      cover(task, ref);
+      cover(task, ref, "ready");
       return { ref: task.qualified_id, title: task.title, url: task.web_url };
     });
     return {
@@ -411,12 +437,15 @@ export function buildBoard(input: BoardInput) {
   const count = (status: CoordinatorStatus[]) => now.filter(item => item.coordinator && status.includes(item.coordinator.status)).length;
   const running = count(["running"]), waiting = count(["waiting"]), failed = count(["failed"]), idle = count(["idle", "question"]);
   const unstaffed = now.filter(item => !item.coordinator).length;
+  const threadCountsPartial = input.now.truncated || incompleteLinks || unavailable.has("attention")
+    || unavailable.has("coordinators") || now.some(item => item.coordinator?.status === "missing");
   if (incompleteLinks) warnings.push("Inactive threads omitted because decision links could not be read.");
   return {
     fetchedAt: input.fetchedAt, truncated, now, next, blocked, other, decisions, requests, counters: input.counters, warnings,
     unavailable: [...unavailable],
     covered: truncated || unavailable.size || incompleteLinks || input.threadsUnavailable ? null : covered,
     summary: {
+      ...(input.nowRows ? { nowThreads: countNowThreads(input.nowRows, cardOwners, threadCountsPartial) } : {}),
       inFlight: now.length, running, waiting, failed, idle, unstaffed,
       other: now.length - running - waiting - failed - idle - unstaffed,
       blocked: blocked.length + other.length,

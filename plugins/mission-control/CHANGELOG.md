@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.1
+
+- Count distinct Now threads by their own activity. Show background work separately and include idle owners of open decisions and direct requests in waiting.
+
 ## 0.13.0
 
 - Review direct Kata requests in Needs you with Comment and confirmed Resolve through Tasks 0.8.0. Changed or unavailable requests stay read-only.

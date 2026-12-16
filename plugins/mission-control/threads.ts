@@ -63,7 +63,7 @@ export const WORKER_LIMIT = 200;
  * apply afterwards. A coordinator whose descendants could not be read is missing from the result;
  * one with more than WORKER_LIMIT of them is reported as cut off.
  */
-async function readWorkers(sdk: Sdk, coordinatorIds: string[], signal: AbortSignal): Promise<{ workers: Map<string, Workers>; cutOff: Set<string>; rows: Map<string, ThreadRow> }> {
+async function readWorkers(sdk: Sdk, coordinatorIds: string[], nowRows: Map<string, ThreadRow>, signal: AbortSignal): Promise<{ workers: Map<string, Workers>; cutOff: Set<string>; rows: Map<string, ThreadRow> }> {
   const workers = new Map<string, Workers>();
   const rows = new Map<string, ThreadRow>();
   const cutOff = new Set<string>();
@@ -91,6 +91,7 @@ async function readWorkers(sdk: Sdk, coordinatorIds: string[], signal: AbortSign
       const depth = depthBelow(row, id, rows, archived);
       if (depth === "archived") continue;
       if (depth === null) { cutOff.add(id); continue; }
+      if (!nowRows.has(childId)) nowRows.set(childId, row);
       if (row.hasPendingInteraction) state.waiting.push({ threadId: row.id, title: row.title || row.titleFallback || null });
       else if (depth <= WORKER_DEPTH && isRunning(row)) state.running += 1;
     }
@@ -122,6 +123,8 @@ export type CoordinatorReads = {
   coordinators: Map<string, Coordinator>;
   /** Independent of the single status on the coordinator chip. */
   workerWaits: Map<string, Workers["waiting"]>;
+  /** Live roots and descendants with confirmed paths, before the wider inactivity read. */
+  nowRows: Map<string, ThreadRow>;
   /** Known rows for the separate inactivity check. */
   rows: Map<string, ThreadRow>;
   /** Threads whose own state could not be read completely; their classification may be wrong. */
@@ -133,9 +136,10 @@ export type CoordinatorReads = {
 export async function readCoordinators(sdk: Sdk, threadIds: readonly string[], signal: AbortSignal): Promise<CoordinatorReads> {
   const ids = [...new Set(threadIds)];
   const rows = new Map<string, ThreadRow>();
+  const nowRows = new Map<string, ThreadRow>();
   const partial = new Set<string>();
   const workersUnread = new Set<string>();
-  if (ids.length === 0) return { coordinators: new Map(), partial, workersUnread, workerWaits: new Map(), rows };
+  if (ids.length === 0) return { coordinators: new Map(), partial, workersUnread, workerWaits: new Map(), nowRows, rows };
   for (const row of await listRows(sdk, ids, undefined, signal)) rows.set(row.id, row);
   const missing = ids.filter(id => !rows.has(id));
   // When the archived lookup fails, a thread that is still missing is unknown, not a broken link.
@@ -145,7 +149,8 @@ export async function readCoordinators(sdk: Sdk, threadIds: readonly string[], s
     for (const row of archived) rows.set(row.id, row);
   }
   const live = ids.filter(id => rows.get(id)?.archivedAt === null);
-  const { workers, cutOff, rows: workerRows } = await readWorkers(sdk, live, signal)
+  for (const id of live) nowRows.set(id, rows.get(id)!);
+  const { workers, cutOff, rows: workerRows } = await readWorkers(sdk, live, nowRows, signal)
     .catch((): Awaited<ReturnType<typeof readWorkers>> => ({ workers: new Map(), cutOff: new Set(), rows: new Map() }));
   const workerWaits = new Map<string, Workers["waiting"]>();
   for (const [id, state] of workers) if (state.waiting.length) workerWaits.set(id, state.waiting);
@@ -171,7 +176,7 @@ export async function readCoordinators(sdk: Sdk, threadIds: readonly string[], s
     }
     return [id, classifyThread(id, row, extra)] as const;
   });
-  return { coordinators: new Map(entries), partial, workersUnread, workerWaits, rows: new Map([...workerRows, ...rows]) };
+  return { coordinators: new Map(entries), partial, workersUnread, workerWaits, nowRows, rows: new Map([...workerRows, ...rows]) };
 }
 
 /** Only expand a single, known parent of all linked Now coordinators. Reuse the

@@ -277,7 +277,7 @@ export default async function plugin(bb: BbPluginApi) {
         warnings.push("Some coordinator threads or their workers could not be read completely.");
       }
       const { covered, ...board } = buildBoard({
-        ready, workerWaits: read?.workerWaits,
+        ready, nowRows: read?.nowRows, workerWaits: read?.workerWaits,
         index, config, now, next, shows, attention, carried, carriedDecisions, threads, threadsUnavailable: !read, unavailable,
         counters: { triage, decay }, fetchedAt: Date.now(),
       });

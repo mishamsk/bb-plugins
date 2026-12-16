@@ -116,9 +116,22 @@ Use Kata task view 0.8.0 or later with writes enabled and `needs-human` in
 closed task, changed request or unavailable writer leaves the dialog read-only.
 The task ref and Kata web link remain available when configured.
 
-**In flight** counts Now initiatives by coordinator state. Two initiatives
-sharing a waiting coordinator contribute two to that tally and one request
-to Needs you. Each waiting worker has its own entry even if its coordinator
+**Now threads** counts distinct live coordinators and workers across the Now
+trees already read, including hidden workers at every depth reached. Shared
+threads count once. Archived branches and unstaffed initiatives add nothing.
+The Now heading counts initiatives. Row chips describe coordinator subtrees.
+
+Only an active turn counts as running. Failure and pending bb input take
+precedence. Background work alone counts separately. Queued includes work
+waiting for dispatch, including scheduled messages, unless the idle owner
+is waiting on a card. Failed queued work counts as failed on an otherwise
+idle thread. Transitional or unrecognized
+states show as unknown. Idle owners of current Needs you cards count as waiting
+once per thread, using the configured thread key or explicit decision thread
+links. Storage links, inferred parents, Ready tasks and carried cards add no
+waits. Partial counts use confirmed rows and current card evidence only.
+
+Each waiting worker has its own entry even if its coordinator
 also needs input or failed. A coordinator that failed and has a pending
 interaction itself gets one Blocked entry with both facts. Shared threads
 appear under the first ranked relevant initiative, with a thread's own
@@ -190,8 +203,7 @@ follows the ordinary attention rules here.
 The Now row links to the coordinator in bb. A pending interaction means
 **waiting**. An idle thread's unread last reply ending in a question mark
 adds a possible-question hint only. It counts as idle and never creates an
-alert. Queued, offline, archived, missing and unknown threads count as Other
-in the In flight tally.
+alert.
 
 The coordinator counts as running during a turn, background work or work by
 a live descendant within three levels, even if the coordinator itself is
@@ -208,9 +220,10 @@ read for the coordinator.
 When part of the board cannot be read, the page says so instead of showing it
 as empty. Failed attention reads keep that value's entries from the last good
 board. When bb cannot be read at all, the coordinators keep their last known
-state for up to two cache periods (`cacheSeconds`) after that board, counted
-in the In flight tile without creating fresh alerts, and show as unknown after
-that. A coordinator read only partly, such as one whose workers could not be
+state for up to two cache periods (`cacheSeconds`) after that board without
+creating fresh alerts, then show as unknown. The thread tile is unavailable
+during a failed bb read or on older snapshots without thread counts. A
+coordinator read only partly, such as one whose workers could not be
 read, shows only what its own thread proves (its pending question, failure,
 running turn or background work) and is otherwise unknown. A partial board
 can replace the last good one when the only gaps are worker data or Ready

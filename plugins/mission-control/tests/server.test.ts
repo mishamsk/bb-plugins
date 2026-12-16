@@ -168,6 +168,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   descendantsFail = true;
   for (let attempt = 0; attempt < 2; attempt++) {
     const unread = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
+    assert.deepEqual([unread.summary.nowThreads?.total, unread.summary.nowThreads?.partial], [1, true]);
     assert.deepEqual([coordinatorOf(unread), unread.summary.running, unread.summary.idle, unread.summary.other, unread.unavailable], [["unknown", null], 0, 0, 1, ["coordinators"]]);
     assert.equal(await lastSaved(), unread.fetchedAt);
   }
@@ -188,6 +189,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.equal(await lastSaved(), known.fetchedAt);
   listFails = true;
   const carried = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
+  assert.equal(carried.summary.nowThreads, undefined);
   assert.deepEqual([coordinatorOf(carried), carried.summary.waiting, carried.requests.filter(entry => entry.source === "bb").length],
     [["waiting", "Ship on Friday?"], 1, 0]);
   // A board carrying it is cached only until then: a normal read just past the expiry builds anew.
@@ -428,6 +430,7 @@ test("shared coordinator, concurrent input, subtree coverage and strict inactivi
   const first = await refresh();
   assert.deepEqual(first.inactive.map(entry => [entry.threadId, entry.role]), [["thr_old", "coordinator"], ["thr_uncovered", "PR owner"]]);
   assert.deepEqual(first.requests.map(entry => entry.threadId), ["thr_approval", "thr_worker"]);
+  assert.deepEqual([first.summary.nowThreads?.total, first.summary.nowThreads?.waiting], [9, 3]);
   assert.deepEqual([first.summary.waiting, first.summary.needsYou, first.summary.blocked], [2, 3, 1]);
   assert.deepEqual(await harness.behavior.callRpc("badge", {}), { count: 4 });
   failing = true;
@@ -446,6 +449,7 @@ test("shared coordinator, concurrent input, subtree coverage and strict inactivi
   // With input resolved, a request without an owner covers the coordinator, never its PR owners.
   await harness.behavior.setSettings({ attentionValues: "needs-human", kataEnv: "FAKE_SHARED=1;FAKE_READY=empty" });
   const human = await refresh();
+  assert.equal(human.summary.nowThreads?.waiting, 0);
   assert.deepEqual(human.requests.map(row => row.itemRef), ["acme#request"]);
   assert.deepEqual(human.inactive.map(row => row.threadId).sort(), ["thr_approval", "thr_linked", "thr_old", "thr_ready", "thr_uncovered"]);
   for (missing of ["thr_old", "thr_archived"]) assert.deepEqual((await refresh()).inactive, []);
