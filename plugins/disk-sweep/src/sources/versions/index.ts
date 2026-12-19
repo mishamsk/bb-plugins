@@ -59,7 +59,7 @@ export const versionsSource: HostSource = {
         id: itemId("versions", key), source: "versions", key, group: row.product,
         label: labels[row.product] + kind + " " + (row.version ?? row.name),
         detail: row.version ? row.name : row.channel, paths: row.paths,
-        allocatedBytes: null, gain: { kind: "unknown", bytes: null }, provenance: [row.provenance],
+        allocatedBytes: null, gain: { kind: "exact", bytes: null }, provenance: [row.provenance],
         disabledReason: reason, threads: [], notes: reason ? [] : ["Newer installed release " + newest!.name],
         actions: reason ? [] : [{ id: "remove", label: "Remove older release", mode: "apply", extraConfirm: null, disabledReason: null }],
       };

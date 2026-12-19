@@ -11,7 +11,7 @@ import { join } from "node:path";
 import type { HostScan, SizeResult } from "../shared/contract.ts";
 import { digestOperation, sealOperation } from "../shared/digest.ts";
 import {
-  itemSchema, operationId, toolIdSchema, type Item, type Operation, type Outcome, type Refusal, type SourceStatus, type Step, type ToolStatus,
+  fillGain, itemSchema, operationId, toolIdSchema, type Item, type Operation, type Outcome, type Refusal, type SourceStatus, type Step, type ToolStatus,
 } from "../shared/model.ts";
 import { limits, type ResolvedMachine } from "../shared/settings.ts";
 import type { HostContext, HostSource, Runner } from "../shared/source.ts";
@@ -98,14 +98,12 @@ export class HostService {
     return { ctx, tools, shell, measure, seed };
   }
 
-  /** Fill sizes a source left empty: allocated bytes from its paths, and `exact`/`about` gains without bytes. */
+  /** Fill sizes a source left empty: allocated bytes from its paths, and gains without bytes (see `fillGain`). */
   private async fill(item: Item, ctx: HostContext, carry?: Item): Promise<Item> {
     let allocatedBytes = item.allocatedBytes;
     if (allocatedBytes === null && carry?.allocatedBytes != null && JSON.stringify(carry.paths) === JSON.stringify(item.paths)) allocatedBytes = carry.allocatedBytes;
     if (allocatedBytes === null && item.paths.length > 0) allocatedBytes = sum([...(await ctx.size(item.paths)).values()].map(result => result.bytes));
-    const gain = item.gain.bytes === null && (item.gain.kind === "exact" || item.gain.kind === "about") && allocatedBytes !== null
-      ? { kind: item.gain.kind, bytes: allocatedBytes } : item.gain;
-    return { ...item, allocatedBytes, gain };
+    return { ...item, allocatedBytes, gain: fillGain(item.gain, allocatedBytes) };
   }
 
   async probe(machine: ResolvedMachine, signal: AbortSignal) {
@@ -211,7 +209,7 @@ export class HostService {
     if (!result.ok) return result;
     const problem = await this.validate(result.operation, fresh, target.actionId, session);
     if (problem) return refuse("unsupported", `Refused: ${problem}`);
-    const operation = sealOperation(result.operation);
+    const operation = sealOperation({ ...result.operation, gain: fillGain(result.operation.gain, fresh.allocatedBytes) });
     if (offer.mode === "preview") return refuse("preview-only", `Preview only. ${operation.effects} ${describeSteps(operation.steps)}`);
     return { ok: true, operation };
   }

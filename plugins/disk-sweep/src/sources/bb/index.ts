@@ -5,9 +5,8 @@
  *   decisions (`pendingItems` / `resolvePendingItem` via `ctx.callPluginRpc`).
  * - Thread storage (`storage.ts`): direct children of the host's thread storage root matched to
  *   threads by id, cleared through Storage & retention's `clearThread`.
- * - Archived shortcuts for the page (`scopes.ts`).
+ * The page's archived shortcuts live in ui/logic.ts.
  * See src/shared/source.ts.
  */
 export { worktreesSource, worktreeGroup, gtPendingGroup } from "./worktrees.ts";
 export { threadStorageSource, storageGroup } from "./storage.ts";
-export { archivedSelection, type ArchivedScope, type ScopeSelection } from "./scopes.ts";

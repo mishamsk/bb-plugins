@@ -142,7 +142,8 @@ function environmentRow(environment: BbEnvironment, links: readonly EnvironmentL
       id: itemId(source, environment.id), source, key: environment.id, group: worktreeGroup,
       label: environment.name ?? environment.branchName ?? path,
       detail: `${branch} · ${path}`,
-      paths: [path], allocatedBytes: null, gain: { kind: "unknown", bytes: null },
+      // Lead fills the bytes from the measured size; removal frees about that much (up to, under gt Worktrees).
+      paths: [path], allocatedBytes: null, gain: { kind: gt ? "upTo" : "about", bytes: null },
       provenance: [`bb environments on this machine (provider ${environment.environmentProviderId ?? "built-in"})`],
       actions,
       disabledReason: actions.every(action => action.disabledReason) ? actions[0]!.disabledReason : null,

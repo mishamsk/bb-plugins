@@ -46,7 +46,7 @@ function ArchivedShortcuts({ report, selection, disabled, onShortcut }: { report
   return <Panel className="space-y-3 p-4 @min-[40rem]:p-5" labelledBy="disk-sweep-archived">
     <div className="space-y-1">
       <h2 id="disk-sweep-archived" className="text-base font-semibold text-foreground">Archived threads</h2>
-      <p className="text-xs text-muted-foreground">Select rows whose linked threads are all archived. Each shortcut replaces only the archived part of the selection; one scope never selects the other.</p>
+      <p className="text-xs text-muted-foreground">Select rows whose linked threads are all archived, to remove worktrees or clear thread storage. Recover and gt Worktrees decisions are never picked. Each shortcut replaces only the archived part of the selection; one scope never selects the other.</p>
     </div>
     <div role="group" aria-label="Archived shortcut" className="flex flex-wrap gap-2">
       {options.map(option => <Button key={option.key} variant="outline" size="sm" aria-pressed={active === option.key}

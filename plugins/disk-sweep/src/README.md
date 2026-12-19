@@ -14,7 +14,7 @@
 | `src/sources/caches/` | A | `cachesSource`: npm, pnpm, uv, ccache, Go, Docker build cache, brew, mise |
 | `src/sources/versions/` | A | `versionsSource`: old Codex, VS Code server, Zed server releases |
 | `src/sources/bb/` | B | `worktreesSource`, `threadStorageSource`; gt Worktrees pending items |
-| `app.tsx`, `ui/` | C | The page, through `uiContract` only |
+| `app.tsx`, `ui/` | C | The page, through `uiContract` only; selection, Select all and the archived shortcuts in `ui/logic.ts` |
 | `tests/fakes.ts` | lead | Fake tools, host and server contexts, fixture roots |
 
 Each owner edits only their paths and adds their own `tests/<area>.test.ts`. Changes to `src/shared/` go through the lead.
@@ -27,7 +27,7 @@ Each owner edits only their paths and adds their own `tests/<area>.test.ts`. Cha
 
 ## Rules for sources
 
-- **Sizes.** Leave `allocatedBytes` null to have lead measure the item's `paths` (host) or take the size from the host scan (server). Set `gain` to `{ kind: "exact" | "about", bytes: null }` to have lead fill bytes from `allocatedBytes`; `unknown` stays unknown. In `plan`, the item already carries the filled sizes.
+- **Sizes.** Leave `allocatedBytes` null to have lead measure the item's `paths` (host) or take the size from the host scan (server). Set `gain` (on the item or the planned operation) to `{ kind: "exact" | "about" | "upTo", bytes: null }` to have lead fill bytes from the item's `allocatedBytes` (`fillGain` in model.ts); `unknown` stays unknown. In `plan`, the item already carries the filled sizes.
 - **Digest.** It covers everything the user approves except `gain`, so a size that drifts or is missing at apply never counts as a change. Put what must not change in `fingerprint` and `steps`.
 - **Neutral folder.** `ctx.neutralCwd` is a stable private folder (`<plugin data>/neutral`), the same for the dry run and apply, so commands that use it digest identically.
 - **Host checks.** A host operation may only run resolved tools (argv starting with a resolved launcher), from the neutral folder or inside the item's paths, and remove paths inside the item's paths and strictly inside the step root. Server sources may not use command steps.

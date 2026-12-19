@@ -40,11 +40,17 @@ test("archived shortcuts replace only the archived selection and never cross sco
   const blockedTree = item("worktrees", "tree-c", { threads: [thread("t5", true)], disabledReason: "Dirty checkout" });
   const pending = item("worktrees", "kept-1", { group: "gt-pending", threads: [thread("t6", true)] });
   const storage = item("thread-storage", "t1", { threads: [{ ...thread("t1", true), relation: "storage" }],
-    actions: [{ id: "remove", label: "Remove saved files", mode: "apply", extraConfirm: "Saved files may be the only copy", disabledReason: null }] });
+    actions: [{ id: "clear", label: "Clear thread storage", mode: "apply", extraConfirm: "Saved files may be the only copy", disabledReason: null }] });
+  const failedTree = item("worktrees", "tree-d", { threads: [thread("t7", true)], actions: [
+    { id: "remove", label: "Remove worktree", mode: "apply", extraConfirm: null, disabledReason: "Its last removal failed and needs recovery; use Recover." },
+    { id: "recover", label: "Recover failed removal", mode: "apply", extraConfirm: "I inspected the failed removal.", disabledReason: null },
+  ] });
   const cache = item("caches", "npm");
-  const scan = report([cache, archivedTree, liveTree, blockedTree, pending, storage]);
+  const scan = report([cache, archivedTree, liveTree, blockedTree, pending, storage, failedTree]);
 
-  assert.deepEqual(archivedCounts(scan), { worktree: { eligible: 1, blocked: 1 }, storage: { eligible: 1, blocked: 0 } });
+  assert.deepEqual(archivedCounts(scan), { worktree: { eligible: 1, blocked: 2 }, storage: { eligible: 1, blocked: 0 } });
+  assert.equal(toggleItem(new Map(), failedTree, true).size, 0, "recovery is chosen only by name");
+  assert.equal(selectAll(new Map(), scan.items).has(failedTree.id), false, "recovery is never bulk-selected");
   assert.deepEqual(sections(scan).find(section => section.id === "worktrees")?.groups.map(group => group.group), ["gt-pending", "worktree"]);
 
   const manual = toggleItem(toggleItem(new Map(), cache, true), liveTree, true);

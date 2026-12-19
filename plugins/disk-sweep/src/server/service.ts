@@ -11,7 +11,7 @@ import { z } from "zod";
 import { hostContract, hostSignals } from "../shared/contract.ts";
 import { digestOperation, sealOperation } from "../shared/digest.ts";
 import {
-  itemSchema, operationId, reportSchema, type Item, type Machine, type MachineState, type Operation, type Outcome, type Refusal,
+  fillGain, itemSchema, operationId, reportSchema, type Item, type Machine, type MachineState, type Operation, type Outcome, type Refusal,
   type Report, type ReviewedPlan, type Run, type Selection, type SourceStatus,
 } from "../shared/model.ts";
 import { limits, resolveMachine, type ResolvedMachine } from "../shared/settings.ts";
@@ -56,13 +56,11 @@ export class UserError extends Error {}
 
 /**
  * Sizes a source left empty: allocated bytes carried from the reviewed report item when the paths
- * are the same, and an `exact`/`about` gain without bytes taken from the allocated bytes.
+ * are the same, and a gain without bytes taken from them (see `fillGain`).
  */
 export function fillSizes(item: Item, carry?: Item): Item {
   const allocatedBytes = item.allocatedBytes ?? (carry && JSON.stringify(carry.paths) === JSON.stringify(item.paths) ? carry.allocatedBytes : null);
-  const gain = item.gain.bytes === null && (item.gain.kind === "exact" || item.gain.kind === "about") && allocatedBytes !== null
-    ? { kind: item.gain.kind, bytes: allocatedBytes } : item.gain;
-  return { ...item, allocatedBytes, gain };
+  return { ...item, allocatedBytes, gain: fillGain(item.gain, allocatedBytes) };
 }
 
 export class ServerService {
@@ -261,7 +259,7 @@ export class ServerService {
         return refuse("unsupported", "Refused: a removal is outside the item");
       }
     }
-    const sealed = sealOperation(operation);
+    const sealed = sealOperation({ ...operation, gain: fillGain(operation.gain, fresh.allocatedBytes) });
     if (offer.mode === "preview") return refuse("preview-only", `Preview only. ${sealed.effects}`);
     return { ok: true, operation: sealed };
   }

@@ -71,7 +71,7 @@ export type SectionId = Exclude<SourceId, "snapshots">;
 
 export const sectionOrder: readonly { id: SectionId; title: string; blurb: string }[] = [
   { id: "caches", title: "Tool caches", blurb: "Caches the tools on this machine report for themselves. Each action is the tool's own cleanup command or an exact list of paths." },
-  { id: "versions", title: "Old tool versions", blurb: "Older CLI and server releases. The current release stays." },
+  { id: "versions", title: "Old tool versions", blurb: "Older CLI and server releases. The current, newest and running releases stay." },
   { id: "worktrees", title: "Worktrees", blurb: "bb worktrees with every linked thread, and worktrees gt Worktrees kept for a decision." },
   { id: "thread-storage", title: "Thread storage", blurb: "Saved files of each thread. They may be the only copy; the conversation stays." },
   { id: "trash", title: "Trash", blurb: "Files already in the Trash." },
@@ -117,9 +117,12 @@ export type SelectionMap = ReadonlyMap<string, string>;
 export const enabledActions = (item: Item): ActionOffer[] => item.disabledReason === null ? item.actions.filter(action => action.disabledReason === null) : [];
 export const isSelectable = (item: Item) => enabledActions(item).length > 0;
 
-/** The action a checkbox or bulk shortcut picks: the first enabled apply action, else the first enabled preview. */
+/** Actions taken only when chosen by name, never by a checkbox default or a bulk shortcut. */
+export const explicitOnlyActions: ReadonlySet<string> = new Set(["recover"]);
+
+/** The action a checkbox or bulk shortcut picks: the first enabled apply action, else the first enabled preview; never an explicit-only one. */
 export function defaultAction(item: Item): ActionOffer | null {
-  const actions = enabledActions(item);
+  const actions = enabledActions(item).filter(action => !explicitOnlyActions.has(action.id));
   return actions.find(action => action.mode === "apply") ?? actions[0] ?? null;
 }
 
@@ -189,10 +192,14 @@ export function archivedScope(item: Item): ArchivedScope | null {
 /** Every linked thread is archived. An item without any thread link is never "archived". */
 export const allThreadsArchived = (item: Item) => item.threads.length > 0 && item.threads.every(thread => thread.archived);
 
-/** The apply action an archived shortcut picks, or null when the row is not eligible. */
+/** The only action each archived shortcut takes: removing a worktree, or clearing thread storage. */
+const archivedActionIds: Record<ArchivedScope, string> = { worktree: "remove", storage: "clear" };
+
+/** The action an archived shortcut picks, or null when the row is not eligible. Recovery and gt decisions are never picked. */
 export function archivedAction(item: Item): ActionOffer | null {
-  if (!allThreadsArchived(item)) return null;
-  return enabledActions(item).find(action => action.mode === "apply") ?? null;
+  const scope = archivedScope(item);
+  if (!scope || !allThreadsArchived(item)) return null;
+  return enabledActions(item).find(action => action.id === archivedActionIds[scope] && action.mode === "apply") ?? null;
 }
 
 export type ScopeCounts = { eligible: number; blocked: number };

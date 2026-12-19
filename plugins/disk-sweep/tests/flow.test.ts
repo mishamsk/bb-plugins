@@ -4,10 +4,11 @@
  */
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { lstat, mkdir, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import plugin from "../server.ts";
+import { hostSources } from "../src/host/registry.ts";
 import { HostService } from "../src/host/service.ts";
 import { hostContract } from "../src/shared/contract.ts";
 import { sealOperation } from "../src/shared/digest.ts";
@@ -225,4 +226,75 @@ test("the command line only scans, and prints a bounded report", async t => {
   const unknown = await fake.harness.runCli(["clean"]);
   assert.notEqual(unknown.exitCode, 0);
   assert.deepEqual(await fake.harness.callRpc("machines", null), { machines: [{ id: "host-fixture", name: "fixture-box", connected: true, platform: "linux" }] });
+});
+
+test("the real cache and version sources go from scan to apply on a synthetic home", async t => {
+  const { root: raw, cleanup } = await fixtureRoot();
+  t.after(cleanup);
+  const root = await realpath(raw);
+  const home = join(root, "home");
+  // Codex releases: 0.8.0 is current, 0.10.0 newest, 0.9.0 removable.
+  const releases = join(home, ".codex/packages/standalone/releases");
+  const target = "aarch64-apple-darwin";
+  for (const version of ["0.8.0", "0.9.0", "0.10.0"]) {
+    const path = join(releases, `${version}-${target}`);
+    await mkdir(join(path, "bin"), { recursive: true });
+    await writeFile(join(path, "bin/codex"), "x".repeat(2000), { mode: 0o755 });
+    await writeFile(join(path, "codex-package.json"), JSON.stringify({ version, target, entrypoint: "bin/codex" }));
+  }
+  await symlink(`releases/0.8.0-${target}`, join(releases, "../current"));
+  const npmRoot = join(home, ".npm");
+  await mkdir(join(npmRoot, "_cacache"), { recursive: true });
+  await writeFile(join(npmRoot, "_cacache/blob"), "y".repeat(700));
+  const tools = join(root, "tools");
+  const binaries = { dust: [await placeholderTool(tools, "dust")], dysk: [await placeholderTool(tools, "dysk")], npm: [await placeholderTool(tools, "npm")] };
+  const fixture = fixtureRunner({ other: argv => {
+    if (argv[0] !== binaries.npm[0]) return undefined;
+    if (argv.slice(1, 4).join(" ") === "config get cache") return { stdout: `${npmRoot}\n` };
+    if (argv.slice(1, 3).join(" ") === "cache clean") return { stdout: "" };
+    return undefined;
+  } });
+  const dataDir = join(root, "plugin-data");
+  const hostDeps = { runner: fixture.runner, sources: hostSources, dataDir, home, platform: "darwin" as const, workerEnv: { PATH: "" }, loginShell: null, now: () => Date.now() };
+  const hosts = { current: new HostService(hostDeps) };
+  const machines = JSON.stringify({ "*": { shell: "none", binaries } });
+  const fake = createFakePluginHost({
+    pluginId: "disk-sweep", experimental_hostEntry: true, settings: { machines, scanTimeoutMinutes: 5 },
+    sdk: { hosts: { list: async () => [{ id: "host-fixture", name: "fixture-mac", status: "connected", lifecycle: { phase: "active" }, os: { family: "macos" } }] } } as never,
+    experimental_callHostRpc: async ({ method, input, signal }) => {
+      const spec = hostContract[method as keyof typeof hostContract];
+      const parsed = spec.input.parse(input) as never;
+      const live = signal ?? new AbortController().signal;
+      const service = hosts.current as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const result = method === "volume" ? service.volume!((parsed as { machine: unknown }).machine, live)
+        : method === "scan" ? service.scan!(parsed, live, () => {}) : service[method]!(parsed, live);
+      return spec.output.parse(await result);
+    },
+  });
+  t.after(() => fake.harness.lifecycle.dispose());
+  const service = new ServerService({
+    host: createHostClient(fake.bb), sources: [], sdk: fake.bb.sdk, settings: async () => ({ machines, scanTimeoutMinutes: 5 }),
+    storeDir: () => join(root, "store"), publish: () => {}, log: () => {}, now: () => Date.now(),
+  });
+
+  const report = await service.scanNow("fixture-mac");
+  const release = report.items.find(item => item.source === "versions" && item.actions.length > 0)!;
+  assert.deepEqual([release.paths, release.gain.kind, release.gain.bytes !== null && release.gain.bytes > 0], [[join(releases, `0.9.0-${target}`)], "exact", true]);
+  const npm = report.items.find(item => item.id === "caches:npm")!;
+  assert.deepEqual([npm.allocatedBytes, npm.gain], [700, { kind: "exact", bytes: 700 }]);
+  // No other cache tool is on this machine, so none is shown; snapshots were not readable here.
+  assert.deepEqual(report.items.filter(item => item.source === "caches").map(item => item.key), ["npm"]);
+  assert.equal(report.snapshots.state, "error");
+
+  const plan = await service.dryRun("host-fixture", report.scanId, [{ itemId: release.id, actionId: "remove" }, { itemId: npm.id, actionId: "clean" }]);
+  assert.deepEqual(plan.refused, []);
+  assert.deepEqual(plan.operations.map(operation => operation.gain.bytes !== null), [true, true]);
+  const clean = plan.operations.find(operation => operation.source === "caches")!.steps[0]!;
+  assert.ok(clean.type === "command" && clean.command.cwd === join(dataDir, "neutral"));
+
+  hosts.current = new HostService(hostDeps);
+  const run = await (await service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 2, acknowledged: [] })).done;
+  assert.deepEqual(run.outcomes.map(outcome => outcome.status), ["done", "done"]);
+  assert.deepEqual((await readdir(releases)).sort(), [`0.10.0-${target}`, `0.8.0-${target}`]);
+  assert.ok(fixture.calls.some(argv => argv[0] === binaries.npm[0] && argv[1] === "cache" && argv[2] === "clean"));
 });

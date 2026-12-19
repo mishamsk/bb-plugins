@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { archivedSelection, threadStorageSource, worktreesSource } from "../src/sources/bb/index.ts";
+import { threadStorageSource, worktreesSource } from "../src/sources/bb/index.ts";
+import { applyArchivedShortcut, archivedCounts } from "../ui/logic.ts";
+import type { Report } from "../src/shared/model.ts";
 import type { Item } from "../src/shared/model.ts";
 import { sealOperation } from "../src/shared/digest.ts";
 import { fakeServerContext } from "./fakes.ts";
@@ -182,12 +184,14 @@ test("thread storage refuses a clear that bb would aim at another machine or fol
   }
 });
 
-test("archived shortcuts select worktrees, storage or both and list what they leave out", async () => {
+test("the page's archived shortcuts pick worktrees, storage or both from real rows, never gt decisions", async () => {
   const { ctx } = fakeBb();
   const items = [...(await worktreesSource.inventory(ctx)).items, ...(await threadStorageSource.inventory(ctx)).items];
-  const worktrees = archivedSelection(items, "worktrees");
-  assert.deepEqual(worktrees.selections, [{ itemId: "worktrees:env-a", actionId: "remove" }, { itemId: "worktrees:env-gt", actionId: "remove" }]);
-  assert.deepEqual(worktrees.blocked.map(entry => entry.itemId), ["worktrees:env-dirty", "worktrees:env-detached"]);
-  assert.deepEqual(archivedSelection(items, "storage").selections, [{ itemId: "thread-storage:thr-a", actionId: "clear" }]);
-  assert.equal(archivedSelection(items, "both").selections.length, 3);
+  const report = { items } as Report;
+  const pick = (shortcut: "worktrees" | "storage" | "both") => [...applyArchivedShortcut(new Map(), report, shortcut)].sort();
+  assert.deepEqual(pick("worktrees"), [["worktrees:env-a", "remove"], ["worktrees:env-gt", "remove"]]);
+  assert.equal(archivedCounts(report).worktree.blocked, 2);
+  assert.deepEqual(pick("storage"), [["thread-storage:thr-a", "clear"]]);
+  assert.equal(pick("both").length, 3);
+  assert.ok(!pick("both").some(([id]) => id.startsWith("worktrees:gt:")));
 });

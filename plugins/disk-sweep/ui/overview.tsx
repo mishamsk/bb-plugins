@@ -56,7 +56,7 @@ function VolumePanel({ report }: { report: Report }) {
         <Stat label="Used" value={formatBytes(volume.usedBytes)} hint={`of ${formatBytes(volume.totalBytes)}`} />
         <Stat label="Available" value={formatBytes(volume.availableBytes)} hint="To this user, as dysk reports it" />
         <Stat label="Trash" value={trash.length === 0 ? "Not read" : trashTotal.unmeasured === trash.length ? "Unknown" : formatBytes(trashTotal.bytes)}
-          hint={trash.length === 0 ? "No Trash was reported" : trashTotal.unmeasured > 0 ? `${trashTotal.unmeasured} unreadable, not counted` : "Select it below to empty"} />
+          hint={trash.length === 0 ? "No Trash was reported" : trashTotal.unmeasured > 0 ? `${trashTotal.unmeasured} unreadable, not counted` : "Report only. Empty it in Finder or your file manager"} />
         <SnapshotStat snapshots={snapshots} />
       </div>
     </> : <p className="text-sm text-muted-foreground">dysk could not read the volume holding the home folder.</p>}
