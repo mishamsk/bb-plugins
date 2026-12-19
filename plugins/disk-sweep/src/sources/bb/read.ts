@@ -5,7 +5,7 @@
  */
 import { z } from "zod";
 import type { ThreadLink } from "../../shared/model.ts";
-import type { ServerContext } from "../../shared/source.ts";
+import type { HostReads, ServerContext } from "../../shared/source.ts";
 
 type Sdk = ServerContext["sdk"];
 export type BbThread = Awaited<ReturnType<Sdk["threads"]["list"]>>[number];
@@ -17,8 +17,6 @@ export const storagePluginId = "bb--storage-retention";
 
 const pageSize = 200;
 const maxPages = 250;
-/** Dry run and apply read the same state several times in a row; reuse it this long. */
-const cacheMs = 5000;
 
 /** A thread that is starting, working, stopping or has a queued turn waiting. */
 export function busyStatus(thread: BbThread): string | null {
@@ -85,20 +83,23 @@ export type BbState = {
   gt: { items: GtPending[]; error: string | null };
 };
 
-const cache = new WeakMap<object, { at: number; state: Promise<BbState> }>();
+/**
+ * One read per request context and machine: a scan or a dry run reuses it across its items.
+ * `fresh` always reads again; execute uses it right before every change.
+ */
+const cache = new WeakMap<ServerContext, { hostId: string; state: Promise<BbState> }>();
 
-/** One cached read per SDK for a few seconds, so a scan or apply reads bb once. */
-export function readState(ctx: ServerContext): Promise<BbState> {
-  const hit = cache.get(ctx.sdk);
-  if (hit && ctx.now() - hit.at < cacheMs) return hit.state;
+export function readState(ctx: ServerContext, fresh = false): Promise<BbState> {
+  const hit = cache.get(ctx);
+  if (!fresh && hit && hit.hostId === ctx.hostId) return hit.state;
   const state = loadState(ctx);
-  cache.set(ctx.sdk, { at: ctx.now(), state });
-  state.catch(() => cache.delete(ctx.sdk));
+  cache.set(ctx, { hostId: ctx.hostId, state });
+  state.catch(() => { if (cache.get(ctx)?.state === state) cache.delete(ctx); });
   return state;
 }
 
-/** Drop the cached read after something changed. */
-export function forgetState(ctx: ServerContext) { cache.delete(ctx.sdk); }
+/** Drop the request's read after something changed. */
+export function forgetState(ctx: ServerContext) { cache.delete(ctx); }
 
 async function pageAll<T>(read: (offset: number) => Promise<T[]>): Promise<{ rows: T[]; complete: boolean }> {
   const rows: T[] = [];
@@ -137,7 +138,7 @@ async function loadState(ctx: ServerContext): Promise<BbState> {
   const unique = new Map(environments.rows.map(environment => [environment.id, environment]));
   return {
     threads, threadsComplete: live.complete && archived.complete,
-    environments: [...unique.values()].filter(environment => environment.status !== "destroyed"),
+    environments: [...unique.values()].filter(environment => environment.status !== "destroyed" && environment.hostId === ctx.hostId),
     environmentsComplete: environments.complete,
     links, gt,
   };
@@ -156,29 +157,51 @@ async function readGtPending(ctx: ServerContext): Promise<BbState["gt"]> {
   }
 }
 
-/** Git status of environments through bb's Git plugin (`status`, keyed by environment id). */
-export async function readGit(ctx: ServerContext, environmentIds: readonly string[]): Promise<Map<string, GitState>> {
+function gitState(row: unknown, failure: string | null): GitState {
+  const parsed = gitAvailableSchema.safeParse(row);
+  if (!parsed.success) {
+    const outcome = row as { outcome?: unknown; message?: unknown } | undefined;
+    return { state: "unknown", message: failure ?? (typeof outcome?.message === "string" ? outcome.message : `git status is ${typeof outcome?.outcome === "string" ? outcome.outcome : "unavailable"}`) };
+  }
+  const tree = parsed.data.workspace.workingTree;
+  const detached = parsed.data.workspace.checkout?.kind !== "branch";
+  const unmerged = tree.state === "committed_unmerged" || tree.state === "dirty_and_committed_unmerged";
+  const dirty = tree.hasUncommittedChanges || tree.fileCount > 0 || tree.state === "untracked" || tree.state.startsWith("dirty");
+  return dirty ? { state: "dirty", files: tree.fileCount, unmerged, detached } : { state: "clean", unmerged, detached };
+}
+
+/**
+ * Git status of environments through bb's Git plugin. `list` uses the keyed `status` read, which
+ * bb may answer from a few seconds' cache; `fresh` asks `workspaceStatus` per environment and is
+ * what dry runs and changes rely on.
+ */
+export async function readGit(ctx: ServerContext, environmentIds: readonly string[], mode: "list" | "fresh"): Promise<Map<string, GitState>> {
   const result = new Map<string, GitState>();
+  if (mode === "fresh") {
+    for (const environmentId of environmentIds) {
+      try { result.set(environmentId, gitState(await ctx.callPluginRpc(gitPluginId, "workspaceStatus", { environmentId }), null)); } catch (error) { result.set(environmentId, gitState(undefined, message(error))); }
+    }
+    return result;
+  }
   for (let start = 0; start < environmentIds.length; start += 200) {
     const keys = environmentIds.slice(start, start + 200);
     let rows: Record<string, unknown> = {};
     let failure: string | null = null;
     try { rows = gitStatusSchema.parse(await ctx.callPluginRpc(gitPluginId, "status", { keys })); } catch (error) { failure = message(error); }
-    for (const key of keys) {
-      const parsed = gitAvailableSchema.safeParse(rows[key]);
-      if (!parsed.success) {
-        const outcome = (rows[key] as { outcome?: unknown; message?: unknown } | undefined);
-        result.set(key, { state: "unknown", message: failure ?? (typeof outcome?.message === "string" ? outcome.message : `git status is ${typeof outcome?.outcome === "string" ? outcome.outcome : "unavailable"}`) });
-        continue;
-      }
-      const tree = parsed.data.workspace.workingTree;
-      const detached = parsed.data.workspace.checkout?.kind !== "branch";
-      const unmerged = tree.state === "committed_unmerged" || tree.state === "dirty_and_committed_unmerged";
-      const dirty = tree.hasUncommittedChanges || tree.fileCount > 0 || tree.state === "untracked" || tree.state.startsWith("dirty");
-      result.set(key, dirty ? { state: "dirty", files: tree.fileCount, unmerged, detached } : { state: "clean", unmerged, detached });
-    }
+    for (const key of keys) result.set(key, gitState(rows[key], failure));
   }
   return result;
+}
+
+/**
+ * The branch checked out at a path on the chosen machine, from the host worker. Until the lead's
+ * host reads provide `worktreeBranch`, Disk Sweep cannot confirm a checkout and refuses to delete it.
+ */
+type BranchReads = HostReads & { worktreeBranch?(path: string): Promise<string | null> };
+export async function checkoutBranch(ctx: ServerContext, path: string): Promise<{ branch: string | null } | { error: string }> {
+  const reads = ctx.host as BranchReads;
+  if (!reads.worktreeBranch) return { error: "this Disk Sweep host cannot read a checkout's branch yet" };
+  try { return { branch: await reads.worktreeBranch(path) }; } catch (error) { return { error: message(error) }; }
 }
 
 export function message(error: unknown) { return error instanceof Error ? error.message : String(error); }
@@ -189,4 +212,9 @@ export function outputText(value: unknown, limit = 2000) {
   return text.length > limit ? `${text.slice(0, limit)}…` : text;
 }
 
-export const isGtProvider = (providerId: string | null) => providerId !== null && (providerId === "gt-worktree" || providerId.endsWith(":gt-worktree"));
+/** Worktree providers whose removal Disk Sweep knows and describes; others are not offered. */
+export type ProviderKind = "built-in" | "gt";
+export function providerKind(providerId: string | null): ProviderKind | null {
+  const id = providerId?.slice(providerId.lastIndexOf(":") + 1) ?? null;
+  return id === "git-worktree" ? "built-in" : id === "gt-worktree" ? "gt" : null;
+}

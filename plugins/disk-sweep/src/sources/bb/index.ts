@@ -8,5 +8,5 @@
  * The page's archived shortcuts live in ui/logic.ts.
  * See src/shared/source.ts.
  */
-export { worktreesSource, worktreeGroup, gtPendingGroup } from "./worktrees.ts";
+export { worktreesSource, worktreeGroup, heldWorktreeGroup, gtPendingGroup } from "./worktrees.ts";
 export { threadStorageSource, storageGroup } from "./storage.ts";

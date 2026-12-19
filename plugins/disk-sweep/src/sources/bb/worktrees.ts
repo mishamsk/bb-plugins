@@ -1,40 +1,49 @@
 /**
  * Owner: B. Worktrees on the chosen machine, server side.
  *
- * - `worktree` rows: every non-destroyed worktree environment bb lists for the machine, with every
- *   thread that runs in it (`primary`) or links it (`attached`), archived and hidden included.
- *   `remove` asks bb to delete the environment (`environments.delete`), which runs the provider's
- *   normal teardown; `recover` acknowledges a failed teardown (`environments.experimental_cleanup`
- *   with `recover`). Live or busy threads, holds, unmanaged worktrees and, outside gt Worktrees,
- *   uncommitted or untracked files block removal. gt Worktrees keeps such worktrees itself.
+ * - `worktree` rows (`worktree-held` for ones you created to keep, never bulk-selected): every
+ *   non-destroyed worktree environment bb lists for the machine, with every thread that runs in it
+ *   (`primary`) or links it (`attached`), archived and hidden included. `remove` asks bb to delete
+ *   the environment (`environments.delete`), which runs bb's teardown and the provider's removal;
+ *   `recover` retries a failed teardown (`environments.experimental_cleanup` with `recover`) under
+ *   the same safeguards. Only the built-in Worktree and gt Worktree providers are offered.
  * - `gt-pending` rows: gt Worktrees' manual decisions for this machine (`pendingItems`), with the
- *   exact actions gt offers for each, applied through `resolvePendingItem`.
+ *   exact actions gt offers, applied through `resolvePendingItem`. Deleting a kept worktree needs
+ *   its path unused by any environment, its thread not live and its checkout still on its branch.
  *
- * No step deletes files directly; every change goes through bb or gt Worktrees.
+ * No step deletes files directly. `execute` reads bb again, re-derives the operation, compares it
+ * and checks the machine right before each call.
  */
+import { canonicalJson } from "../../shared/digest.ts";
 import { itemId, operationId, type ActionOffer, type DraftOperation, type Estimate, type Item, type Operation, type Refusal } from "../../shared/model.ts";
 import type { PlanResult, PlanTarget, Scope, ServerContext, ServerSource, SourceInventory } from "../../shared/source.ts";
 import {
-  busyStatus, forgetState, gtPluginId, gtResolveSchema, isGtProvider, message, outputText, readGit, readState, threadLink, threadNotes, threadTitle,
-  type BbEnvironment, type BbState, type BbThread, type EnvironmentLink, type GitState, type GtAction, type GtPending,
+  busyStatus, checkoutBranch, forgetState, gtPluginId, gtResolveSchema, message, outputText, providerKind, readGit, readState, threadLink, threadNotes, threadTitle,
+  type BbEnvironment, type BbState, type BbThread, type EnvironmentLink, type GitState, type GtAction, type GtPending, type ProviderKind,
 } from "./read.ts";
 
 const source = "worktrees" as const;
 export const worktreeGroup = "worktree";
+/** Worktrees you created to keep (`heldBy: "user"`): listed and removable one by one, never in bulk. */
+export const heldWorktreeGroup = "worktree-held";
 export const gtPendingGroup = "gt-pending";
 const gtKeyPrefix = "gt:";
 
 type Block = { status: Refusal["status"]; reason: string };
-type Offer = { offer: ActionOffer; block: Block | null; draft: () => Omit<DraftOperation, "id" | "itemId" | "source" | "actionId" | "gain"> & { gain: (item: Item) => Estimate } };
+type Draft = Omit<DraftOperation, "id" | "itemId" | "source" | "actionId" | "gain"> & { gain: (item: Item) => Estimate };
+type Offer = { offer: ActionOffer; block: Block | null; draft: () => Draft };
 type Row = { item: Item; offers: Map<string, Offer> };
+type CheckoutState = { branch: string | null } | { error: string };
 
 const isWorktree = (environment: BbEnvironment) => environment.path !== null
   && (environment.isWorktree || environment.workspaceProvisionType === "managed-worktree");
+const trim = (path: string) => path.length > 1 ? path.replace(/\/+$/, "") : path;
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const when = (at: number) => new Date(at).toISOString();
 const offer = (id: string, label: string, block: Block | null, extraConfirm: string | null): ActionOffer => ({ id, label, mode: "apply", extraConfirm, disabledReason: block?.reason ?? null });
 const measured = (kind: Estimate["kind"]) => (item: Item): Estimate => item.allocatedBytes === null ? { kind: "unknown", bytes: null } : { kind, bytes: item.allocatedBytes };
+const truncatedBlock: Block = { status: "unavailable", reason: "bb has more threads than Disk Sweep reads, so some links may be missing." };
 
 // ── bb environments ───────────────────────────────────────────────────────────────────────────
 
@@ -48,8 +57,9 @@ function linkBlock(links: readonly EnvironmentLink[]): Block | null {
   return null;
 }
 
-function environmentBlock(environment: BbEnvironment, links: readonly EnvironmentLink[]): Block | null {
+function environmentBlock(environment: BbEnvironment, provider: ProviderKind | null, links: readonly EnvironmentLink[], state: BbState): Block | null {
   if (!environment.managed) return { status: "unsupported", reason: "bb does not manage this worktree, so it cannot remove it." };
+  if (!provider) return { status: "unsupported", reason: `Disk Sweep does not know how provider ${environment.environmentProviderId ?? "(none)"} removes worktrees.` };
   const holder = environment.heldBy;
   if (holder?.startsWith("plugin:")) return { status: "unavailable", reason: `Held by plugin ${holder.slice("plugin:".length)}, for example as a warm worktree.` };
   if (holder?.startsWith("thread:")) return { status: "unavailable", reason: `Held by thread ${holder.slice("thread:".length)}.` };
@@ -57,94 +67,98 @@ function environmentBlock(environment: BbEnvironment, links: readonly Environmen
     return { status: "busy", reason: "bb is already removing this worktree." };
   }
   if (environment.status === "creating" || environment.status === "provisioning") return { status: "busy", reason: `The worktree is still ${environment.status}.` };
+  if (!state.threadsComplete) return truncatedBlock;
   return linkBlock(links);
 }
 
 /**
- * bb's built-in teardown runs `git worktree remove --force` on every folder of the environment.
- * It keeps a branch with unpushed commits, but loses uncommitted, untracked and ignored files and
- * commits made on a detached HEAD. Block what Disk Sweep can see; confirm ignored files.
+ * Built-in removal runs `git worktree remove --force` on every folder of the environment: it keeps
+ * a branch with unpushed commits but loses uncommitted, untracked and ignored files and commits on a
+ * detached HEAD. gt Worktrees removes without --force and keeps a worktree with changes.
  */
-function builtInBlock(environment: BbEnvironment, git: GitState | undefined): Block | null {
+function checkoutBlock(environment: BbEnvironment, provider: ProviderKind, git: GitState | undefined): Block | null {
+  if (provider === "gt") return null;
   if (environment.additionalPaths.length) return { status: "unavailable", reason: `It also has worktrees of ${plural(environment.additionalPaths.length, "other repository")} whose changes Disk Sweep cannot check; bb would force-remove them.` };
   if (!git || git.state === "unknown") return { status: "unavailable", reason: `Could not read its git status${git ? `: ${git.message}` : ""}. bb force-removes the checkout, so uncommitted files would be lost.` };
   if (git.state === "dirty") return { status: "unavailable", reason: `${plural(git.files, "uncommitted or untracked file")}. Commit or discard them first; bb force-removes the checkout.` };
   if (git.detached && git.unmerged) return { status: "unavailable", reason: "HEAD is detached with commits on no branch; removal would leave them unreachable. Put them on a branch first." };
   return null;
 }
-const ignoredConfirm = "Ignored files in the checkout, such as dependencies, build output and local env files, are deleted with it.";
 
-function environmentRow(environment: BbEnvironment, links: readonly EnvironmentLink[], git: GitState | undefined): Row {
+const ignoredConfirm = "Ignored files in the checkout, such as dependencies, build output and local env files, are deleted with it.";
+const teardownText = "bb first runs the repository's .bb-env-teardown.sh and stops every process whose working directory is inside the worktree, including your own shells, editors and servers.";
+const providerText: Record<ProviderKind, string> = {
+  "built-in": "The built-in Worktree provider then removes the checkout with git worktree remove --force, and deletes the branch bb created only when every commit is on a remote, a tag or its base, or squash-merged into its base; otherwise the branch stays. Branches you created are never deleted.",
+  gt: "gt Worktrees then removes the checkout with git worktree remove without --force: if it has modified or untracked files it keeps the worktree and its branch and lists a gt pending decision. A branch gt created or fetched is deleted when the default branch contains its tip, the remote has the same tip, or its merged or closed pull request has this tip and the remote branch is gone; otherwise it stays or becomes a pending decision. Branches that existed before are never deleted.",
+};
+
+function environmentRow(environment: BbEnvironment, links: readonly EnvironmentLink[], git: GitState | undefined, state: BbState): Row {
   const path = environment.path!;
-  const gt = isGtProvider(environment.environmentProviderId);
+  const provider = providerKind(environment.environmentProviderId);
   const teardown = environment.lifecycle.teardown;
   const needsRecovery = teardown?.needsRecovery === true;
-  const base = environmentBlock(environment, links);
+  const base = environmentBlock(environment, provider, links, state);
+  // Recover retries the same removal, so it gets the same safeguards.
+  const safe = base ?? (provider ? checkoutBlock(environment, provider, git) : null);
   const branch = environment.branchName ?? "no branch";
+  const held = environment.heldBy === "user";
   const notes: string[] = [];
   if (!links.length) notes.push("No thread runs in or links this worktree.");
   for (const link of links) notes.push(...threadNotes(link.thread));
-  if (environment.heldBy === "user") notes.push("You created this environment to keep it; removing it ends that hold.");
+  if (held) notes.push("You created this environment to keep it; removing it ends that hold. It is never selected in bulk.");
   if (environment.lifecycle.retireAt !== null) notes.push(`bb retires it at ${when(environment.lifecycle.retireAt)}.`);
   if (teardown?.message) notes.push(`Last removal attempt ${teardown.attempt}: ${teardown.message}`);
   if (git?.state === "dirty") notes.push(`${plural(git.files, "uncommitted or untracked file")}.`);
-  if (git && git.state !== "unknown" && git.unmerged) notes.push("Has commits not merged into its base branch; the branch is kept unless every commit is on a remote, a tag or its base.");
-  if (gt) notes.push("gt Worktrees keeps it if it has modified or untracked files and lists it under gt pending decisions.");
+  if (git && git.state !== "unknown" && git.unmerged) notes.push("Has commits not merged into its base branch.");
 
-  const fingerprint = JSON.stringify({
-    environmentId: environment.id, path, provider: environment.environmentProviderId, managed: environment.managed, heldBy: environment.heldBy,
-    phase: environment.lifecycle.phase, needsRecovery, git: gt ? null : git?.state ?? null,
+  const fingerprint = canonicalJson({
+    environmentId: environment.id, hostId: environment.hostId, path, provider: environment.environmentProviderId, managed: environment.managed,
+    heldBy: environment.heldBy, phase: environment.lifecycle.phase, needsRecovery, additionalPaths: environment.additionalPaths.map(entry => entry.path).sort(),
+    git: provider === "built-in" && git && git.state !== "unknown" ? { state: git.state, detached: git.detached, unmerged: git.unmerged } : null,
     links: links.map(link => [link.thread.id, link.relation, link.thread.archivedAt]).sort((left, right) => String(left[0]).localeCompare(String(right[0]))),
   });
-  const removeBlock = base ?? (needsRecovery ? { status: "unavailable" as const, reason: "Its last removal failed and needs recovery; use Recover." } : null) ?? (gt ? null : builtInBlock(environment, git));
-  const teardownText = gt
-    ? "gt Worktrees removes the checkout and settles its branch: it keeps a worktree with modified or untracked files and any branch it created that is unpublished or differs from its remote, and lists each under gt pending decisions."
-    : "bb runs the repository's .bb-env-teardown.sh, stops processes whose working directory is inside the worktree, removes the checkout with git worktree remove --force, and deletes the branch bb created only when every commit is on a remote, a tag or its base; otherwise the branch stays.";
+  const effects = (lead: string) => [
+    lead, teardownText, provider ? providerText[provider] : "", ignoredConfirm,
+    links.length ? `Linked threads keep their conversations: ${links.map(link => `${threadTitle(link.thread)} (${link.relation})`).join(", ")}.` : "No thread uses it.",
+    "Removal finishes in the background, so the measured change can lag.",
+  ].filter(Boolean).join(" ");
+  const target = { environmentId: environment.id, hostId: environment.hostId };
   const offers = new Map<string, Offer>();
+  const removeBlock = safe ?? (needsRecovery ? { status: "unavailable" as const, reason: "Its last removal failed and needs recovery; use Recover." } : null);
   offers.set("remove", {
     offer: offer("remove", "Remove worktree", removeBlock, ignoredConfirm),
     block: removeBlock,
     draft: () => ({
       title: `Remove worktree ${environment.name ?? branch}`,
-      effects: [
-        `Asks bb to remove worktree ${path} (branch ${branch}, environment ${environment.id}) now, as bb environment delete does.`,
-        teardownText,
-        ignoredConfirm,
-        links.length ? `Linked threads keep their conversations: ${links.map(link => `${threadTitle(link.thread)} (${link.relation})`).join(", ")}.` : "No thread uses it.",
-        "Removal finishes in the background, so the measured change can lag.",
-      ].join(" "),
-      steps: [{ type: "server", action: "environment-delete", target: { environmentId: environment.id, hostId: environment.hostId }, description: `bb SDK environments.delete({"environmentId":"${environment.id}"}), the call behind bb environment delete ${environment.id}` }],
-      gain: measured(gt ? "upTo" : "about"),
-      measurePaths: [path],
-      extraConfirm: ignoredConfirm,
-      fingerprint,
+      effects: effects(`Asks bb to remove worktree ${path} (branch ${branch}, environment ${environment.id}) now, as bb environment delete does.`),
+      steps: [{ type: "server", action: "environment-delete", target, description: `bb SDK environments.delete({"environmentId":"${environment.id}"}), the call behind bb environment delete ${environment.id}` }],
+      gain: measured(provider === "gt" ? "upTo" : "about"),
+      measurePaths: [path], extraConfirm: ignoredConfirm, fingerprint,
     }),
   });
   if (needsRecovery) {
-    const recoverBlock = base;
+    const confirm = `I inspected the failed removal and no setup or teardown hook is still running. ${ignoredConfirm}`;
     offers.set("recover", {
-      offer: offer("recover", "Recover failed removal", recoverBlock, "I inspected the failed removal and no setup or teardown hook is still running."),
-      block: recoverBlock,
+      offer: offer("recover", "Recover failed removal", safe, confirm),
+      block: safe,
       draft: () => ({
         title: `Recover removal of worktree ${environment.name ?? branch}`,
-        effects: `Acknowledges the failed removal of ${path} (environment ${environment.id}), as bb environment cleanup --recover does: marks interrupted hooks finished, resets the retry budget and retries removal. bb refuses while any of your processes uses the folder and never stops them.${teardown?.message ? ` Last failure: ${teardown.message}` : ""}`,
-        steps: [{ type: "server", action: "environment-recover", target: { environmentId: environment.id, hostId: environment.hostId }, description: `bb SDK environments.experimental_cleanup({"environmentId":"${environment.id}","recover":true}), the call behind bb environment cleanup ${environment.id} --recover` }],
+        effects: effects(`Acknowledges the failed removal of ${path} (environment ${environment.id}), as bb environment cleanup --recover does: marks interrupted hooks finished, resets the retry budget and retries the removal. bb refuses while any of your processes uses the folder.${teardown?.message ? ` Last failure: ${teardown.message}` : ""}`),
+        steps: [{ type: "server", action: "environment-recover", target, description: `bb SDK environments.experimental_cleanup({"environmentId":"${environment.id}","recover":true}), the call behind bb environment cleanup ${environment.id} --recover` }],
         gain: measured("upTo"),
-        measurePaths: [path],
-        extraConfirm: "I inspected the failed removal and no setup or teardown hook is still running.",
-        fingerprint,
+        measurePaths: [path], extraConfirm: confirm, fingerprint,
       }),
     });
   }
   const actions = [...offers.values()].map(entry => entry.offer);
   return {
     item: {
-      id: itemId(source, environment.id), source, key: environment.id, group: worktreeGroup,
+      id: itemId(source, environment.id), source, key: environment.id, group: held ? heldWorktreeGroup : worktreeGroup,
       label: environment.name ?? environment.branchName ?? path,
       detail: `${branch} · ${path}`,
       // Lead fills the bytes from the measured size; removal frees about that much (up to, under gt Worktrees).
-      paths: [path], allocatedBytes: null, gain: { kind: gt ? "upTo" : "about", bytes: null },
-      provenance: [`bb environments on this machine (provider ${environment.environmentProviderId ?? "built-in"})`],
+      paths: [path], allocatedBytes: null, gain: { kind: provider === "gt" ? "upTo" : "about", bytes: null },
+      provenance: [`bb environments on this machine (provider ${environment.environmentProviderId ?? "none"})`],
       actions,
       disabledReason: actions.every(action => action.disabledReason) ? actions[0]!.disabledReason : null,
       threads: links.map(link => threadLink(link.thread, link.relation)),
@@ -163,30 +177,44 @@ const kindLabel: Record<GtPending["kind"], string> = {
   "branch-differs-from-pull-request": "Branch differs from its merged or closed pull request",
 };
 
+const branchFollowUp = (item: GtPending) => `Then gt Worktrees settles branch ${item.branch}: a branch it created or fetched is deleted when the default branch contains its tip, the remote has the same tip, or its merged or closed pull request has this tip and the remote branch is gone; otherwise it stays or becomes a new pending decision. No teardown hook runs and no process is stopped.`;
+
 function gtActionText(item: GtPending, action: GtAction): { label: string; effects: string; extraConfirm: string | null } {
   const worktree = item.kind === "uncommitted-worktree";
   const subject = worktree ? `worktree ${item.worktreePath} and branch ${item.branch}` : `branch ${item.branch}`;
   const tip = item.branchOid ? ` if its tip is still ${item.branchOid}` : "";
   switch (action) {
     case "keep":
-      return { label: "Keep", effects: `Leaves ${subject} as they are and drops this decision from gt Worktrees' pending list.`, extraConfirm: null };
     case "dismiss":
-      return { label: "Dismiss", effects: `Leaves ${subject} as they are and drops this decision from gt Worktrees' pending list.`, extraConfirm: null };
+      return { label: action === "keep" ? "Keep" : "Dismiss", effects: `Leaves ${subject} as they are and drops this decision from gt Worktrees' pending list.`, extraConfirm: null };
     case "delete":
       return worktree
-        ? { label: "Remove worktree if clean", effects: `gt Worktrees runs git worktree remove without --force on ${item.worktreePath}; git refuses while modified or untracked files remain and the decision stays. After removal gt Worktrees settles branch ${item.branch}: it deletes it when safe or lists a new decision.`, extraConfirm: null }
+        ? { label: "Remove worktree if clean", effects: `gt Worktrees runs git worktree remove without --force on ${item.worktreePath}; git refuses while modified or untracked files remain and the decision stays. Ignored files go with the checkout. ${branchFollowUp(item)}`, extraConfirm: ignoredConfirm }
         : { label: "Delete branch", effects: `gt Worktrees deletes local branch ${item.branch} in ${item.repoPath}${tip}, it is checked out nowhere and it is still on no remote.`, extraConfirm: `Commits on ${item.branch} exist only on this machine and become unreachable.` };
     case "force-delete":
       return worktree
-        ? { label: "Remove worktree and discard changes", effects: `gt Worktrees runs git worktree remove --force on ${item.worktreePath}, discarding its modified and untracked files, then settles branch ${item.branch}: it deletes it when safe or lists a new decision.`, extraConfirm: `Modified and untracked files in ${item.worktreePath} are discarded permanently.` }
+        ? { label: "Remove worktree and discard changes", effects: `gt Worktrees runs git worktree remove --force on ${item.worktreePath}, discarding its modified, untracked and ignored files. ${branchFollowUp(item)}`, extraConfirm: `Modified, untracked and ignored files in ${item.worktreePath} are discarded permanently.` }
         : { label: "Delete branch anyway", effects: `gt Worktrees deletes local branch ${item.branch} in ${item.repoPath}${tip} and it is checked out nowhere, whatever its remote or pull request holds.`, extraConfirm: `Local commits on ${item.branch} that are not on its remote or pull request become unreachable.` };
   }
 }
 
-function gtRow(item: GtPending, threads: ReadonlyMap<string, BbThread>, now: number): Row {
+/** What blocks deleting a gt decision's worktree or branch now; Keep and Dismiss stay open. */
+function gtDeleteBlock(item: GtPending, thread: BbThread | undefined, state: BbState, checkout: CheckoutState | undefined): Block | null {
+  if (thread && thread.archivedAt === null) return { status: "unavailable", reason: `Thread ${threadTitle(thread)} is live again; decide after archiving it.` };
+  if (thread && busyStatus(thread)) return { status: "busy", reason: `Thread ${threadTitle(thread)} is still ${busyStatus(thread)}.` };
+  if (item.kind !== "uncommitted-worktree") return null;
+  const occupant = state.environments.find(environment => environment.path !== null && trim(environment.path) === trim(item.worktreePath));
+  if (occupant) return { status: "changed", reason: `bb environment ${occupant.id} now uses ${item.worktreePath}.` };
+  if (!checkout || "error" in checkout) return { status: "unavailable", reason: `Could not confirm ${item.worktreePath} is still on branch ${item.branch}${checkout && "error" in checkout ? `: ${checkout.error}` : ""}.` };
+  if (checkout.branch !== item.branch) return { status: "changed", reason: `${item.worktreePath} is now on ${checkout.branch ?? "no branch"}, not ${item.branch}.` };
+  return null;
+}
+
+function gtRow(item: GtPending, state: BbState, checkout: CheckoutState | undefined, now: number): Row {
   const worktree = item.kind === "uncommitted-worktree";
-  const thread = item.threadId ? threads.get(item.threadId) : undefined;
+  const thread = item.threadId ? state.threads.get(item.threadId) : undefined;
   const expired = item.expiresAt <= now ? { status: "changed" as const, reason: "This decision expired; gt Worktrees drops it." } : null;
+  const deleteBlock = expired ?? gtDeleteBlock(item, thread, state, checkout);
   const notes = [
     item.reason,
     worktree ? `Scope: worktree ${item.worktreePath} and its branch ${item.branch} in ${item.repoPath}.` : `Scope: local branch ${item.branch} in ${item.repoPath} only; nothing on disk besides the ref.`,
@@ -195,19 +223,23 @@ function gtRow(item: GtPending, threads: ReadonlyMap<string, BbThread>, now: num
   if (item.pullRequest?.url) notes.push(`Pull request: ${item.pullRequest.url}`);
   if (item.threadId && !thread) notes.push(`Thread ${item.threadId} no longer exists.`);
   if (thread) notes.push(...threadNotes(thread));
-  const fingerprint = JSON.stringify({ id: item.id, kind: item.kind, branch: item.branch, branchOid: item.branchOid, repoPath: item.repoPath, worktreePath: item.worktreePath, environmentId: item.environmentId });
   const offers = new Map<string, Offer>();
   for (const action of item.actions) {
     const text = gtActionText(item, action);
-    const frees = worktree && (action === "delete" || action === "force-delete");
+    const deletes = action === "delete" || action === "force-delete";
+    const block = deletes ? deleteBlock : expired;
+    const fingerprint = canonicalJson({
+      id: item.id, hostId: item.hostId, kind: item.kind, branch: item.branch, branchOid: item.branchOid, repoPath: item.repoPath,
+      worktreePath: item.worktreePath, environmentId: item.environmentId, checkout: deletes && worktree && checkout && !("error" in checkout) ? checkout.branch : null,
+    });
     offers.set(action, {
-      offer: offer(action, text.label, expired, text.extraConfirm),
-      block: expired,
+      offer: offer(action, text.label, block, text.extraConfirm),
+      block,
       draft: () => ({
         title: `${text.label}: ${worktree ? item.worktreePath : item.branch}`,
         effects: text.effects,
-        steps: [{ type: "server", action: "gt-resolve", target: { pendingId: item.id, action }, description: `gt-worktrees RPC resolvePendingItem(${JSON.stringify({ id: item.id, action })})` }],
-        gain: frees ? measured(action === "delete" ? "upTo" : "about") : () => ({ kind: "exact", bytes: 0 }),
+        steps: [{ type: "server", action: "gt-resolve", target: { pendingId: item.id, action, hostId: item.hostId }, description: `gt-worktrees RPC resolvePendingItem(${JSON.stringify({ id: item.id, action })})` }],
+        gain: worktree && deletes ? measured(action === "delete" ? "upTo" : "about") : () => ({ kind: "exact", bytes: 0 }),
         measurePaths: worktree ? [item.worktreePath] : [],
         extraConfirm: text.extraConfirm,
         fingerprint,
@@ -234,14 +266,17 @@ function gtRow(item: GtPending, threads: ReadonlyMap<string, BbThread>, now: num
 
 // ── Source ────────────────────────────────────────────────────────────────────────────────────
 
+/** A scope means a dry run or apply: git and checkouts are read fresh, not from bb's short cache. */
 async function rows(ctx: ServerContext, state: BbState, scope?: Scope): Promise<Row[]> {
   const wanted = scope ? new Set(scope.keys) : null;
   const environments = state.environments.filter(environment => isWorktree(environment) && (!wanted || wanted.has(environment.id)));
-  // Only worktrees outside gt Worktrees need a git check; gt keeps dirty ones itself.
-  const git = await readGit(ctx, environments.filter(environment => !isGtProvider(environment.environmentProviderId)).map(environment => environment.id));
+  const pending = state.gt.items.filter(item => !wanted || wanted.has(gtKeyPrefix + item.id));
+  const git = await readGit(ctx, environments.filter(environment => providerKind(environment.environmentProviderId) === "built-in").map(environment => environment.id), scope ? "fresh" : "list");
+  const checkouts = new Map<string, CheckoutState>();
+  for (const item of pending) if (item.kind === "uncommitted-worktree") checkouts.set(item.id, await checkoutBranch(ctx, item.worktreePath));
   return [
-    ...environments.map(environment => environmentRow(environment, state.links.get(environment.id) ?? [], git.get(environment.id))),
-    ...state.gt.items.filter(item => !wanted || wanted.has(gtKeyPrefix + item.id)).map(item => gtRow(item, state.threads, ctx.now())),
+    ...environments.map(environment => environmentRow(environment, state.links.get(environment.id) ?? [], git.get(environment.id), state)),
+    ...pending.map(item => gtRow(item, state, checkouts.get(item.id), ctx.now())),
   ];
 }
 
@@ -253,15 +288,31 @@ function draftFor(row: Row, actionId: string): PlanResult {
   return { ok: true, operation: { ...draft, id: operationId(row.item.id, actionId), itemId: row.item.id, source, actionId, gain: gain(row.item) } };
 }
 
+/** Re-read bb now and re-derive the operation; it must match what was reviewed, on this machine. */
+async function recheck(ctx: ServerContext, operation: Operation): Promise<string | null> {
+  const state = await readState(ctx, true);
+  const key = operation.itemId.slice(source.length + 1);
+  const row = (await rows(ctx, state, { keys: [key] })).find(candidate => candidate.item.key === key);
+  if (!row) return "It is no longer listed.";
+  const fresh = draftFor(row, operation.actionId);
+  if (!fresh.ok) return fresh.refusal.reason;
+  if (fresh.operation.fingerprint !== operation.fingerprint || canonicalJson(fresh.operation.steps) !== canonicalJson(operation.steps)) return "It changed since the dry run.";
+  for (const step of operation.steps) {
+    if (step.type === "server" && step.target.hostId !== ctx.hostId) return `It belongs to machine ${step.target.hostId}, not ${ctx.hostId}.`;
+  }
+  return null;
+}
+
 export const worktreesSource: ServerSource = {
   id: source,
   async inventory(ctx, scope): Promise<SourceInventory> {
     const started = ctx.now();
+    // One read per request: a scan's sources share it, a dry run's items share it.
     const state = await readState(ctx);
     const items = (await rows(ctx, state, scope)).map(row => row.item);
     const problems = [
       state.gt.error,
-      state.threadsComplete ? null : "Too many threads to read them all; some links may be missing.",
+      state.threadsComplete ? null : "bb has more threads than Disk Sweep reads; removal is blocked because links may be missing.",
       state.environmentsComplete ? null : "Too many environments to read them all.",
     ].filter((problem): problem is string => problem !== null);
     return {
@@ -279,6 +330,8 @@ export const worktreesSource: ServerSource = {
   async execute(ctx, operation: Operation) {
     const output: string[] = [];
     try {
+      const changed = await recheck(ctx, operation);
+      if (changed) return { status: "skipped" as const, reason: changed, output: "" };
       for (const step of operation.steps) {
         if (step.type !== "server") continue;
         if (step.action === "environment-delete") {

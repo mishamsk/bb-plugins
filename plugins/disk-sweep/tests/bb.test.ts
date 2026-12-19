@@ -5,6 +5,7 @@ import { applyArchivedShortcut, archivedCounts } from "../ui/logic.ts";
 import type { Report } from "../src/shared/model.ts";
 import type { Item } from "../src/shared/model.ts";
 import { sealOperation } from "../src/shared/digest.ts";
+import type { ServerContext } from "../src/shared/source.ts";
 import { fakeServerContext } from "./fakes.ts";
 
 // Fictional bb state: one machine, a storage root and a gt Worktrees decision. Nothing real is read or changed.
@@ -16,7 +17,7 @@ const thread = (id: string, fields: Record<string, unknown> = {}) => ({
 });
 const environment = (id: string, fields: Record<string, unknown> = {}) => ({
   id, hostId: host, path: `/fixture/worktrees/${id}`, additionalPaths: [], name: null, branchName: `feature-${id}`, isWorktree: true,
-  workspaceProvisionType: "managed-worktree", managed: true, heldBy: null, environmentProviderId: "worktree",
+  workspaceProvisionType: "managed-worktree", managed: true, heldBy: null, environmentProviderId: "git-worktree",
   lifecycle: { phase: "active", retireAt: null, teardown: null }, hostLifecycle: "active", status: "ready", ...fields,
 });
 const pending = (fields: Record<string, unknown> = {}) => ({
@@ -25,12 +26,14 @@ const pending = (fields: Record<string, unknown> = {}) => ({
   branchOid: "abc123", createdBranch: true, branchOrigin: "created", pullRequest: null, reason: "It has 2 modified files.",
   createdAt: Date.UTC(2026, 0, 14), expiresAt: Date.UTC(2026, 0, 20), actions: ["keep", "delete", "force-delete", "dismiss"], ...fields,
 });
+const failedTeardown = { phase: "teardown", retireAt: null, teardown: { attempt: 5, message: "Fictional hook failure", needsRecovery: true, status: "failed" } };
 
 type Location = (threadId: string) => { hostId: string; storageRootPath: string };
 /** bb returns the thread's own storage folder, on the machine of its environment. */
 const ownFolder: Location = threadId => ({ hostId: host, storageRootPath: `${root}/${threadId}` });
 
-const folderBytes: Record<string, number> = { "thr-a": 4096, "thr-live": 100, "thr-unknown": 50, "thr-noenv": 70 };
+const folderBytes: Record<string, number> = { "thr-a": 4096, "thr-live": 100, "thr-unknown": 50, "thr-noenv": 70, "thr-nested": 900 };
+const workingTree = { clean: { fileCount: 0, hasUncommittedChanges: false, state: "clean" }, dirty: { fileCount: 3, hasUncommittedChanges: true, state: "dirty_uncommitted" } };
 
 function fakeBb(location: Location = ownFolder) {
   const threads = [
@@ -41,8 +44,25 @@ function fakeBb(location: Location = ownFolder) {
     thread("thr-dirty", { environmentId: "env-dirty" }),
     thread("thr-detached", { environmentId: "env-detached" }),
     thread("thr-noenv"),
+    thread("thr-nested", { environmentId: "env-nested" }),
   ];
-  const environments = [environment("env-a"), environment("env-live"), environment("env-gt", { environmentProviderId: "gt-worktree" }), environment("env-dirty"), environment("env-detached"), environment("env-folders", { additionalPaths: [{ path: "/fixture/worktrees/env-folders-lib", replaces: null }] })];
+  const environments = [
+    environment("env-a"), environment("env-live"), environment("env-gt", { environmentProviderId: "gt-worktree" }), environment("env-dirty"), environment("env-detached"),
+    environment("env-folders", { additionalPaths: [{ path: "/fixture/worktrees/env-folders-lib", replaces: null }] }),
+    environment("env-recover", { lifecycle: failedTeardown }),
+    environment("env-other-provider", { environmentProviderId: "fictional-provider" }),
+    environment("env-held", { heldBy: "user" }),
+    environment("env-nested", { path: `${root}/thr-nested/checkout` }),
+    environment("env-b", { hostId: "host-b" }),
+  ];
+  const gitTrees: Record<string, { workingTree: object; checkout: object }> = {};
+  const tree = (key: string) => gitTrees[key] ?? {
+    workingTree: key === "env-dirty" || key === "env-recover" ? workingTree.dirty
+      : key === "env-detached" ? { fileCount: 0, hasUncommittedChanges: false, state: "committed_unmerged" } : workingTree.clean,
+    checkout: key === "env-detached" ? { kind: "detached", headSha: "def456" } : { kind: "branch", branchName: `feature-${key}`, headSha: "abc123" },
+  };
+  const pendingItems = [pending(), pending({ id: "pend-other", hostId: "host-elsewhere" })];
+  const branches: Record<string, string | null> = { "/fixture/worktrees/gt-kept": "feature-gt" };
   const calls: { method: string; input: unknown }[] = [];
   const sdk = {
     threads: {
@@ -57,25 +77,21 @@ function fakeBb(location: Location = ownFolder) {
       },
     },
     environments: {
-      async list(args: { hostId: string; limit: number; offset: number }) { assert.equal(args.hostId, host); return environments.slice(args.offset, args.offset + args.limit); },
+      async list(args: { hostId: string; limit: number; offset: number }) { return environments.filter(row => row.hostId === args.hostId).slice(args.offset, args.offset + args.limit); },
       async delete(args: unknown) { calls.push({ method: "environments.delete", input: args }); return { ok: true, progress: "in-progress" }; },
+      async experimental_cleanup(args: unknown) { calls.push({ method: "environments.cleanup", input: args }); return { ok: true, progress: "in-progress" }; },
     },
     hosts: { async get() { return { threadStorageRootPath: root }; } },
   };
   const rpc = (pluginId: string, method: string, input: unknown) => {
     calls.push({ method: `${pluginId}.${method}`, input });
-    if (pluginId === "gt-worktrees" && method === "pendingItems") return { items: [pending(), pending({ id: "pend-other", hostId: "host-elsewhere" })] };
+    if (pluginId === "gt-worktrees" && method === "pendingItems") return { items: pendingItems };
     if (pluginId === "gt-worktrees" && method === "resolvePendingItem") return { outcome: "done", message: "Removed the worktree.", itemRemains: false, followUp: null };
     if (pluginId === "bb--git" && method === "status") {
-      const { keys } = input as { keys: string[] };
-      return Object.fromEntries(keys.map(key => [key, { outcome: "available", workspace: {
-        workingTree: key === "env-dirty" ? { fileCount: 3, hasUncommittedChanges: true, state: "dirty_uncommitted" }
-          : key === "env-detached" ? { fileCount: 0, hasUncommittedChanges: false, state: "committed_unmerged" }
-          : { fileCount: 0, hasUncommittedChanges: false, state: "clean" },
-        checkout: key === "env-detached" ? { kind: "detached", headSha: "def456" } : { kind: "branch", branchName: `feature-${key}`, headSha: "abc123" },
-      } }]));
+      return Object.fromEntries((input as { keys: string[] }).keys.map(key => [key, { outcome: "available", workspace: tree(key) }]));
     }
-    if (pluginId === "bb--storage-retention" && method === "clearThread") return { removedBytes: 4096 };
+    if (pluginId === "bb--git" && method === "workspaceStatus") return { outcome: "available", workspace: tree((input as { environmentId: string }).environmentId) };
+    if (pluginId === "bb--storage-retention" && method === "clearThread") return { ok: true };
     throw new Error(`Unexpected RPC ${pluginId}.${method}`);
   };
   const ctx = fakeServerContext({
@@ -85,17 +101,19 @@ function fakeBb(location: Location = ownFolder) {
       async sizeChildren(path) {
         assert.equal(path, root);
         return { exists: true, error: null, children: [
-          { name: "thr-a", path: `${root}/thr-a`, directory: true, bytes: 4096 },
-          { name: "thr-live", path: `${root}/thr-live`, directory: true, bytes: 100 },
-          { name: "thr-unknown", path: `${root}/thr-unknown`, directory: true, bytes: 50 },
-          { name: "thr-noenv", path: `${root}/thr-noenv`, directory: true, bytes: 70 },
+          ...["thr-a", "thr-live", "thr-unknown", "thr-noenv", "thr-nested"].map(name => ({ name, path: `${root}/${name}`, directory: true, bytes: folderBytes[name]! })),
           { name: "notes.txt", path: `${root}/notes.txt`, directory: false, bytes: 10 },
         ] };
       },
-    },
+      // The lead's host reads add this; until then the source refuses to delete a kept checkout.
+      async worktreeBranch(path: string) { return branches[path] ?? null; },
+    } as ServerContext["host"],
   });
-  return { ctx, calls };
+  return { ctx, calls, threads, environments, pendingItems, branches, gitTrees };
 }
+
+/** A second request context for another machine, sharing the same bb server. */
+const onMachine = (ctx: ServerContext, hostId: string): ServerContext => ({ ...ctx, hostId });
 
 const byKey = (items: Item[], key: string) => items.find(item => item.key === key)!;
 const action = (item: Item, id: string) => item.actions.find(candidate => candidate.id === id)!;
@@ -104,7 +122,7 @@ test("worktrees list every linked thread, block live or dirty ones, and remove t
   const { ctx, calls } = fakeBb();
   const { items, status } = await worktreesSource.inventory(ctx);
   assert.equal(status.state, "ok");
-  assert.deepEqual(items.map(item => item.key).sort(), ["env-a", "env-detached", "env-dirty", "env-folders", "env-gt", "env-live", "gt:pend-1"]);
+  assert.deepEqual(items.map(item => item.key).sort(), ["env-a", "env-detached", "env-dirty", "env-folders", "env-gt", "env-held", "env-live", "env-nested", "env-other-provider", "env-recover", "gt:pend-1"]);
 
   const archived = byKey(items, "env-a");
   assert.deepEqual(archived.threads.map(link => [link.threadId, link.relation, link.archived]), [["thr-a", "primary", true], ["thr-hidden", "attached", true]]);
@@ -116,6 +134,10 @@ test("worktrees list every linked thread, block live or dirty ones, and remove t
   assert.match(action(byKey(items, "env-detached"), "remove").disabledReason!, /detached with commits on no branch/);
   assert.match(action(byKey(items, "env-folders"), "remove").disabledReason!, /other repository/);
   assert.equal(action(byKey(items, "env-gt"), "remove").disabledReason, null, "gt Worktrees keeps dirty worktrees itself");
+  assert.match(action(byKey(items, "env-other-provider"), "remove").disabledReason!, /does not know how provider fictional-provider/);
+  assert.equal(byKey(items, "env-held").group, "worktree-held", "worktrees you created to keep are never bulk-selected");
+  assert.equal(action(byKey(items, "env-held"), "remove").disabledReason, null);
+  assert.match(action(byKey(items, "env-recover"), "recover").disabledReason!, /3 uncommitted or untracked files/, "Recover keeps removal's safeguards");
   const gitKeys = calls.filter(call => call.method === "bb--git.status").flatMap(call => (call.input as { keys: string[] }).keys);
   assert.ok(!gitKeys.includes("env-gt"));
 
@@ -143,12 +165,64 @@ test("worktrees list every linked thread, block live or dirty ones, and remove t
   assert.ok(resolve.ok);
   assert.equal((await worktreesSource.execute(ctx, sealOperation(resolve.operation))).status, "done");
   assert.deepEqual(calls.find(call => call.method === "gt-worktrees.resolvePendingItem")?.input, { id: "pend-1", action: "force-delete" });
+  assert.match(removal.operation.effects, /stops every process whose working directory is inside the worktree/);
+  assert.match(removal.operation.effects, /git worktree remove --force/);
+});
+
+test("each request and machine reads bb on its own", async () => {
+  const { ctx } = fakeBb();
+  await worktreesSource.inventory(ctx);
+  const other = (await worktreesSource.inventory(onMachine(ctx, "host-b"))).items;
+  assert.deepEqual(other.map(item => item.key), ["env-b"]);
+  const crossed = await worktreesSource.plan(onMachine(ctx, "host-b"), { item: { id: "worktrees:env-a", key: "env-a" } as Item, actionId: "remove" });
+  assert.ok(!crossed.ok && crossed.refusal.status === "changed");
+});
+
+test("execute reads bb again and skips what changed since the dry run", async () => {
+  const { ctx, calls, threads, gitTrees } = fakeBb();
+  const item = byKey((await worktreesSource.inventory(ctx)).items, "env-a");
+  const removal = await worktreesSource.plan(ctx, { item, actionId: "remove" });
+  assert.ok(removal.ok);
+  const reviewed = sealOperation(removal.operation);
+
+  gitTrees["env-a"] = { workingTree: workingTree.dirty, checkout: { kind: "branch", branchName: "feature-env-a", headSha: "abc123" } };
+  assert.match((await worktreesSource.execute(ctx, reviewed)).reason!, /uncommitted or untracked files/);
+  delete gitTrees["env-a"];
+  threads.find(row => row.id === "thr-hidden")!.archivedAt = null as never;
+  assert.match((await worktreesSource.execute(ctx, reviewed)).reason!, /live thread/);
+  threads.find(row => row.id === "thr-hidden")!.archivedAt = 1000;
+  assert.equal((await worktreesSource.execute(onMachine(ctx, "host-b"), reviewed)).status, "skipped", "another machine's request never deletes it");
+  assert.ok(!calls.some(call => call.method === "environments.delete"));
+  assert.equal((await worktreesSource.execute(ctx, reviewed)).status, "done");
+});
+
+test("a kept gt worktree is deleted only while its path is unused and still on its branch", async () => {
+  const { ctx, environments, branches } = fakeBb();
+  const decide = async () => byKey((await worktreesSource.inventory(onMachine(ctx, host))).items, "gt:pend-1");
+  assert.equal(action(await decide(), "force-delete").disabledReason, null);
+
+  branches["/fixture/worktrees/gt-kept"] = "someone-else";
+  assert.match(action(await decide(), "force-delete").disabledReason!, /now on someone-else/);
+  branches["/fixture/worktrees/gt-kept"] = "feature-gt";
+
+  environments.push(environment("env-reused", { path: "/fixture/worktrees/gt-kept/" }));
+  const reused = await decide();
+  assert.match(action(reused, "delete").disabledReason!, /env-reused now uses/);
+  assert.match(action(reused, "force-delete").disabledReason!, /env-reused now uses/);
+  assert.equal(action(reused, "keep").disabledReason, null);
+  assert.equal(action(reused, "dismiss").disabledReason, null);
+  environments.pop();
+
+  const noBranchReads = { ...ctx, host: { sizePaths: ctx.host.sizePaths, sizeChildren: ctx.host.sizeChildren } };
+  const unverified = byKey((await worktreesSource.inventory(noBranchReads)).items, "gt:pend-1");
+  assert.match(action(unverified, "force-delete").disabledReason!, /cannot read a checkout's branch/);
 });
 
 test("thread storage clears one archived thread through Storage & retention and shows its effects", async () => {
   const { ctx, calls } = fakeBb();
   const { items } = await threadStorageSource.inventory(ctx);
-  assert.deepEqual(items.map(item => item.key), ["thr-a", "thr-live", "thr-unknown", "thr-noenv"]);
+  assert.deepEqual(items.map(item => item.key), ["thr-a", "thr-live", "thr-unknown", "thr-noenv", "thr-nested"]);
+  assert.match(byKey(items, "thr-nested").disabledReason!, /Contains bb worktree .*Remove it from the worktree list first/);
   const archived = byKey(items, "thr-a");
   assert.deepEqual(archived.threads.map(link => [link.threadId, link.relation]), [["thr-a", "storage"]]);
   assert.equal(action(archived, "clear").disabledReason, null);
@@ -170,6 +244,15 @@ test("thread storage clears one archived thread through Storage & retention and 
   assert.deepEqual(calls.find(call => call.method === "bb--storage-retention.clearThread")?.input, { threadId: "thr-a" });
 });
 
+test("a storage clear re-reads bb before the call and skips a thread that came back", async () => {
+  const { ctx, calls, threads } = fakeBb();
+  const planned = await threadStorageSource.plan(ctx, { item: byKey((await threadStorageSource.inventory(ctx)).items, "thr-a"), actionId: "clear" });
+  assert.ok(planned.ok);
+  threads.find(row => row.id === "thr-a")!.archivedAt = null as never;
+  assert.match((await threadStorageSource.execute(ctx, sealOperation(planned.operation))).reason!, /not archived/);
+  assert.ok(!calls.some(call => call.method === "bb--storage-retention.clearThread"));
+});
+
 test("thread storage refuses a clear that bb would aim at another machine or folder", async () => {
   for (const [location, pattern] of [
     [(threadId: string) => ({ hostId: "host-elsewhere", storageRootPath: `${root}/${threadId}` }), /on machine host-elsewhere/],
@@ -189,9 +272,9 @@ test("the page's archived shortcuts pick worktrees, storage or both from real ro
   const items = [...(await worktreesSource.inventory(ctx)).items, ...(await threadStorageSource.inventory(ctx)).items];
   const report = { items } as Report;
   const pick = (shortcut: "worktrees" | "storage" | "both") => [...applyArchivedShortcut(new Map(), report, shortcut)].sort();
-  assert.deepEqual(pick("worktrees"), [["worktrees:env-a", "remove"], ["worktrees:env-gt", "remove"]]);
+  assert.deepEqual(pick("worktrees"), [["worktrees:env-a", "remove"], ["worktrees:env-gt", "remove"], ["worktrees:env-nested", "remove"]]);
   assert.equal(archivedCounts(report).worktree.blocked, 2);
   assert.deepEqual(pick("storage"), [["thread-storage:thr-a", "clear"]]);
-  assert.equal(pick("both").length, 3);
+  assert.equal(pick("both").length, 4);
   assert.ok(!pick("both").some(([id]) => id.startsWith("worktrees:gt:")));
 });
