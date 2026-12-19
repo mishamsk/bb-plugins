@@ -15,6 +15,7 @@ import { hostContract } from "../src/shared/contract.ts";
 import { sealOperation } from "../src/shared/digest.ts";
 import { itemId, operationId, type Item } from "../src/shared/model.ts";
 import type { HostSource, ServerSource } from "../src/shared/source.ts";
+import { sections, selectAll, toggleItem } from "../ui/logic.ts";
 import { formatReport, reportJson } from "../src/server/format.ts";
 import { createHostClient, ServerService, userCaller } from "../src/server/service.ts";
 import { fixtureRoot, fixtureRunner, placeholderTool } from "./fakes.ts";
@@ -425,7 +426,9 @@ test("bb worktrees and thread storage go through the server per machine, and a l
     },
     plugins: {
       callRpc: async ({ pluginId, method, input }: { pluginId: string; method: string; input: unknown }) => {
-        if (pluginId === "gt-worktrees" && method === "pendingItems") return { items: [gtPending] };
+        if (pluginId === "gt-worktrees" && method === "pendingItems") return { items: [gtPending,
+          { ...gtPending, id: "pend-2", kind: "unpublished-branch", branch: "topic", actions: ["keep", "delete"] },
+        ] };
         if (pluginId === "bb--git" && method === "workspaceStatus") return { outcome: "available", workspace: {
           // Each checkout is on the branch bb lists for it.
           workingTree: { fileCount: 0, hasUncommittedChanges: false, state: "clean" }, checkout: { kind: "branch", branchName: `feature-${(input as { environmentId: string }).environmentId}` },
@@ -464,12 +467,15 @@ test("bb worktrees and thread storage go through the server per machine, and a l
     },
   });
   t.after(() => fake.harness.lifecycle.dispose());
-  const service = new ServerService({
+  const restart = () => new ServerService({
     host: createHostClient(fake.bb), sources: [worktreesSource, threadStorageSource], sdk: fake.bb.sdk,
     settings: async () => ({ machines, scanTimeoutMinutes: 5 }), storeDir: () => join(root, "store"), publish: () => {}, log: () => {}, now: () => Date.now(),
   });
 
+  const service = restart();
   const report = await service.scanNow("host-a");
+  const reports = join(root, "store", "reports");
+  const [file] = await readdir(reports);
   // Right after, the other machine sees none of host-a's worktrees or storage.
   const other = await service.scanNow("host-b");
   assert.deepEqual(other.items.filter(item => item.source === "worktrees" || item.source === "thread-storage"), []);
@@ -477,7 +483,22 @@ test("bb worktrees and thread storage go through the server per machine, and a l
   const tree = report.items.find(item => item.id === "worktrees:env-b")!;
   assert.ok(storage && tree, "both rows are listed");
   assert.equal(storage.allocatedBytes, 400);
-  const decision = (items: typeof report.items) => items.find(item => item.group === "gt-pending")!;
+  const decision = (items: typeof report.items) => items.find(item => item.key === "gt:pend-1")!;
+  const branch = report.items.find(item => item.key === "gt:pend-2")!;
+  assert.deepEqual([branch.paths, branch.allocatedBytes], [[], null]);
+  const legacy = { ...branch, allocatedBytes: 0 };
+  const empty = { ...decision(report.items), allocatedBytes: 0 };
+  const saved = { ...report, items: [legacy, empty] };
+  assert.deepEqual(sections(saved).flatMap(section => section.items), [legacy]);
+  assert.equal(selectAll(new Map(), saved.items).size, 0);
+  assert.equal(toggleItem(new Map(), legacy, true).get(branch.id), "keep");
+  assert.match(formatReport(saved, "fixture"), /Branch +Unpublished branch: topic/);
+  assert.deepEqual(JSON.parse(reportJson(saved, 100_000)).items, [branch]);
+  await writeFile(join(reports, file!), JSON.stringify(saved));
+  const restored = restart();
+  await assert.rejects(restored.dryRun("host-a", saved.scanId, [{ itemId: empty.id, actionId: "keep" }], me), /empty item/);
+  const review = await restored.dryRun("host-a", saved.scanId, [{ itemId: branch.id, actionId: "keep" }], me);
+  assert.deepEqual(review.operations.map(op => op.itemId), [branch.id]);
   const forceDelete = (items: typeof report.items) => decision(items).actions.find(action => action.id === "force-delete")!;
   assert.equal(forceDelete(report.items).disabledReason, null, "the checkout is still on the recorded branch");
   await writeFile(join(gitDir, "HEAD"), "ref: refs/heads/someone-else\n");

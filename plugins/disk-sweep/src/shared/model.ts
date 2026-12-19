@@ -98,8 +98,9 @@ export const itemSchema = z.object({
 }).strict();
 export type Item = z.infer<typeof itemSchema>;
 
-/** Keep unmeasured rows and zero-gain actions. Only measured empty items disappear. */
-export const inInventory = (item: Item) => item.allocatedBytes !== 0;
+/** Older reports used a synthetic zero for branch decisions with no storage to measure. */
+export const isBranchDecision = (item: Item) => item.source === "worktrees" && item.group === "gt-pending" && item.paths.length === 0;
+export const inInventory = (item: Item) => item.allocatedBytes !== 0 || isBranchDecision(item);
 
 export const toolStatusSchema = z.object({
   tool: toolIdSchema,

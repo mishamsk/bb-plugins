@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { threadStorageSource, worktreesSource } from "../src/sources/bb/index.ts";
-import { applyArchivedShortcut, archivedCounts } from "../ui/logic.ts";
+import { applyArchivedShortcut, archivedCounts, selectAll } from "../ui/logic.ts";
 import type { Report } from "../src/shared/model.ts";
 import type { Item } from "../src/shared/model.ts";
 import { sealOperation } from "../src/shared/digest.ts";
@@ -271,6 +271,9 @@ test("the page's archived shortcuts pick worktrees, storage or both from real ro
   const { ctx } = fakeBb();
   const items = [...(await worktreesSource.inventory(ctx)).items, ...(await threadStorageSource.inventory(ctx)).items];
   const report = { items } as Report;
+  const bulk = selectAll(new Map(), items);
+  assert.equal(bulk.has("worktrees:env-live"), false);
+  assert.equal(bulk.has("thread-storage:thr-live"), false);
   const pick = (shortcut: "worktrees" | "storage" | "both") => [...applyArchivedShortcut(new Map(), report, shortcut)].sort();
   assert.deepEqual(pick("worktrees"), [["worktrees:env-a", "remove"], ["worktrees:env-gt", "remove"], ["worktrees:env-nested", "remove"]]);
   assert.equal(archivedCounts(report).worktree.blocked, 2);

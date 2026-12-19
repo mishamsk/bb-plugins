@@ -4,7 +4,7 @@ import { Button } from "../components/ui/button.tsx";
 import { Checkbox } from "../components/ui/checkbox.tsx";
 import { Icon } from "../components/ui/icon.tsx";
 import { cn } from "../lib/utils.ts";
-import type { Item, Report, ThreadLink } from "../src/shared/model.ts";
+import { isBranchDecision, type Item, type Report, type ThreadLink } from "../src/shared/model.ts";
 import {
   activeShortcut, allocatedTotal, archivedCounts, blockedReason, enabledActions, estimateKindLabel, formatBytes, gainText,
   bulkAction, isGtPending, isUserHeld, relationLabel, sections, threadName, threadState, type ArchivedShortcut, type Overlap, type Section, type SelectionMap,
@@ -101,7 +101,8 @@ function InventoryBlock({ headingId, title, blurb, children, ...scope }: ScopePr
   const [open, setOpen] = useState(true);
   const bodyId = useId();
   const Heading = headingId ? "h2" : "h3";
-  const total = headingId ? allocatedTotal(scope.items) : null;
+  const storage = headingId ? scope.items.filter(item => !isBranchDecision(item)) : [];
+  const total = storage.length ? allocatedTotal(storage) : null;
   const pending = scope.items.every(isGtPending);
   return <>
     <div className={cn("flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border px-4 @min-[40rem]:px-5",
@@ -134,14 +135,15 @@ function ItemRow({ item, actionId, overlap, disabled, handlers }: {
   const selected = actionId !== null;
   const chosen = item.actions.find(action => action.id === actionId) ?? null;
   const pending = isGtPending(item);
+  const branch = isBranchDecision(item);
   return <li className={cn("grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-3 gap-y-2 px-4 py-3 @min-[40rem]:px-5 @min-[48rem]:grid-cols-[1.25rem_minmax(0,1fr)_auto]",
     selected && "bg-state-active/40")}>
     <Checkbox id={`${id}-check`} checked={selected} disabled={disabled || blocked !== null}
-      onCheckedChange={value => handlers.onToggle(item, value === true)} className="mt-0.5" aria-describedby={`${id}-gain`} />
+      onCheckedChange={value => handlers.onToggle(item, value === true)} className="mt-0.5" aria-describedby={branch ? undefined : `${id}-gain`} />
     <div className="min-w-0 space-y-1.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <label htmlFor={`${id}-check`} className={cn("text-sm font-medium text-foreground", blocked === null && !disabled && "cursor-pointer")}>{item.label}</label>
-        {pending ? <Tag tone="warning">Needs a decision</Tag> : null}
+        {pending ? <Tag tone="warning">{branch ? "Branch decision" : "Needs a decision"}</Tag> : null}
         {isUserHeld(item) ? <Tag tone="info">You keep this</Tag> : null}
         {item.source === "worktrees" && !pending && item.threads.length === 0 ? <Tag>No linked thread</Tag> : null}
         {chosen?.mode === "preview" ? <Tag tone="info">Preview only</Tag> : null}
@@ -159,13 +161,13 @@ function ItemRow({ item, actionId, overlap, disabled, handlers }: {
         <ul className="mt-1 space-y-0.5 pl-1">{item.provenance.map((line, index) => <li key={index}>{line}</li>)}</ul>
       </details> : null}
     </div>
-    <div id={`${id}-gain`} className="col-start-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs @min-[48rem]:col-start-3 @min-[48rem]:row-start-1 @min-[48rem]:flex-col @min-[48rem]:items-end">
+    {branch ? null : <div id={`${id}-gain`} className="col-start-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs @min-[48rem]:col-start-3 @min-[48rem]:row-start-1 @min-[48rem]:flex-col @min-[48rem]:items-end">
       <span className="font-mono text-sm font-semibold tabular-nums text-foreground"><span className="sr-only">Allocated: </span>{item.allocatedBytes === null ? "Unmeasured" : formatBytes(item.allocatedBytes)}</span>
       <span className="text-muted-foreground">
         {gainText(item.gain)}
         {item.gain.kind !== "unknown" ? <span className="sr-only"> ({estimateKindLabel[item.gain.kind]})</span> : null}
       </span>
-    </div>
+    </div>}
   </li>;
 }
 

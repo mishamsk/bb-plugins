@@ -281,7 +281,7 @@ function gtRow(item: GtPending, state: BbState, checkout: CheckoutState | undefi
       id: itemId(source, gtKeyPrefix + item.id), source, key: gtKeyPrefix + item.id, group: gtPendingGroup,
       label: `${kindLabel[item.kind]}: ${worktree ? item.worktreePath : item.branch}`,
       detail: `${item.branch} · ${item.repoPath}`,
-      paths: worktree ? [item.worktreePath] : [], allocatedBytes: worktree ? null : 0,
+      paths: worktree ? [item.worktreePath] : [], allocatedBytes: null,
       gain: worktree ? { kind: "unknown", bytes: null } : { kind: "exact", bytes: 0 },
       provenance: ["gt Worktrees pending decisions"],
       actions,
