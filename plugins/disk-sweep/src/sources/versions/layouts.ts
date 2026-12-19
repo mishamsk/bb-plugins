@@ -13,6 +13,8 @@ export type Release = {
   identity: string[];
   current: string | null;
   provenance: string;
+  unverified?: boolean;
+  linked?: boolean;
 };
 
 const triplet = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
@@ -30,16 +32,21 @@ async function info(path: string) {
   });
 }
 
-async function identity(path: string, kind: "dir" | "binary" | "metadata") {
+async function identity(path: string, kind: "dir" | "binary" | "metadata" | "vscodeMetadata") {
   const stat = await info(path);
   if (!stat || (kind === "dir" ? !stat.isDirectory() : !stat.isFile())) return null;
   if (kind === "binary" && (!stat.size || !(stat.mode & 0o111n) || stat.nlink !== 1n)) return null;
-  if (kind === "metadata" && stat.size > 1024n * 1024n) return null;
+  if (kind === "vscodeMetadata" && stat.nlink !== 1n) return null;
+  if ((kind === "metadata" || kind === "vscodeMetadata") && stat.size > 1024n * 1024n) return null;
   return [stat.dev, stat.ino, stat.ctimeNs].join(":");
 }
 
 async function metadata(path: string) {
   if (!await identity(path, "metadata")) return null;
+  return readJson(path);
+}
+
+async function readJson(path: string) {
   const text = await readFile(path, "utf8");
   try { return JSON.parse(text) as unknown; } catch { return null; }
 }
@@ -93,50 +100,78 @@ async function vscode(home: string, channel: "Stable" | "Insiders"): Promise<Rel
   const root = join(home, folder);
   const entries = await children(home, folder);
   const servers = join(root, "cli", "servers");
+  const cliEntries = await children(home, folder, "cli");
   const builds = await children(home, folder, "cli", "servers");
-  const lru = builds.includes("lru.json") ? await metadata(join(servers, "lru.json")) : null;
+  // A linked server tree can hide a matching build or the LRU head.
+  if (entries.includes("cli") && !await identity(join(root, "cli"), "dir")) return [];
+  if (cliEntries.includes("servers") && !await identity(servers, "dir")) return [];
+  const links: string[] = [];
+  for (const [base, names] of [[root, entries], [join(root, "cli"), cliEntries], [servers, builds]] as const) {
+    for (const entry of names) {
+      const path = join(base, entry);
+      if ((await info(path))?.isSymbolicLink()) {
+        const target = await realpath(path).catch(() => null);
+        if (target) links.push(target);
+      }
+    }
+  }
+  const lruPath = join(servers, "lru.json");
+  if (builds.includes("lru.json") && !await identity(lruPath, "vscodeMetadata")) return [];
+  const lru = builds.includes("lru.json") ? await readJson(lruPath) : null;
   const current = Array.isArray(lru) && typeof lru[0] === "string" ? lru[0] : null;
   const rows: Release[] = [];
   const cli = new Set(entries.filter(name => /^code-[a-f0-9]{40}$/.test(name)));
   for (const name of builds) {
     if (!name.startsWith(channel + "-")) continue;
     const path = join(servers, name);
+    const commit = name.slice(channel.length + 1);
+    const file = "code-" + commit;
+    const paired = cli.delete(file);
     const dir = await identity(path, "dir");
     if (!dir) continue;
-    const commit = name.slice(channel.length + 1);
     const server = join(path, "server");
     const nested = await identity(server, "dir");
     const exe = nested && await identity(join(server, "node"), "binary");
-    const product = exe && await metadata(join(server, "product.json"));
-    const pkg = exe && await metadata(join(server, "package.json"));
+    const productPath = join(server, "product.json");
+    const packagePath = join(server, "package.json");
+    const productId = exe && await identity(productPath, "vscodeMetadata");
+    const packageId = exe && await identity(packagePath, "vscodeMetadata");
+    const product = productId && await readJson(productPath);
+    const pkg = packageId && await readJson(packagePath);
     const raw = pkg && typeof pkg === "object" && "version" in pkg && typeof pkg.version === "string" ? pkg.version : "";
     const version = channel === "Insiders" ? raw.replace(/-insider$/, "") : raw;
-    const valid = /^[a-f0-9]{40}$/.test(commit) && triplet.test(version)
+    const recognized = /^[a-f0-9]{40}$/.test(commit) && productId
+      && (packageId || !await info(packagePath))
       && product && typeof product === "object" && "commit" in product && product.commit === commit
       && (!("quality" in product) || product.quality === (channel === "Stable" ? "stable" : "insider"))
       && (await readdir(path)).length === 1 && !await info(join(server, ".git"));
     const paths = [path];
-    const ids = [dir, nested ?? "", exe ?? ""];
-    const file = "code-" + commit;
-    if (cli.delete(file)) {
+    const ids = [dir, nested ?? "", exe ?? "", productId ?? "", packageId ?? ""];
+    if (paired) {
       const binary = await identity(join(root, file), "binary");
       if (binary) {
         paths.push(join(root, file));
         ids.push(binary);
       }
     }
+    const safe = !!recognized && (!paired || paths.length === 2);
     rows.push({
       product: "vscode-server", channel, name, root, paths, identity: ids,
-      version: valid ? version : null, current,
+      version: safe && triplet.test(version) ? version : null, current,
+      unverified: safe && !triplet.test(version),
       provenance: "VS Code cli/servers, lru.json, product commit and package version",
     });
   }
   for (const name of cli) {
     const path = join(root, name);
-    if (await identity(path, "binary")) rows.push({
-      product: "vscode-server", channel, name, root, paths: [path], identity: [],
+    const binary = await identity(path, "binary");
+    if (binary) rows.push({
+      product: "vscode-server", channel, name, root, paths: [path], identity: [binary], unverified: true,
       version: null, current, provenance: "VS Code CLI without a matching installed server",
     });
+  }
+  for (const row of rows) {
+    row.linked = links.some(target => row.paths.some(path => target === path || target.startsWith(path + "/")));
   }
   return rows;
 }
