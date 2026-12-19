@@ -125,7 +125,9 @@ export function DiskSweepPage() {
     setApplied(new Map(plan.operations.map(operation => [operation.id, operation])));
     return rpc.call("apply", request);
   });
-  const onDiscard = () => run("discard", () => rpc.call("discardPlan", { machineId: machineId! }));
+  const onDiscard = () => {
+    if (machineId && token) void run("discard", () => rpc.call("discardPlan", { machineId, token }));
+  };
 
   return <DiskSweepView
     machines={machines.data?.machines} machinesLoading={machines.isLoading} machinesError={machines.error?.message ?? null}

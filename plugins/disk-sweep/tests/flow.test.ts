@@ -14,7 +14,7 @@ import { HostService, readWorktreeBranch } from "../src/host/service.ts";
 import { threadStorageSource, worktreesSource } from "../src/sources/bb/index.ts";
 import { hostContract } from "../src/shared/contract.ts";
 import { sealOperation } from "../src/shared/digest.ts";
-import { itemId, operationId, type Item } from "../src/shared/model.ts";
+import { itemId, operationId, type Item, type MachineState, type ReviewedPlan } from "../src/shared/model.ts";
 import type { HostSource, ServerSource } from "../src/shared/source.ts";
 import { sections, selectAll, toggleItem } from "../ui/logic.ts";
 import { formatReport, reportJson } from "../src/server/format.ts";
@@ -191,7 +191,7 @@ test("scan, dry run and apply run only re-derived operations, once", async t => 
 
   // The candidate preview, sizes and worker can all change while a review is open.
   clock.now += 4 * day;
-  assert.equal((await service.state("host-fixture")).plan?.token, plan.token);
+  assert.equal((await service.state("host-fixture", me)).plan?.token, plan.token);
   await writeFile(join(home, ".npm/_cacache/new"), "new candidate");
   await writeFile(join(releases, "1.0.0/extra"), "grown");
   hosts.current = new HostService(hostDeps);
@@ -220,7 +220,7 @@ test("scan, dry run and apply run only re-derived operations, once", async t => 
   const second = await service.scanNow("host-fixture");
   const held = await service.dryRun("host-fixture", second.scanId, [{ itemId: "versions:1.1.0", actionId: "remove" }], me);
   clock.now += 3 * day;
-  assert.equal((await service.state("host-fixture")).plan?.token, held.token);
+  assert.equal((await service.state("host-fixture", me)).plan?.token, held.token);
   const third = await service.scanNow("host-fixture");
   await assert.rejects(service.beginApply({ machineId: "host-fixture", token: held.token, confirmCount: 1, acknowledged: [] }, me), /no longer valid/);
   const review = await service.dryRun("host-fixture", third.scanId, [{ itemId: "versions:1.1.0", actionId: "remove" }], me);
@@ -245,6 +245,31 @@ test("the command line only scans, and prints a bounded report", async t => {
   const unknown = await fake.harness.runCli(["clean"]);
   assert.notEqual(unknown.exitCode, 0);
   assert.deepEqual(await fake.harness.callRpc("machines", null), { machines: [{ id: "host-fixture", name: "fixture-box", connected: true, platform: "linux" }] });
+});
+
+test("page RPCs expose a held plan only to its owner and Back discards only the displayed token", async t => {
+  const { fake } = await setup(t);
+  plugin(fake.bb);
+  const { harness } = fake;
+  const machineId = "host-fixture";
+  const other = { experimental_user: { id: "other-user" } };
+  const state = async (options = {}) => await harness.callRpc("state", { machineId }, options) as MachineState;
+  await harness.runCli(["scan", "--machine", machineId]);
+  const scanId = (await state()).report!.scanId;
+  const review = async () => await harness.callRpc("dryRun", {
+    machineId, scanId, selections: [{ itemId: "versions:1.0.0", actionId: "remove" }],
+  }) as ReviewedPlan;
+  const previous = await review();
+  const plan = await review();
+  const back = { machineId, token: plan.token };
+  assert.equal((await state(other)).plan, null);
+  assert.equal((await state(other)).report?.scanId, scanId);
+  assert.equal((await state({ experimental_caller: { kind: "plugin", pluginId: "other-plugin" } })).plan, null);
+  await assert.rejects(harness.callRpc("discardPlan", back, other), /another user/);
+  await assert.rejects(harness.callRpc("discardPlan", { machineId, token: previous.token }), /no longer current/);
+  assert.deepEqual((await state()).plan, plan);
+  await harness.callRpc("discardPlan", back);
+  assert.equal((await state()).plan, null);
 });
 
 test("the real cache and version sources go from scan to apply on a synthetic home", async t => {
@@ -351,13 +376,14 @@ test("one confirmation runs once, a slower review never replaces newer state, an
 
   // A dry run still running when the review is discarded never publishes its plan.
   const next = await service.scanNow("host-fixture");
+  const held = await service.dryRun("host-fixture", next.scanId, [{ itemId: "versions:1.1.0", actionId: "remove" }], me);
   gate.armed = true;
   const slow = service.dryRun("host-fixture", next.scanId, [{ itemId: "versions:1.1.0", actionId: "remove" }], me);
   while (!gate.release) await new Promise(resolve => setTimeout(resolve, 1));
-  await service.discardPlan("host-fixture", me);
+  await service.discardPlan("host-fixture", held.token, me);
   gate.release();
   await assert.rejects(slow, /changed during the dry run/);
-  assert.equal((await service.state("host-fixture")).plan, null);
+  assert.equal((await service.state("host-fixture", me)).plan, null);
 });
 
 test("a target that changes while it is being measured is skipped", async t => {
@@ -545,19 +571,19 @@ test("an empty release in a saved report cannot be reviewed or listed by the CLI
   await writeFile(join(releases, "1.0.0", "binary"), "");
   await service.scanNow("fixture-box");
   const restored = restart();
-  const report = (await restored.state("host-fixture")).report!;
+  const report = (await restored.state("host-fixture", me)).report!;
   const empty = report.items.find(item => item.id === "versions:1.0.0")!;
   assert.equal(empty.allocatedBytes, 0);
   assert.ok(!formatReport(report, "fixture").includes(empty.label));
   assert.ok(!JSON.parse(reportJson(report, 100_000)).items.some((row: Item) => row.id === empty.id));
   await assert.rejects(restored.dryRun("host-fixture", report.scanId, [{ itemId: empty.id, actionId: "remove" }], me), /empty item/);
-  assert.equal((await restored.state("host-fixture")).plan, null);
+  assert.equal((await restored.state("host-fixture", me)).plan, null);
 });
 
 test("a held mise review runs native prune once even when linked tools, sizes and preview change", async t => {
   let listing = {};
   let preview = "mise node@18 [dryrun] uninstall\r\n  stale /fixture/two  spaces\r\n";
-  const { home, clock, service, fixture } = await setup(t, { mise: args => {
+  const { home, clock, service, fixture, hostDeps, hosts } = await setup(t, { mise: args => {
     switch (args) {
       case "--version": return "2026.1.0";
       case "ls --prunable --json": return JSON.stringify(listing);
@@ -578,15 +604,80 @@ test("a held mise review runs native prune once even when linked tools, sizes an
   const plan = await service.dryRun(report.machineId, report.scanId, [{ itemId: item.id, actionId: "prune" }], me);
   assert.deepEqual(plan.refused, []);
   assert.ok(plan.operations[0]!.effects.includes("  stale /fixture/two  spaces\nmise node@18 [dryrun] uninstall"));
+  assert.ok(!plan.operations[0]!.fingerprint.includes(home));
   clock.now += 7 * day;
+  // An equivalent explicit data root and unrelated environment changes are harmless.
+  hosts.current = new HostService({ ...hostDeps, workerEnv: { PATH: "", MISE_DATA_DIR: join(home, ".local/share/mise"), LANG: "C" } });
   await writeFile(join(install, "binary"), "different size");
   listing = { node: [{ version: "22", install_path: link, symlinked_to: install }] };
   preview = "mise node@22 [dryrun] uninstall";
-  const held = (await service.state(report.machineId)).plan!;
+  const held = (await service.state(report.machineId, me)).plan!;
   assert.deepEqual(held, plan);
   const run = await (await service.beginApply({ machineId: report.machineId, token: held.token, confirmCount: 1, acknowledged: [] }, me)).done;
   assert.deepEqual(run.outcomes.map(result => result.status), ["done"]);
   assert.deepEqual(fixture.calls.filter(argv => argv.includes("--yes")).map(argv => argv.slice(1)), [["prune", "--yes"]]);
+});
+
+test("the same mise command cannot prune a different installation after an environment refresh", async t => {
+  const { home, hosts, hostDeps, service, fixture } = await setup(t, { mise: args =>
+    args === "--version" ? "2026.1.0" : args === "ls --prunable --json" ? "{}" : "mise node@18 [dryrun] uninstall" });
+  for (const key of ["MISE_DATA_DIR", "XDG_DATA_HOME", "HOME", "MISE_CONFIG_DIR", "XDG_STATE_HOME"]) {
+    hosts.current = new HostService(hostDeps);
+    const report = await service.scanNow("fixture-box");
+    const plan = await service.dryRun(report.machineId, report.scanId, [{ itemId: "caches:mise", actionId: "prune" }], me);
+    hosts.current = new HostService({ ...hostDeps, workerEnv: { PATH: "", [key]: join(home, "other") } });
+    const run = await (await service.beginApply({ machineId: report.machineId, token: plan.token, confirmCount: 1, acknowledged: [] }, me)).done;
+    assert.equal(run.outcomes[0]?.status, "skipped", key);
+    assert.match(run.outcomes[0]?.reason ?? "", /command or its target changed/);
+  }
+  assert.ok(!fixture.calls.some(argv => argv.includes("--yes")));
+});
+
+test("brew cleanup allows candidate drift without comparing different measurement paths", async t => {
+  const { root, home, hostDeps, binaries } = await setup(t);
+  const brew = await placeholderTool(join(root, "tools"), "brew");
+  const machine = { machineId: "host-fixture", shell: "none" as const, binaries: { dust: binaries.dust, brew: [brew] }, disabled: [] };
+  const cache = join(home, "brew");
+  await mkdir(join(cache, "api"), { recursive: true });
+  await writeFile(join(cache, "api/packages.json"), "{}");
+  const a = join(cache, "a"), b = join(cache, "b");
+  await writeFile(a, "aaa");
+  await writeFile(b, "b");
+  let prefix = home;
+  const previews: string[][] = [];
+  const fixture = fixtureRunner({
+    other: argv => {
+      if (argv[0] !== brew) return undefined;
+      switch (argv.slice(1).join(" ")) {
+        case "--version": return { stdout: "Homebrew 4.9.1" };
+        case "--prefix": return { stdout: prefix };
+        case "--cache": return { stdout: cache };
+        case "cleanup --dry-run": {
+          const candidates = previews.shift() ?? [a, b];
+          return { stdout: candidates.map(path => "Would remove: " + path).join("\n") };
+        }
+        case "cleanup": return { stdout: "" };
+      }
+    },
+  });
+  const host = new HostService({ ...hostDeps, runner: fixture.runner, sources: [cachesSource] });
+  const signal = new AbortController().signal;
+  const { ctx } = await host.session(machine, signal);
+  const { items } = await cachesSource.inventory(ctx, { keys: ["brew"] });
+  const plan = await host.plan({ machine, selections: [{ item: items[0]!, actionId: "cleanup" }] }, signal);
+  assert.deepEqual(plan.refused, []);
+  const input = { machine, operation: plan.operations[0]! };
+  prefix = root;
+  assert.equal((await host.apply(input, signal)).status, "skipped");
+  prefix = home;
+  // Each recheck reads inventory and then plans. The measured scope shrinks from A+B to B.
+  previews.push([a], [a, b], [a, b], [b]);
+  const outcome = await host.apply(input, signal);
+  assert.equal(outcome.status, "done");
+  assert.deepEqual(previews, []);
+  assert.equal(outcome.beforeBytes, null);
+  assert.ok(outcome.afterBytes !== null);
+  assert.equal(fixture.calls.filter(argv => argv[1] === "cleanup" && argv.length === 2).length, 1);
 });
 
 test("delayed Go trim removes only unchanged reviewed entries, even after reused entries age again", async t => {

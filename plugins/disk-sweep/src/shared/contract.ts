@@ -164,7 +164,7 @@ export const uiContract = defineRpcContract({
     output: machineStateSchema,
   },
   discardPlan: {
-    input: z.object({ machineId: z.string().min(1) }).strict(),
+    input: z.object({ machineId: z.string().min(1), token: z.string().min(1) }).strict(),
     output: machineStateSchema,
   },
 });

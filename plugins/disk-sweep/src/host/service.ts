@@ -268,7 +268,9 @@ export class HostService {
     const beforeBytes = await session.measure(first.measurePaths);
     const final = await this.recheck(session, reviewed, "while it was being measured");
     if (typeof final === "string") return skipped(final, beforeBytes);
-    return this.execute(session, final, true, beforeBytes);
+    // A changing preview can drop paths between rechecks. Never subtract different scopes.
+    const samePaths = canonicalJson(first.measurePaths) === canonicalJson(final.measurePaths);
+    return this.execute(session, final, true, samePaths ? beforeBytes : null);
   }
 
   private async recheck(session: Session, reviewed: Operation, when: string): Promise<Operation | string> {
@@ -349,10 +351,10 @@ export class HostService {
   }
 }
 
-// Homebrew's installation and pnpm's versioned store are implicit in their argv.
+// The launcher alone does not identify the installation, cache or store.
 // Keep these adapter fingerprint fields bound independently of candidate lists.
 function cacheTarget(operation: Operation) {
-  return operation.fingerprint.split("\n").filter(line => /^(prefix|cache|store)=/.test(line)).join("\n");
+  return operation.fingerprint.split("\n").filter(line => /^(prefix|cache|store|miseRoots)=/.test(line)).join("\n");
 }
 
 function goRemoval(operation: Omit<Operation, "digest">) {

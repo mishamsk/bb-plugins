@@ -37,12 +37,12 @@ export default function plugin(bb: BbPluginApi) {
 
   bb.rpc.register(uiContract, {
     machines: async () => ({ machines: await service.machines() }),
-    state: ({ machineId }) => service.state(machineId),
+    state: ({ machineId }, context) => service.state(machineId, callerOf(context)),
     startScan: ({ machineId }, context) => service.startScan(machineId, callerOf(context)),
     cancelScan: ({ machineId }, context) => service.cancelScan(machineId, callerOf(context)),
     dryRun: ({ machineId, scanId, selections }, context) => service.dryRun(machineId, scanId, selections, callerOf(context)),
     apply: (input, context) => service.apply(input, callerOf(context)),
-    discardPlan: ({ machineId }, context) => service.discardPlan(machineId, callerOf(context)),
+    discardPlan: ({ machineId, token }, context) => service.discardPlan(machineId, token, callerOf(context)),
   });
 
   bb.cli.register(defineCli({

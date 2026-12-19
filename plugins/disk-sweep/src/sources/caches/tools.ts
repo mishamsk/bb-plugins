@@ -454,6 +454,20 @@ const brew: Adapter = {
 
 type MiseVersion = { version?: string; install_path?: string; symlinked_to?: string | null };
 const miseEnv = { NO_COLOR: "1" };
+
+// The same launcher can manage a different installation after the shell environment refreshes.
+// Bind only the roots used by prune. Keep environment values out of the reviewed fingerprint.
+function miseRoots(ctx: HostContext) {
+  const env = ctx.tools.env;
+  const home = env.HOME || ctx.home;
+  return hash([JSON.stringify([
+    env.MISE_DATA_DIR || join(env.XDG_DATA_HOME || join(home, ".local/share"), "mise"),
+    env.MISE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(home, ".config"), "mise"),
+    env.MISE_STATE_DIR || join(env.XDG_STATE_HOME || join(home, ".local/state"), "mise"),
+    env.MISE_CACHE_DIR || join(env.XDG_CACHE_HOME || join(home, ".cache"), "mise"),
+  ])]);
+}
+
 /** Preview lines shown in the review; the fingerprint covers all of them. */
 const misePreviewShown = 200;
 
@@ -537,7 +551,7 @@ const mise: Adapter = {
         gain: { kind: "about", bytes: null },
         // Not the sized folders: a size-only listing must not change what was reviewed.
         measurePaths: [],
-        fingerprint: { version: toolVersion, preview: hash(preview) },
+        fingerprint: { version: toolVersion, miseRoots: miseRoots(ctx), preview: hash(preview) },
       },
     };
   },

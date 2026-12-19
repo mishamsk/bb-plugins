@@ -123,9 +123,10 @@ export class ServerService {
     return entry;
   }
 
-  async state(machineId: string): Promise<MachineState> {
+  async state(machineId: string, caller: Caller): Promise<MachineState> {
     const entry = await this.entry(machineId);
-    return { machineId, scan: entry.scan, report: entry.report, plan: entry.plan, run: entry.run };
+    const plan = caller.pluginId === null && caller.userId && caller.userId === entry.planUser ? entry.plan : null;
+    return { machineId, scan: entry.scan, report: entry.report, plan, run: entry.run };
   }
 
   /** Host progress for a running scan. */
@@ -168,7 +169,7 @@ export class ServerService {
     refusePlugins(caller, "start a scan");
     const { done } = await this.beginScan(machineId);
     void done.catch(() => {});
-    return this.state(machineId);
+    return this.state(machineId, caller);
   }
 
   /** Scan and wait for the report (the CLI). */
@@ -193,7 +194,7 @@ export class ServerService {
     refusePlugins(caller, "cancel a scan");
     const entry = await this.entry(machineId);
     if (entry.busy === "scan") entry.abort?.abort();
-    return this.state(machineId);
+    return this.state(machineId, caller);
   }
 
   private async runScan(machine: Machine, entry: Entry, scanId: string, signal: AbortSignal): Promise<Report> {
@@ -290,6 +291,7 @@ export class ServerService {
 
   async dryRun(machineId: string, scanId: string, selections: readonly Selection[], caller: Caller): Promise<ReviewedPlan> {
     refusePlugins(caller, "review a cleanup");
+    if (!caller.userId) throw new UserError("Sign in to review a cleanup.");
     const machine = await this.machine(machineId);
     const entry = await this.entry(machine.id);
     if (entry.busy) throw new UserError("Wait for the running scan or cleanup to finish");
@@ -338,14 +340,16 @@ export class ServerService {
     return plan;
   }
 
-  async discardPlan(machineId: string, caller: Caller): Promise<MachineState> {
+  async discardPlan(machineId: string, token: string, caller: Caller): Promise<MachineState> {
     refusePlugins(caller, "discard a review");
     const entry = await this.entry(machineId);
+    if (!entry.plan || entry.plan.token !== token) throw new UserError("This review is no longer current.");
+    if (entry.planUser !== caller.userId) throw new UserError("This review belongs to another user.");
     entry.plan = null;
     entry.planUser = null;
     entry.epoch += 1;
     this.deps.publish(machineId);
-    return this.state(machineId);
+    return this.state(machineId, caller);
   }
 
   // ── Apply ───────────────────────────────────────────────────────────────────────────────────
@@ -353,7 +357,7 @@ export class ServerService {
   async apply(input: { machineId: string; token: string; confirmCount: number; acknowledged: readonly string[] }, caller: Caller): Promise<MachineState> {
     const { done } = await this.beginApply(input, caller);
     void done.catch(error => this.deps.log(`Cleanup run failed: ${errorText(error)}`));
-    return this.state(input.machineId);
+    return this.state(input.machineId, caller);
   }
 
   /** Validate and consume the held plan, then return the running cleanup. Exposed for tests. */

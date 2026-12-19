@@ -97,7 +97,8 @@ export const cachesSource: HostSource = {
     const { status, found, error } = await discover(ctx, adapter);
     if (!found) return refuse("unavailable", error ?? status.message ?? `${adapter.tool} is ${status.state}`);
     if (found.action.id !== actionId) return refuse("unsupported", `Unknown action ${actionId}`);
-    if (!found.sizeOnly && item.paths.length && [...item.paths].sort().join("\n") !== [...found.paths].sort().join("\n")) {
+    // Brew lists cleanup candidates here. Its prefix and cache are bound separately at Apply.
+    if (adapter.tool !== "brew" && !found.sizeOnly && item.paths.length && [...item.paths].sort().join("\n") !== [...found.paths].sort().join("\n")) {
       return refuse("changed", `${found.label} changed since the scan: now ${found.paths.join(", ") || "no paths"}`);
     }
     if (found.blocked) return refuse("unavailable", found.blocked);
