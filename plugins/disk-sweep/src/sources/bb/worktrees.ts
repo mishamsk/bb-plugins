@@ -76,19 +76,36 @@ function environmentBlock(environment: BbEnvironment, provider: ProviderKind | n
  * a branch with unpushed commits but loses uncommitted, untracked and ignored files and commits on a
  * detached HEAD. gt Worktrees removes without --force and keeps a worktree with changes.
  */
+/**
+ * The branch the environment was created for, when it was named explicitly: the provider's
+ * `branch` input that bb keeps with the environment. bb's `branchName` follows the checkout, so it
+ * cannot show that a worktree moved to another branch.
+ */
+export function recordedBranch(environment: BbEnvironment): string | null {
+  const inputs = environment.environmentProviderSelection?.inputs;
+  const branch = inputs && typeof inputs === "object" && !Array.isArray(inputs) ? (inputs as Record<string, unknown>).branch : undefined;
+  return typeof branch === "string" && branch.trim() ? branch.trim() : null;
+}
+
 function checkoutBlock(environment: BbEnvironment, provider: ProviderKind, git: GitState | undefined): Block | null {
+  const recorded = recordedBranch(environment);
   if (provider === "gt") {
-    // gt Worktrees keeps a checkout with changes, but commits on a detached HEAD or another branch
-    // than the one it recorded would not be kept.
+    // gt Worktrees settles the branch it recorded at creation. Commits on a detached HEAD or on a
+    // branch the checkout moved to would not be settled, so the checkout must still be on it.
+    if (!recorded) return { status: "unavailable", reason: "gt Worktrees chose this worktree's branch and keeps it in its own records, which bb does not share, so Disk Sweep cannot confirm the checkout is still on it. Check the worktree in bb and remove it there." };
     if (!git || git.state === "unknown") return { status: "unavailable", reason: `Could not read its git status${git ? `: ${git.message}` : ""}, so Disk Sweep cannot confirm which commits it holds.` };
     if (git.detached) return { status: "unavailable", reason: "HEAD is detached, so its commits are on no branch and removal could leave them unreachable. Check out its branch first." };
-    if (environment.branchName && git.branch !== environment.branchName) return { status: "changed", reason: `The checkout is on ${git.branch ?? "no branch"}, not ${environment.branchName}.` };
+    if (git.branch !== recorded) return { status: "changed", reason: `The checkout is on ${git.branch ?? "no branch"}, not ${recorded}, the branch gt Worktrees recorded.` };
+    if (environment.branchName && environment.branchName !== recorded) return { status: "changed", reason: `bb lists branch ${environment.branchName}, but gt Worktrees recorded ${recorded}.` };
     return null;
   }
   if (environment.additionalPaths.length) return { status: "unavailable", reason: `It also has worktrees of ${plural(environment.additionalPaths.length, "other repository")} whose changes Disk Sweep cannot check; bb would force-remove them.` };
   if (!git || git.state === "unknown") return { status: "unavailable", reason: `Could not read its git status${git ? `: ${git.message}` : ""}. bb force-removes the checkout, so uncommitted files would be lost.` };
   if (git.state === "dirty") return { status: "unavailable", reason: `${plural(git.files, "uncommitted or untracked file")}. Commit or discard them first; bb force-removes the checkout.` };
   if (git.detached && git.unmerged) return { status: "unavailable", reason: "HEAD is detached with commits on no branch; removal would leave them unreachable. Put them on a branch first." };
+  // bb settles the branch it created; a checkout moved to another branch is not that worktree any more.
+  const expected = recorded ?? environment.branchName;
+  if (!git.detached && expected && git.branch !== expected) return { status: "changed", reason: `The checkout is on ${git.branch ?? "no branch"}, not ${expected}.` };
   return null;
 }
 
@@ -121,7 +138,10 @@ function environmentRow(environment: BbEnvironment, links: readonly EnvironmentL
   if (git && git.state !== "unknown" && git.unmerged) notes.push("Has commits not merged into its base branch.");
 
   const fingerprint = canonicalJson({
-    environmentId: environment.id, hostId: environment.hostId, path, provider: environment.environmentProviderId, managed: environment.managed,
+    environmentId: environment.id, hostId: environment.hostId, path, managed: environment.managed,
+    // Remove and Recover share this: the provider, the branch it recorded, bb's branch and the checkout's.
+    provider: environment.environmentProviderId, providerInstance: environment.environmentProviderInstanceKey,
+    recordedBranch: recordedBranch(environment), branchName: environment.branchName, checkoutBranch: git && git.state !== "unknown" ? git.branch : null,
     heldBy: environment.heldBy, phase: environment.lifecycle.phase, needsRecovery, additionalPaths: environment.additionalPaths.map(entry => entry.path).sort(),
     git: provider === "built-in" && git && git.state !== "unknown" ? { state: git.state, detached: git.detached, unmerged: git.unmerged } : null,
     links: links.map(link => [link.thread.id, link.relation, link.thread.archivedAt]).sort((left, right) => String(left[0]).localeCompare(String(right[0]))),

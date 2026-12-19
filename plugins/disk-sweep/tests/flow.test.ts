@@ -426,7 +426,8 @@ test("bb worktrees and thread storage go through the server per machine, and a l
       callRpc: async ({ pluginId, method, input }: { pluginId: string; method: string; input: unknown }) => {
         if (pluginId === "gt-worktrees" && method === "pendingItems") return { items: [gtPending] };
         if (pluginId === "bb--git" && method === "workspaceStatus") return { outcome: "available", workspace: {
-          workingTree: { fileCount: 0, hasUncommittedChanges: false, state: "clean" }, checkout: { kind: "branch", branchName: "feature" },
+          // Each checkout is on the branch bb lists for it.
+          workingTree: { fileCount: 0, hasUncommittedChanges: false, state: "clean" }, checkout: { kind: "branch", branchName: `feature-${(input as { environmentId: string }).environmentId}` },
         } };
         if (pluginId === "bb--git" && method === "status") {
           return Object.fromEntries((input as { keys: string[] }).keys.map(key => [key, { outcome: "available", workspace: {

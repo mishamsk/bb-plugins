@@ -47,7 +47,7 @@ function fakeBb(location: Location = ownFolder) {
     thread("thr-nested", { environmentId: "env-nested" }),
   ];
   const environments = [
-    environment("env-a"), environment("env-live"), environment("env-gt", { environmentProviderId: "gt-worktree" }), environment("env-dirty"), environment("env-detached"),
+    environment("env-a"), environment("env-live"), environment("env-gt", { environmentProviderId: "gt-worktree", environmentProviderSelection: { inputs: { branch: "feature-env-gt" }, machine: { type: "existing", hostId: host } } }), environment("env-dirty"), environment("env-detached"),
     environment("env-folders", { additionalPaths: [{ path: "/fixture/worktrees/env-folders-lib", replaces: null }] }),
     environment("env-recover", { lifecycle: failedTeardown }),
     environment("env-other-provider", { environmentProviderId: "fictional-provider" }),
@@ -307,4 +307,39 @@ test("any folder of any environment blocks deleting it, and gt worktrees must be
   assert.match(action(byKey((await worktreesSource.inventory(ctx)).items, "env-gt"), "remove").disabledReason ?? "", /detached/);
   gitTrees["env-gt"] = { workingTree: workingTree.clean, checkout: { kind: "branch", branchName: "someone-else", headSha: "abc123" } };
   assert.match(action(byKey((await worktreesSource.inventory(ctx)).items, "env-gt"), "remove").disabledReason ?? "", /on someone-else, not feature-env-gt/);
+});
+
+test("a worktree whose checkout and bb branch moved together is refused, and Remove and Recover bind the branches", async () => {
+  const { ctx, environments, gitTrees } = fakeBb();
+  environments.push(environment("env-gt-unnamed", { environmentProviderId: "gt-worktree" }));
+  gitTrees["env-recover"] = { workingTree: workingTree.clean, checkout: { kind: "branch", branchName: "feature-env-recover", headSha: "abc123" } };
+  const action = (row: Item, id: string) => row.actions.find(candidate => candidate.id === id)!;
+  const rows = async () => (await worktreesSource.inventory(ctx)).items;
+  const fingerprint = async (key: string, actionId: string) => {
+    const planned = await worktreesSource.plan(ctx, { item: byKey(await rows(), key), actionId });
+    assert.ok(planned.ok, `${key} ${actionId} is offered`);
+    return planned.operation.fingerprint;
+  };
+
+  // Ordinary actions stay available while every branch agrees.
+  const before = { remove: await fingerprint("env-a", "remove"), recover: await fingerprint("env-recover", "recover"), gt: await fingerprint("env-gt", "remove") };
+  assert.match(action(byKey(await rows(), "env-gt-unnamed"), "remove").disabledReason ?? "", /keeps it in its own records/);
+
+  // gt: the checkout and bb's branch both moved away from the branch gt Worktrees recorded.
+  const gt = environments.find(row => row.id === "env-gt")!;
+  gt.branchName = "feature-moved";
+  gitTrees["env-gt"] = { workingTree: workingTree.clean, checkout: { kind: "branch", branchName: "feature-moved", headSha: "abc123" } };
+  assert.match(action(byKey(await rows(), "env-gt"), "remove").disabledReason ?? "", /not feature-env-gt, the branch gt Worktrees recorded/);
+
+  // Built-in: a switch bb also reports stays offered, but no longer matches the reviewed operation.
+  for (const id of ["env-a", "env-recover"]) {
+    environments.find(row => row.id === id)!.branchName = `${id}-moved`;
+    gitTrees[id] = { workingTree: workingTree.clean, checkout: { kind: "branch", branchName: `${id}-moved`, headSha: "abc123" } };
+  }
+  assert.notEqual(await fingerprint("env-a", "remove"), before.remove);
+  assert.notEqual(await fingerprint("env-recover", "recover"), before.recover);
+  // A checkout that moved while bb still lists the old branch is refused outright.
+  gitTrees["env-a"] = { workingTree: workingTree.clean, checkout: { kind: "branch", branchName: "someone-else", headSha: "abc123" } };
+  assert.match(action(byKey(await rows(), "env-a"), "remove").disabledReason ?? "", /on someone-else, not env-a-moved/);
+  assert.ok(before.gt);
 });
