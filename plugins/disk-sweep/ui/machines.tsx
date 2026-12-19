@@ -3,7 +3,7 @@ import { Button } from "../components/ui/button.tsx";
 import { Icon } from "../components/ui/icon.tsx";
 import { cn } from "../lib/utils.ts";
 import type { Machine, MachineState } from "../src/shared/model.ts";
-import { ago, formatDuration, scanView } from "./logic.ts";
+import { ago, formatDuration, isMacPlatform, platformName, scanView } from "./logic.ts";
 import { Banner, Eyebrow, Panel, Spinner, Tag } from "./primitives.tsx";
 
 export function MachinePicker({ machines, loading, error, selected, onSelect }: {
@@ -19,9 +19,10 @@ export function MachinePicker({ machines, loading, error, selected, onSelect }: 
         "flex min-h-14 cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 transition-colors focus-within:ring-1 focus-within:ring-ring",
         selected === machine.id ? "border-foreground/60 bg-state-active" : "border-border hover:bg-state-hover",
       )}>
-        <Icon name={machine.platform === "darwin" ? "Laptop" : "Server"} className="size-5 shrink-0 text-muted-foreground" />
+        <Icon name={isMacPlatform(machine.platform) ? "Laptop" : "Server"} className="size-5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium text-foreground">{machine.name}</span>
+          {machine.name !== machine.id ? <span className="block truncate font-mono text-[11px] text-muted-foreground">{machine.id}</span> : null}
           <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <span aria-hidden className={cn("inline-block size-1.5 rounded-full", machine.connected ? "bg-success" : "bg-muted-foreground/50")} />
             {machine.connected ? "Online" : "Offline"}{machine.platform ? ` · ${platformName(machine.platform)}` : ""}
@@ -34,7 +35,6 @@ export function MachinePicker({ machines, loading, error, selected, onSelect }: 
   </fieldset>;
 }
 
-const platformName = (platform: string) => platform === "darwin" ? "macOS" : platform === "linux" ? "Linux" : platform === "win32" ? "Windows" : platform;
 
 export function ScanControl({ machine, state, busy, now, onScan, onCancel }: {
   machine: Machine | null; state: MachineState | null; busy: boolean; now: number; onScan: () => void; onCancel: () => void;
@@ -52,8 +52,8 @@ export function ScanControl({ machine, state, busy, now, onScan, onCancel }: {
         </Button>}
       <p id="disk-sweep-scan-hint" className="text-xs text-muted-foreground">
         {disabledReason ?? (report
-          ? <>Last scan {ago(report.finishedAt, now)} · took {formatDuration(report.finishedAt - report.startedAt)}. Read-only; a new scan discards the selection and any dry run.</>
-          : "Read-only. Measures this machine's disk, caches, old versions, worktrees, thread storage and Trash.")}
+          ? <>Last scan {ago(report.finishedAt, now)} · took {formatDuration(report.finishedAt - report.startedAt)}. Scanning deletes nothing; a new scan discards the selection and any dry run.</>
+          : "Measures this machine's disk, caches, old versions, worktrees, thread storage and Trash. Scanning deletes nothing you can select here, but asking each tool for its paths can let it write its own logs, and gt Worktrees may drop its own expired records.")}
       </p>
     </div>
     {running ? <ScanProgress progress={view.progress} startedAt={view.startedAt} now={now} hasPrevious={view.hasPrevious} /> : null}

@@ -9,7 +9,7 @@ import { limits } from "../src/shared/settings.ts";
 import { ItemSections } from "./items.tsx";
 import {
   applyArchivedShortcut, chooseAction, clearItems, overlaps, planView, scanView, selectAll, selectionTotals, toggleItem, toSelections,
-  type ArchivedShortcut, type SelectionMap,
+  type ApplyRequest, type ArchivedShortcut, type SelectionMap,
 } from "./logic.ts";
 import { MachinePicker, ScanControl } from "./machines.tsx";
 import { Overview } from "./overview.tsx";
@@ -97,11 +97,17 @@ export function DiskSweepPage() {
     requestAnimationFrame(() => document.getElementById("disk-sweep-plan")?.closest("section")?.scrollIntoView({ behavior: "smooth", block: "start" }));
     return state ? { ...state, plan } : null;
   });
-  const onApply = (acknowledged: string[]) => run("apply", async () => {
-    const plan = state?.plan;
-    if (!plan) return null;
+  // Applies exactly the confirmed token on the confirmed machine, and only while that is still the
+  // plan this page shows for the selected machine.
+  const latest = useRef(state);
+  latest.current = state;
+  const onApply = (request: ApplyRequest) => run("apply", async () => {
+    const plan = latest.current?.plan;
+    if (current.current !== request.machineId || latest.current?.machineId !== request.machineId || plan?.token !== request.token || plan.operations.length !== request.confirmCount) {
+      throw new Error("The dry run changed before Apply was sent. Review the current dry run and confirm again.");
+    }
     setApplied(new Map(plan.operations.map(operation => [operation.id, operation])));
-    return rpc.call("apply", { machineId: machineId!, token: plan.token, confirmCount: plan.operations.length, acknowledged });
+    return rpc.call("apply", request);
   });
   const onDiscard = () => run("discard", () => rpc.call("discardPlan", { machineId: machineId! }));
 
@@ -122,7 +128,7 @@ export type DiskSweepViewProps = {
   busy: null | "scan" | "dryRun" | "apply" | "discard"; actionError: { kind: "scan" | "dryRun" | "apply"; text: string } | null; now: number;
   selection: SelectionMap; setSelection: (update: (current: SelectionMap) => SelectionMap) => void;
   applied: Map<string, Operation>; hiddenRun: string | null; onHideRun: (runId: string) => void;
-  onScan: () => void; onCancel: () => void; onDryRun: () => void; onApply: (acknowledged: string[]) => void; onDiscard: () => void;
+  onScan: () => void; onCancel: () => void; onDryRun: () => void; onApply: (request: ApplyRequest) => void; onDiscard: () => void;
   onOpenThread: (threadId: string) => void;
 };
 
@@ -136,7 +142,7 @@ export function DiskSweepView(props: DiskSweepViewProps) {
   const locked = scanning || running || busy === "apply";
   const totals = useMemo(() => selectionTotals(report, selection), [report, selection]);
   const overlap = useMemo(() => overlaps(report?.items.filter(item => selection.has(item.id)) ?? []), [report, selection]);
-  const plan = state?.plan ? planView(state.plan, report, selection, now) : null;
+  const plan = state?.plan ? planView(state.plan, report, selection, now, props.machineId) : null;
   const dryRunBlocker = !report ? "Scan first." : scanning ? "Wait for the scan to finish." : running ? "Wait for the current run to finish."
     : selection.size === 0 ? "Select at least one row." : selection.size > limits.maxSelections ? `Select at most ${limits.maxSelections}.` : null;
   const canDryRun = dryRunBlocker === null;
@@ -169,8 +175,8 @@ export function DiskSweepView(props: DiskSweepViewProps) {
         {props.actionError?.kind === "scan" ? <Banner tone="critical" title="The scan did not start">{props.actionError.text}</Banner> : null}
       </section>
 
-      {showRun && state?.run ? <RunOutcome run={state.run} operations={props.applied} now={now} onDismiss={() => props.onHideRun(state.run!.runId)} /> : null}
-      {plan ? <PlanReview view={plan} report={report} busy={busy !== null || running} error={props.actionError?.kind === "apply" ? props.actionError.text : null}
+      {showRun && state?.run ? <RunOutcome run={state.run} machine={props.machine} operations={props.applied} now={now} onDismiss={() => props.onHideRun(state.run!.runId)} /> : null}
+      {plan ? <PlanReview key={plan.plan.token} view={plan} report={report} machineId={props.machineId} machine={props.machine} busy={busy !== null || running} error={props.actionError?.kind === "apply" ? props.actionError.text : null}
         onApply={props.onApply} onDiscard={props.onDiscard} onDryRunAgain={props.onDryRun} /> : null}
 
       {props.machineId && !report && scan.kind !== "running" && !props.stateError && state ? <EmptyScan /> : null}
