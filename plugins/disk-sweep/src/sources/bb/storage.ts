@@ -43,7 +43,7 @@ async function folders(ctx: ServerContext, root: string, scope?: Scope): Promise
     // Apply re-reads only the selected folders; a folder that cannot be measured counts as gone.
     const names = scope.keys.filter(segment);
     const sizes = await ctx.host.sizePaths(names.map(name => ({ id: name, path: `${root}/${name}` })));
-    return { folders: sizes.filter(size => size.bytes !== null).map(size => ({ name: size.id, path: `${root}/${size.id}`, bytes: size.bytes })), error: null };
+    return { folders: sizes.filter(size => size.bytes !== null && !size.missing).map(size => ({ name: size.id, path: `${root}/${size.id}`, bytes: size.bytes })), error: null };
   }
   const listing = await ctx.host.sizeChildren(root);
   if (!listing.exists) return { folders: [], error: listing.error };
