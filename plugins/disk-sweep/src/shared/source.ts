@@ -7,7 +7,7 @@
  * `command` and `remove` steps.
  *
  * Apply re-reads state the same way as the dry run: `inventory(ctx, { keys: [item.key] })`, then
- * `plan(ctx, …)`. Lead compares digests and skips a changed operation; a refusal from `plan`
+ * `plan(ctx, …)`. Lead checks the digest (command binding or reviewed Go entries for caches); a refusal from `plan`
  * (busy, changed, unavailable) skips it with that reason. So `plan` must be deterministic for an
  * unchanged machine, and `fingerprint` must capture what makes the operation safe (identities,
  * versions, link sets), never values that drift on their own such as cache size.

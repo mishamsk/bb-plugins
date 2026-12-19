@@ -31,9 +31,23 @@ async function crossesDevice(path: string, device: number): Promise<boolean> {
   return false;
 }
 
-export type RemoveResult = { path: string; status: "removed" | "missing" | "refused" | "failed"; reason: string | null };
+// Go refreshes mtime on use. Also catch a replacement with a backdated mtime.
+function entryIdentity(info: import("node:fs").Stats) {
+  return [info.dev, info.ino, info.birthtimeMs, info.ctimeMs, info.mtimeMs].join(":");
+}
 
-export async function removeInside(root: string, paths: readonly string[]): Promise<RemoveResult[]> {
+export async function snapshotEntries(paths: readonly string[]) {
+  const identities = [];
+  for (const path of paths) {
+    const info = await lstat(path).catch(() => null);
+    identities.push(info && (info.isFile() || info.isDirectory()) ? entryIdentity(info) : null);
+  }
+  return identities;
+}
+
+export type RemoveResult = { path: string; status: "removed" | "changed" | "missing" | "refused" | "failed"; reason: string | null };
+
+export async function removeInside(root: string, paths: readonly string[], identities?: readonly (string | null)[]): Promise<RemoveResult[]> {
   const refuseAll = (reason: string) => paths.map((path): RemoveResult => ({ path, status: "refused", reason }));
   if (!isAbsolute(root) || resolve(root) !== root || root === sep) return refuseAll("The root is not a normalized absolute folder");
   let realRoot: string, rootDevice: number;
@@ -44,7 +58,7 @@ export async function removeInside(root: string, paths: readonly string[]): Prom
     rootDevice = info.dev;
   } catch { return refuseAll("The root does not exist"); }
   const results: RemoveResult[] = [];
-  for (const path of paths) {
+  for (const [index, path] of paths.entries()) {
     if (!isAbsolute(path) || resolve(path) !== path || !inside(root, path)) { results.push({ path, status: "refused", reason: "Not strictly inside the root" }); continue; }
     let target: string;
     try { target = join(await realpath(dirname(path)), basename(path)); } catch { results.push({ path, status: "missing", reason: null }); continue; }
@@ -53,6 +67,10 @@ export async function removeInside(root: string, paths: readonly string[]): Prom
     try {
       const info = await lstat(target);
       if (info.dev !== rootDevice) { results.push({ path, status: "refused", reason: "On another filesystem" }); continue; }
+      if (identities && (target !== path || info.isSymbolicLink() || identities[index] !== entryIdentity(info))) {
+        results.push({ path, status: "changed", reason: "Replaced or used since review" });
+        continue;
+      }
       if (info.isDirectory()) {
         if (await crossesDevice(target, rootDevice)) { results.push({ path, status: "refused", reason: "Contains another mounted filesystem" }); continue; }
         await rm(target, { recursive: true, force: false });

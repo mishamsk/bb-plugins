@@ -74,7 +74,7 @@ export const hostContract = defineRpcContract({
   },
   /**
    * Apply one reviewed host-source operation. The host re-plans it from current state and runs the
-   * freshly derived steps only when the digest matches; it never runs commands from its input.
+   * freshly derived steps only within the reviewed scope; it never runs commands from its input.
    */
   apply: {
     input: z.object({ machine, operation: operationSchema }).strict(),

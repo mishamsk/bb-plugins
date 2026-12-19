@@ -93,7 +93,6 @@ export const settingsDescriptors = {
 
 /** Fixed policy, not settings. */
 export const limits = {
-  planTtlMs: 5 * 60 * 1000,
   maxSelections: 2000,
   uncoveredLargest: 10,
   outputTailBytes: 4096,

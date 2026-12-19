@@ -3,13 +3,15 @@
  * shell environment, tool resolution, a memoized dust sizer and a stable neutral working folder
  * (`<plugin data>/neutral`, so a dry run and its apply derive identical commands).
  *
- * Apply never runs steps from its input: it re-reads the item, re-plans it, compares digests and
- * runs the freshly derived steps, after checking they stay within the item's own paths and tools.
+ * Apply never runs steps from its input: it re-reads the item, re-plans it and runs the freshly
+ * derived steps, after checking they stay within the item's own paths and tools. They must match the
+ * reviewed digest, except that a cache command may run when its command is unchanged and a cache
+ * removal may run on the reviewed paths the fresh plan still lists (see `recheck`).
  */
 import { lstat, mkdir, readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import type { HostScan, SizeResult } from "../shared/contract.ts";
-import { digestOperation, sealOperation } from "../shared/digest.ts";
+import { canonicalJson, digestOperation, sealOperation } from "../shared/digest.ts";
 import {
   fillGain, itemSchema, operationId, toolIdSchema, type Item, type Operation, type Outcome, type Refusal, type SourceStatus, type Step, type ToolStatus,
 } from "../shared/model.ts";
@@ -17,7 +19,7 @@ import { limits, type ResolvedMachine } from "../shared/settings.ts";
 import type { HostContext, HostSource, Runner } from "../shared/source.ts";
 import { tail } from "./exec.ts";
 import { dustChildren, dustSize, dustTree, dyskVolume } from "./measure.ts";
-import { removeInside, within } from "./remove.ts";
+import { removeInside, snapshotEntries, within } from "./remove.ts";
 import { computeUncovered, listProcesses, sameVolume, trashItem, trashPath } from "./reports.ts";
 import { readSnapshots } from "./snapshots.ts";
 import { captureShellEnv, MachineTools, type ShellEnv } from "./tools.ts";
@@ -221,6 +223,8 @@ export class HostService {
     if (!result.ok) return result;
     const problem = await this.validate(result.operation, fresh, target.actionId, session);
     if (problem) return refuse("unsupported", `Refused: ${problem}`);
+    const trim = goRemoval(result.operation);
+    if (carry && trim) trim.identities = await snapshotEntries(trim.paths);
     const operation = sealOperation({ ...result.operation, gain: fillGain(result.operation.gain, fresh.allocatedBytes) });
     if (offer.mode === "preview") return refuse("preview-only", `Preview only. ${operation.effects} ${describeSteps(operation.steps)}`);
     return { ok: true, operation };
@@ -255,18 +259,45 @@ export class HostService {
 
   async apply(input: { machine: ResolvedMachine; operation: Operation }, signal: AbortSignal): Promise<Outcome> {
     const reviewed = input.operation;
-    const skipped = (reason: string): Outcome => ({ operationId: reviewed.id, status: "skipped", reason, beforeBytes: null, afterBytes: null, output: "" });
+    const skipped = (reason: string, beforeBytes: number | null = null): Outcome => ({ operationId: reviewed.id, status: "skipped", reason, beforeBytes, afterBytes: null, output: "" });
+    if (digestOperation(reviewed) !== reviewed.digest) return skipped("The operation does not match its digest");
     const session = await this.session(input.machine, signal);
+    const first = await this.recheck(session, reviewed, "since the dry run");
+    if (typeof first === "string") return skipped(first);
+    // Measuring can take minutes. Revalidate again immediately before execution.
+    const beforeBytes = await session.measure(first.measurePaths);
+    const final = await this.recheck(session, reviewed, "while it was being measured");
+    if (typeof final === "string") return skipped(final, beforeBytes);
+    return this.execute(session, final, true, beforeBytes);
+  }
+
+  private async recheck(session: Session, reviewed: Operation, when: string): Promise<Operation | string> {
     const target = { source: reviewed.source, id: reviewed.itemId, actionId: reviewed.actionId };
     const result = await this.planOne(session, target, undefined, false);
-    if (!result.ok) return skipped(result.refusal.reason);
-    if (result.operation.digest !== reviewed.digest) return skipped("It changed since the dry run. Scan and review again.");
-    // Measuring can take minutes: check once more right before anything runs.
-    const beforeBytes = await session.measure(result.operation.measurePaths);
-    const final = await this.planOne(session, target, undefined, false);
-    if (!final.ok) return { ...skipped(final.refusal.reason), beforeBytes };
-    if (final.operation.digest !== reviewed.digest) return { ...skipped("It changed while it was being measured. Scan and review again."), beforeBytes };
-    return this.execute(session, final.operation, true, beforeBytes);
+    if (!result.ok) return result.refusal.reason;
+    const fresh = result.operation;
+    const changed = `It changed ${when}. Scan and review again.`;
+    if (fresh.id !== reviewed.id || fresh.source !== reviewed.source || fresh.extraConfirm !== reviewed.extraConfirm) return changed;
+
+    // Native tools decide their own candidates. Bind the complete command, never the preview
+    // or sizing paths. Only the freshly validated adapter supplies executable steps and paths.
+    if (fresh.source === "caches" && fresh.steps.every(step => step.type === "command")) {
+      if (canonicalJson(fresh.steps) !== canonicalJson(reviewed.steps) || cacheTarget(fresh) !== cacheTarget(reviewed)) {
+        return "The command or its target changed since the dry run. Scan and review again.";
+      }
+      return fresh;
+    }
+
+    const trim = goRemoval(reviewed);
+    const current = goRemoval(fresh);
+    if (!trim || !current) return fresh.digest === reviewed.digest ? fresh : changed;
+    if (trim.root !== current.root || !trim.identities) return changed;
+    // Intersect even after the cutoff rolls forward. Check identity at the point of deletion.
+    const approved = new Map(trim.paths.map((path, index) => [path, trim.identities?.[index]]));
+    current.paths = current.paths.filter(path => approved.has(path));
+    if (!current.paths.length) return "No reviewed Go cache entries remain eligible.";
+    current.identities = current.paths.map(path => approved.get(path) ?? null);
+    return fresh;
   }
 
   async runSteps(input: { machine: ResolvedMachine; operation: Operation }, signal: AbortSignal): Promise<Outcome> {
@@ -289,7 +320,7 @@ export class HostService {
         output.push(`$ ${step.command.argv.join(" ")}`, result.stdout, result.stderr);
         if (result.timedOut || result.exitCode !== 0) { failure = result.timedOut ? "Timed out" : `Exited with ${result.exitCode ?? result.signal}`; break; }
       } else {
-        const results = await removeInside(step.root, step.paths);
+        const results = await removeInside(step.root, step.paths, step.identities);
         output.push(...results.map(entry => `${entry.status}: ${entry.path}${entry.reason ? ` (${entry.reason})` : ""}`));
         const bad = results.filter(entry => entry.status === "refused" || entry.status === "failed");
         if (bad.length > 0) { failure = `${bad.length} of ${results.length} paths were not removed`; break; }
@@ -316,6 +347,18 @@ export class HostService {
     const { tools } = await this.session(input.machine, signal);
     return dustChildren(tools, input.root, dustTimeoutMs);
   }
+}
+
+// Homebrew's installation and pnpm's versioned store are implicit in their argv.
+// Keep these adapter fingerprint fields bound independently of candidate lists.
+function cacheTarget(operation: Operation) {
+  return operation.fingerprint.split("\n").filter(line => /^(prefix|cache|store)=/.test(line)).join("\n");
+}
+
+function goRemoval(operation: Omit<Operation, "digest">) {
+  const [step] = operation.steps;
+  return operation.source === "caches" && operation.itemId === "caches:go" && operation.actionId === "trim-2d"
+    && operation.steps.length === 1 && step?.type === "remove" ? step : null;
 }
 
 export function describeSteps(steps: readonly Step[]): string {
