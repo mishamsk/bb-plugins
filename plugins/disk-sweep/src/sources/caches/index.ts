@@ -11,7 +11,7 @@
  */
 import { itemId, operationId, type Item, type Step, type ToolStatus } from "../../shared/model.ts";
 import type { HostContext, HostSource, PlanResult } from "../../shared/source.ts";
-import { adapters, type Adapter, type Found } from "./tools.ts";
+import { adapters, ToolError, type Adapter, type Found } from "./tools.ts";
 
 type Discovered = { adapter: Adapter; status: ToolStatus; found: Found | null; error: string | null };
 
@@ -26,7 +26,8 @@ async function discover(ctx: HostContext, adapter: Adapter): Promise<Discovered>
     if ("absent" in result) return { adapter, status: { ...status, message: result.absent }, found: null, error: null };
     return { adapter, status, found: result, error: null };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    // Reports are saved: keep only messages written for them, never raw tool or system output.
+    const message = error instanceof ToolError ? error.message : `Could not read ${adapter.tool}'s cache settings`;
     return { adapter, status: { ...status, state: "error", message }, found: null, error: message };
   }
 }
