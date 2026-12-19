@@ -391,9 +391,21 @@ test("bb worktrees and thread storage go through the server per machine, and a l
   });
   const environment = (id: string, hostId: string, path: string) => ({
     id, hostId, path, additionalPaths: [], name: null, branchName: `feature-${id}`, isWorktree: true, workspaceProvisionType: "managed-worktree",
-    managed: true, heldBy: null, environmentProviderId: "worktree", lifecycle: { phase: "active", retireAt: null, teardown: null }, hostLifecycle: "active", status: "ready",
+    managed: true, heldBy: null, environmentProviderId: "git-worktree", lifecycle: { phase: "active", retireAt: null, teardown: null }, hostLifecycle: "active", status: "ready",
   });
   const threads = [thread("thr-a", { environmentId: "env-a" }), thread("thr-b", { environmentId: "env-b" })];
+  // A worktree gt Worktrees kept for a decision; its checkout's branch is read on the machine.
+  const gtPath = join(home, "trees/gt-kept");
+  const gitDir = join(home, "repo/.git/worktrees/gt-kept");
+  await mkdir(gitDir, { recursive: true });
+  await mkdir(gtPath, { recursive: true });
+  await writeFile(join(gtPath, ".git"), `gitdir: ${gitDir}\n`);
+  await writeFile(join(gitDir, "HEAD"), "ref: refs/heads/feature-gt\n");
+  const gtPending = {
+    id: "pend-1", kind: "uncommitted-worktree", threadId: "thr-b", threadTitle: null, projectId: null, environmentId: "env-gone", hostId: "host-a",
+    repoPath: join(home, "repo"), branch: "feature-gt", worktreePath: gtPath, branchOid: "abc123", createdBranch: true, branchOrigin: "created",
+    pullRequest: null, reason: "It has 2 modified files.", createdAt: Date.now() - 1000, expiresAt: Date.now() + 86_400_000, actions: ["keep", "delete", "force-delete", "dismiss"],
+  };
   const environments = [environment("env-a", "host-a", join(home, "trees/env-a")), environment("env-b", "host-a", join(home, "trees/env-b"))];
   const calls: string[] = [];
   const machine = (id: string) => ({ id, name: id, status: "connected", type: "persistent", lifecycle: { phase: "active" }, os: { family: "linux" } });
@@ -412,7 +424,10 @@ test("bb worktrees and thread storage go through the server per machine, and a l
     },
     plugins: {
       callRpc: async ({ pluginId, method, input }: { pluginId: string; method: string; input: unknown }) => {
-        if (pluginId === "gt-worktrees" && method === "pendingItems") return { items: [] };
+        if (pluginId === "gt-worktrees" && method === "pendingItems") return { items: [gtPending] };
+        if (pluginId === "bb--git" && method === "workspaceStatus") return { outcome: "available", workspace: {
+          workingTree: { fileCount: 0, hasUncommittedChanges: false, state: "clean" }, checkout: { kind: "branch", branchName: "feature" },
+        } };
         if (pluginId === "bb--git" && method === "status") {
           return Object.fromEntries((input as { keys: string[] }).keys.map(key => [key, { outcome: "available", workspace: {
             workingTree: { fileCount: 0, hasUncommittedChanges: false, state: "clean" }, checkout: { kind: "branch", branchName: `feature-${key}` },
@@ -460,8 +475,16 @@ test("bb worktrees and thread storage go through the server per machine, and a l
   const tree = report.items.find(item => item.id === "worktrees:env-b")!;
   assert.ok(storage && tree, "both rows are listed");
   assert.equal(storage.allocatedBytes, 400);
+  const decision = (items: typeof report.items) => items.find(item => item.group === "gt-pending")!;
+  const forceDelete = (items: typeof report.items) => decision(items).actions.find(action => action.id === "force-delete")!;
+  assert.equal(forceDelete(report.items).disabledReason, null, "the checkout is still on the recorded branch");
+  await writeFile(join(gitDir, "HEAD"), "ref: refs/heads/someone-else\n");
+  const moved = await service.scanNow("host-a");
+  assert.ok(forceDelete(moved.items).disabledReason, "a checkout now on another branch cannot be deleted");
+  await writeFile(join(gitDir, "HEAD"), "ref: refs/heads/feature-gt\n");
+  const current = await service.scanNow("host-a");
 
-  const plan = await service.dryRun("host-a", report.scanId, [{ itemId: storage.id, actionId: "clear" }, { itemId: tree.id, actionId: "remove" }], me);
+  const plan = await service.dryRun("host-a", current.scanId, [{ itemId: storage.id, actionId: "clear" }, { itemId: tree.id, actionId: "remove" }], me);
   assert.deepEqual(plan.refused, []);
   const warned = plan.operations.filter(operation => operation.extraConfirm).map(operation => operation.id);
   await assert.rejects(service.beginApply({ machineId: "host-a", token: plan.token, confirmCount: plan.operations.length, acknowledged: [] }, me), /Confirm the warning/);

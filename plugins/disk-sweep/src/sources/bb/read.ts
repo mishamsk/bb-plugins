@@ -5,7 +5,7 @@
  */
 import { z } from "zod";
 import type { ThreadLink } from "../../shared/model.ts";
-import type { HostReads, ServerContext } from "../../shared/source.ts";
+import type { ServerContext } from "../../shared/source.ts";
 
 type Sdk = ServerContext["sdk"];
 export type BbThread = Awaited<ReturnType<Sdk["threads"]["list"]>>[number];
@@ -194,14 +194,12 @@ export async function readGit(ctx: ServerContext, environmentIds: readonly strin
 }
 
 /**
- * The branch checked out at a path on the chosen machine, from the host worker. Until the lead's
- * host reads provide `worktreeBranch`, Disk Sweep cannot confirm a checkout and refuses to delete it.
+ * The branch checked out at a path on the chosen machine, read by the host worker from the
+ * checkout's files. Without that read Disk Sweep cannot confirm a checkout and refuses to delete it.
  */
-type BranchReads = HostReads & { worktreeBranch?(path: string): Promise<string | null> };
 export async function checkoutBranch(ctx: ServerContext, path: string): Promise<{ branch: string | null } | { error: string }> {
-  const reads = ctx.host as BranchReads;
-  if (!reads.worktreeBranch) return { error: "this Disk Sweep host cannot read a checkout's branch yet" };
-  try { return { branch: await reads.worktreeBranch(path) }; } catch (error) { return { error: message(error) }; }
+  if (!ctx.host.worktreeBranch) return { error: "this Disk Sweep host cannot read a checkout's branch" };
+  try { return { branch: await ctx.host.worktreeBranch(path) }; } catch (error) { return { error: message(error) }; }
 }
 
 export function message(error: unknown) { return error instanceof Error ? error.message : String(error); }
