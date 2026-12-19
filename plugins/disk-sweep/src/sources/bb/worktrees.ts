@@ -60,11 +60,19 @@ function environmentBlock(environment: BbEnvironment, links: readonly Environmen
   return linkBlock(links);
 }
 
-function gitBlock(git: GitState | undefined): Block | null {
-  if (!git || git.state === "unknown") return { status: "unavailable", reason: `Could not read its git status${git ? `: ${git.message}` : ""}. Uncommitted files would be lost.` };
-  if (git.state === "dirty") return { status: "unavailable", reason: `${plural(git.files, "uncommitted or untracked file")}. Commit or discard them first; removal would delete them.` };
+/**
+ * bb's built-in teardown runs `git worktree remove --force` on every folder of the environment.
+ * It keeps a branch with unpushed commits, but loses uncommitted, untracked and ignored files and
+ * commits made on a detached HEAD. Block what Disk Sweep can see; confirm ignored files.
+ */
+function builtInBlock(environment: BbEnvironment, git: GitState | undefined): Block | null {
+  if (environment.additionalPaths.length) return { status: "unavailable", reason: `It also has worktrees of ${plural(environment.additionalPaths.length, "other repository")} whose changes Disk Sweep cannot check; bb would force-remove them.` };
+  if (!git || git.state === "unknown") return { status: "unavailable", reason: `Could not read its git status${git ? `: ${git.message}` : ""}. bb force-removes the checkout, so uncommitted files would be lost.` };
+  if (git.state === "dirty") return { status: "unavailable", reason: `${plural(git.files, "uncommitted or untracked file")}. Commit or discard them first; bb force-removes the checkout.` };
+  if (git.detached && git.unmerged) return { status: "unavailable", reason: "HEAD is detached with commits on no branch; removal would leave them unreachable. Put them on a branch first." };
   return null;
 }
+const ignoredConfirm = "Ignored files in the checkout, such as dependencies, build output and local env files, are deleted with it.";
 
 function environmentRow(environment: BbEnvironment, links: readonly EnvironmentLink[], git: GitState | undefined): Row {
   const path = environment.path!;
@@ -88,27 +96,27 @@ function environmentRow(environment: BbEnvironment, links: readonly EnvironmentL
     phase: environment.lifecycle.phase, needsRecovery, git: gt ? null : git?.state ?? null,
     links: links.map(link => [link.thread.id, link.relation, link.thread.archivedAt]).sort((left, right) => String(left[0]).localeCompare(String(right[0]))),
   });
-  const removeBlock = base ?? (needsRecovery ? { status: "unavailable" as const, reason: "Its last removal failed and needs recovery; use Recover." } : null) ?? (gt ? null : gitBlock(git));
+  const removeBlock = base ?? (needsRecovery ? { status: "unavailable" as const, reason: "Its last removal failed and needs recovery; use Recover." } : null) ?? (gt ? null : builtInBlock(environment, git));
   const teardownText = gt
     ? "gt Worktrees removes the checkout and settles its branch: it keeps a worktree with modified or untracked files and any branch it created that is unpublished or differs from its remote, and lists each under gt pending decisions."
-    : "bb runs the repository's .bb-env-teardown.sh, stops processes whose working directory is inside the worktree, removes the checkout and deletes the branch bb created only when every commit is on a remote, a tag or its base; otherwise the branch stays.";
+    : "bb runs the repository's .bb-env-teardown.sh, stops processes whose working directory is inside the worktree, removes the checkout with git worktree remove --force, and deletes the branch bb created only when every commit is on a remote, a tag or its base; otherwise the branch stays.";
   const offers = new Map<string, Offer>();
   offers.set("remove", {
-    offer: offer("remove", "Remove worktree", removeBlock, null),
+    offer: offer("remove", "Remove worktree", removeBlock, ignoredConfirm),
     block: removeBlock,
     draft: () => ({
       title: `Remove worktree ${environment.name ?? branch}`,
       effects: [
         `Asks bb to remove worktree ${path} (branch ${branch}, environment ${environment.id}) now, as bb environment delete does.`,
         teardownText,
-        "Ignored files such as dependencies, build output and local env files go with the checkout.",
+        ignoredConfirm,
         links.length ? `Linked threads keep their conversations: ${links.map(link => `${threadTitle(link.thread)} (${link.relation})`).join(", ")}.` : "No thread uses it.",
         "Removal finishes in the background, so the measured change can lag.",
       ].join(" "),
-      steps: [{ type: "server", action: "environment-delete", target: { environmentId: environment.id, hostId: environment.hostId }, description: `bb environment delete ${environment.id}` }],
+      steps: [{ type: "server", action: "environment-delete", target: { environmentId: environment.id, hostId: environment.hostId }, description: `bb SDK environments.delete({"environmentId":"${environment.id}"}), the call behind bb environment delete ${environment.id}` }],
       gain: measured(gt ? "upTo" : "about"),
       measurePaths: [path],
-      extraConfirm: null,
+      extraConfirm: ignoredConfirm,
       fingerprint,
     }),
   });
@@ -120,7 +128,7 @@ function environmentRow(environment: BbEnvironment, links: readonly EnvironmentL
       draft: () => ({
         title: `Recover removal of worktree ${environment.name ?? branch}`,
         effects: `Acknowledges the failed removal of ${path} (environment ${environment.id}), as bb environment cleanup --recover does: marks interrupted hooks finished, resets the retry budget and retries removal. bb refuses while any of your processes uses the folder and never stops them.${teardown?.message ? ` Last failure: ${teardown.message}` : ""}`,
-        steps: [{ type: "server", action: "environment-recover", target: { environmentId: environment.id, hostId: environment.hostId }, description: `bb environment cleanup ${environment.id} --recover` }],
+        steps: [{ type: "server", action: "environment-recover", target: { environmentId: environment.id, hostId: environment.hostId }, description: `bb SDK environments.experimental_cleanup({"environmentId":"${environment.id}","recover":true}), the call behind bb environment cleanup ${environment.id} --recover` }],
         gain: measured("upTo"),
         measurePaths: [path],
         extraConfirm: "I inspected the failed removal and no setup or teardown hook is still running.",
@@ -197,7 +205,7 @@ function gtRow(item: GtPending, threads: ReadonlyMap<string, BbThread>, now: num
       draft: () => ({
         title: `${text.label}: ${worktree ? item.worktreePath : item.branch}`,
         effects: text.effects,
-        steps: [{ type: "server", action: "gt-resolve", target: { pendingId: item.id, action }, description: `gt Worktrees resolvePendingItem ${item.id} ${action}` }],
+        steps: [{ type: "server", action: "gt-resolve", target: { pendingId: item.id, action }, description: `gt-worktrees RPC resolvePendingItem(${JSON.stringify({ id: item.id, action })})` }],
         gain: frees ? measured(action === "delete" ? "upTo" : "about") : () => ({ kind: "exact", bytes: 0 }),
         measurePaths: worktree ? [item.worktreePath] : [],
         extraConfirm: text.extraConfirm,

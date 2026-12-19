@@ -42,9 +42,10 @@ export function threadNotes(thread: BbThread): string[] {
 
 export type EnvironmentLink = { thread: BbThread; relation: "primary" | "attached" };
 
+/** `unmerged`: commits not in the base branch. `detached`: HEAD is on no branch. */
 export type GitState =
-  | { state: "clean"; unmerged: boolean }
-  | { state: "dirty"; files: number; unmerged: boolean }
+  | { state: "clean"; unmerged: boolean; detached: boolean }
+  | { state: "dirty"; files: number; unmerged: boolean; detached: boolean }
   | { state: "unknown"; message: string };
 
 const gtActionSchema = z.enum(["keep", "delete", "force-delete", "dismiss"]);
@@ -70,6 +71,7 @@ const gitAvailableSchema = z.object({
   outcome: z.literal("available"),
   workspace: z.object({
     workingTree: z.object({ fileCount: z.number(), hasUncommittedChanges: z.boolean(), state: z.string() }).passthrough(),
+    checkout: z.object({ kind: z.string() }).passthrough().optional(),
   }).passthrough(),
 }).passthrough();
 
@@ -170,9 +172,10 @@ export async function readGit(ctx: ServerContext, environmentIds: readonly strin
         continue;
       }
       const tree = parsed.data.workspace.workingTree;
+      const detached = parsed.data.workspace.checkout?.kind !== "branch";
       const unmerged = tree.state === "committed_unmerged" || tree.state === "dirty_and_committed_unmerged";
       const dirty = tree.hasUncommittedChanges || tree.fileCount > 0 || tree.state === "untracked" || tree.state.startsWith("dirty");
-      result.set(key, dirty ? { state: "dirty", files: tree.fileCount, unmerged } : { state: "clean", unmerged });
+      result.set(key, dirty ? { state: "dirty", files: tree.fileCount, unmerged, detached } : { state: "clean", unmerged, detached });
     }
   }
   return result;

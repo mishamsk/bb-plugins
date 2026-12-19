@@ -4,8 +4,9 @@
  * Rows are the direct child folders of the machine's thread storage root, matched to threads by
  * id (archived and hidden included). `clear` removes one archived thread's storage through
  * Storage & retention's `clearThread` (the same as `bb storage clear-thread`), never by deleting
- * files here and never with a Storage rescan. Live or busy threads, storage bb places elsewhere,
- * and worktrees inside the folder that live threads use or that hold uncommitted files block it.
+ * files here and never with a Storage rescan. Live or busy threads, threads without an environment,
+ * storage bb places in another folder or on another machine, and worktrees inside the folder that
+ * live threads use or that hold uncommitted files block it.
  */
 import { itemId, operationId, type ActionOffer, type Item, type Operation, type Refusal } from "../../shared/model.ts";
 import type { PlanResult, PlanTarget, Scope, ServerContext, ServerSource, SourceInventory } from "../../shared/source.ts";
@@ -48,6 +49,9 @@ function block(thread: BbThread, contained: readonly BbEnvironment[], state: BbS
   if (thread.archivedAt === null) return { status: "unavailable", reason: "The thread is not archived. Archive it first." };
   const busy = busyStatus(thread);
   if (busy) return { status: "busy", reason: `The thread is still ${busy}.` };
+  // Without an environment bb cannot say which machine holds the storage, and Storage & retention
+  // would pick one from its own last scan; that cannot be bound to this folder.
+  if (thread.environmentId === null) return { status: "unsupported", reason: "The thread has no environment, so bb cannot confirm this machine holds its storage. Clear it from Storage & retention." };
   for (const environment of contained) {
     const live = (state.links.get(environment.id) ?? []).filter(link => link.thread.archivedAt === null);
     if (live.length) return { status: "unavailable", reason: `Contains worktree ${environment.path} that live thread ${live.map(link => threadTitle(link.thread)).join(", ")} uses.` };
@@ -118,13 +122,13 @@ export const threadStorageSource: ServerSource = {
     const [row] = await rows(ctx, state, root, listing.folders);
     if (!row?.thread) return refuse("changed", "The folder or its thread is gone.");
     if (row.block) return refuse(row.block.status, row.block.reason);
-    // Storage & retention clears the storage bb assigns to the thread; it must be this folder.
+    // Storage & retention clears the folder bb assigns to the thread: `storageRootPath` is that
+    // thread's own folder on the machine of its environment. It must be exactly this row's folder.
+    const folder = row.item.paths[0]!;
     let location: { hostId: string; storageRootPath: string };
     try { location = await ctx.sdk.threads.storageLocation({ threadId: row.thread.id, signal: ctx.signal }); } catch (error) { return refuse("unavailable", `Could not read where bb keeps this thread's storage: ${message(error)}`); }
-    if (location.hostId !== ctx.hostId || trim(location.storageRootPath) !== root) {
-      return refuse("unsupported", `bb keeps this thread's storage on machine ${location.hostId} under ${location.storageRootPath}, so Clear would not remove this folder.`);
-    }
-    const folder = row.item.paths[0]!;
+    if (location.hostId !== ctx.hostId) return refuse("unsupported", `bb keeps this thread's storage on machine ${location.hostId}, so Clear would not remove this folder.`);
+    if (trim(location.storageRootPath) !== folder) return refuse("unsupported", `bb keeps this thread's storage at ${location.storageRootPath}, not ${folder}, so Clear would not remove this folder.`);
     const bytes = target.item.allocatedBytes ?? row.item.allocatedBytes;
     const contained = row.contained.map(environment => `${environment.path} (environment ${environment.id})`);
     return {
@@ -137,14 +141,14 @@ export const threadStorageSource: ServerSource = {
           "The conversation and uploaded attachments stay.",
           "It first stops processes whose working directory is inside the folder.",
           contained.length ? `It deletes the bb worktrees inside it first, as bb environment delete does, keeping their branches: ${contained.join(", ")}.` : "",
-          "It refuses unless the thread is stopped and the machine is online. A thread without an environment needs a finished Storage scan; Disk Sweep never starts one.",
+          "It refuses unless the thread is stopped and the machine is online. Disk Sweep never starts a Storage scan.",
         ].filter(Boolean).join(" "),
-        steps: [{ type: "server", action: "clear-thread", target: { threadId: row.thread.id, hostId: ctx.hostId }, description: `bb storage clear-thread --thread ${row.thread.id}` }],
+        steps: [{ type: "server", action: "clear-thread", target: { threadId: row.thread.id, hostId: ctx.hostId }, description: `bb--storage-retention RPC clearThread({"threadId":"${row.thread.id}"}), the call behind bb storage clear-thread --thread ${row.thread.id} --yes` }],
         gain: bytes === null ? { kind: "unknown", bytes: null } : { kind: "exact", bytes },
         measurePaths: [folder],
         extraConfirm: clearConfirm,
         fingerprint: JSON.stringify({
-          threadId: row.thread.id, folder, archivedAt: row.thread.archivedAt, storageHost: location.hostId, storageRoot: trim(location.storageRootPath),
+          threadId: row.thread.id, folder, archivedAt: row.thread.archivedAt, environmentId: row.thread.environmentId, storageHost: location.hostId,
           contained: row.contained.map(environment => environment.id).sort(),
         }),
       },
