@@ -98,7 +98,16 @@ export const isUserHeld = (item: Item) => item.source === "worktrees" && item.gr
  * Rows a bulk action never picks: pending gt decisions, worktrees you keep, and worktrees no thread
  * runs in or links (nothing shows whose work they hold). A checkbox can still select them.
  */
-export const bulkExcluded = (item: Item) => isGtPending(item) || isUserHeld(item) || (item.source === "worktrees" && item.threads.length === 0);
+export const bulkExcluded = (item: Item) => isGtPending(item) || isUserHeld(item) || isRisky(item) || (item.source === "worktrees" && item.threads.length === 0);
+
+/**
+ * Actions on something Disk Sweep could not verify, such as an unknown VS Code build. A row's own
+ * checkbox can pick one; Select all and the archived shortcuts never do, at any level.
+ */
+export const riskyActions: ReadonlySet<string> = new Set(["remove-unverified"]);
+export const isRiskyAction = (actionId: string) => riskyActions.has(actionId);
+/** The row offers a risky action, so bulk selection leaves it out entirely. */
+export const isRisky = (item: Item) => item.actions.some(action => isRiskyAction(action.id));
 
 export type ItemGroup = { group: string; label: string; items: Item[] };
 export type Section = { id: SectionId; title: string; blurb: string; groups: ItemGroup[]; items: Item[] };
@@ -296,12 +305,14 @@ export type SelectionTotals = {
   covered: number;
   /** Selections that share some paths with another; counted as unknown. */
   contested: number;
+  /** Selections with a risky action, such as removing an unverified release. */
+  risky: number;
   overLimit: boolean;
 };
 
 /** Estimated gains of the selection; kinds are never mixed and shared paths are counted once. */
 export function selectionTotals(report: Report | null, selection: SelectionMap): SelectionTotals {
-  const totals: SelectionTotals = { apply: emptySum(), preview: emptySum(), covered: 0, contested: 0, overLimit: false };
+  const totals: SelectionTotals = { apply: emptySum(), preview: emptySum(), covered: 0, contested: 0, risky: 0, overLimit: false };
   if (!report) return totals;
   const chosen = report.items.filter(item => inInventory(item) && selection.has(item.id));
   totals.overLimit = chosen.length > limits.maxSelections;
@@ -309,6 +320,7 @@ export function selectionTotals(report: Report | null, selection: SelectionMap):
   for (const item of chosen) {
     const action = item.actions.find(offer => offer.id === selection.get(item.id));
     const sum = action?.mode === "preview" ? totals.preview : totals.apply;
+    if (action && isRiskyAction(action.id)) totals.risky += 1;
     const state = overlap.get(item.id);
     if (state === "covered") { totals.covered += 1; sum.count += 1; continue; }
     if (state === "partial") { totals.contested += 1; addEstimate(sum, { kind: "unknown", bytes: null }); continue; }
@@ -374,10 +386,8 @@ export type PlanView = {
   /** The plan belongs to another machine than the one selected. */
   wrongMachine: boolean;
   totals: ReturnType<typeof planTotals>;
-  /** Why Apply is unavailable for this plan, or null. */
+  /** Why Apply is unavailable for this plan, or null. A held plan never expires on the page. */
   blocker: string | null;
-  secondsLeft: number;
-  expired: boolean;
   /** The plan was reviewed against an older scan than the one shown. */
   staleScan: boolean;
   /** The current selection differs from what this plan reviewed. */
@@ -387,22 +397,36 @@ export type PlanView = {
   refused: ReviewedPlan["refused"];
 };
 
-export function planView(plan: ReviewedPlan, report: Report | null, selection: SelectionMap, now: number, machineId: string | null): PlanView {
-  const reviewed = new Set([...plan.operations.map(op => selectionKey(op.itemId, op.actionId)), ...plan.refused.map(refusal => selectionKey(refusal.itemId, refusal.actionId))]);
+/** What a plan reviewed: every operation and refusal, as itemId → actionId. */
+export function planSelection(plan: ReviewedPlan): Map<string, string> {
+  const selection = new Map<string, string>();
+  for (const entry of [...plan.operations, ...plan.refused]) selection.set(entry.itemId, entry.actionId);
+  return selection;
+}
+
+/**
+ * The selection a page should show for a held plan it has not seen yet. A page that has no choices
+ * of its own for this scan (opened again later, or remounted) takes the plan's, so reopening it is
+ * not mistaken for a changed selection and "Dry run again" plans the same items. Choices the user
+ * already made are never replaced.
+ */
+export function adoptPlanSelection(selection: SelectionMap, plan: ReviewedPlan | null, report: Report | null, machineId: string | null): SelectionMap {
+  if (!plan || !report || plan.machineId !== machineId || plan.scanId !== report.scanId || selection.size > 0) return selection;
+  return planSelection(plan);
+}
+
+export function planView(plan: ReviewedPlan, report: Report | null, selection: SelectionMap, machineId: string | null): PlanView {
+  const reviewed = new Set([...planSelection(plan)].map(([itemId, actionId]) => selectionKey(itemId, actionId)));
   const current = new Set([...selection].map(([itemId, actionId]) => selectionKey(itemId, actionId)));
   const selectionChanged = reviewed.size !== current.size || [...current].some(key => !reviewed.has(key));
-  const expired = now >= plan.expiresAt;
   const staleScan = report !== null && report.scanId !== plan.scanId;
   const wrongMachine = plan.machineId !== machineId;
   const blocker = wrongMachine ? "This dry run belongs to another machine."
-    : expired ? "This dry run expired. Run it again to review the current state."
     : staleScan ? "This dry run belongs to an older scan."
     : selectionChanged ? "The selection changed after this dry run. Run it again to apply the new selection."
     : plan.operations.length === 0 ? "Nothing in this dry run can be applied." : null;
   return {
     plan, wrongMachine, blocker, totals: planTotals(plan.operations),
-    secondsLeft: Math.max(0, Math.floor((plan.expiresAt - now) / 1000)),
-    expired,
     staleScan,
     selectionChanged,
     needsAcknowledgement: plan.operations.filter(op => op.extraConfirm !== null).map(op => op.id),

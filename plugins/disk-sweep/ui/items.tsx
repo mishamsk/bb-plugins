@@ -7,7 +7,7 @@ import { cn } from "../lib/utils.ts";
 import { isBranchDecision, type Item, type Report, type ThreadLink } from "../src/shared/model.ts";
 import {
   activeShortcut, allocatedTotal, archivedCounts, blockedReason, enabledActions, estimateKindLabel, formatBytes, gainText,
-  bulkAction, isGtPending, isUserHeld, relationLabel, sections, threadName, threadState, type ArchivedShortcut, type Overlap, type Section, type SelectionMap,
+  bulkAction, isGtPending, isRisky, isRiskyAction, isUserHeld, relationLabel, sections, threadName, threadState, type ArchivedShortcut, type Overlap, type Section, type SelectionMap,
 } from "./logic.ts";
 import { Mono, Panel, Tag } from "./primitives.tsx";
 
@@ -47,7 +47,7 @@ function ArchivedShortcuts({ report, selection, disabled, onShortcut }: { report
   return <Panel className="space-y-3 p-4 @min-[40rem]:p-5" labelledBy="disk-sweep-archived">
     <div className="space-y-1">
       <h2 id="disk-sweep-archived" className="text-base font-semibold text-foreground">Archived threads</h2>
-      <p className="text-xs text-muted-foreground">Select rows whose linked threads are all archived, to remove worktrees or clear thread storage. Worktrees you keep, worktrees without a linked thread, Recover and gt Worktrees decisions are never picked. Each shortcut replaces only the archived part of the selection; one scope never selects the other.</p>
+      <p className="text-xs text-muted-foreground">Select rows whose linked threads are all archived, to remove worktrees or clear thread storage. Worktrees you keep, worktrees without a linked thread, Recover, risky actions and gt Worktrees decisions are never picked. Each shortcut replaces only the archived part of the selection; one scope never selects the other.</p>
     </div>
     <div role="group" aria-label="Archived shortcut" className="flex flex-wrap gap-2">
       {options.map(option => <Button key={option.key} variant="outline" size="sm" aria-pressed={active === option.key}
@@ -88,10 +88,12 @@ type ScopeProps = { items: Item[]; selection: SelectionMap; disabled: boolean; h
 function BulkControls({ label, items, selection, disabled, handlers }: ScopeProps & { label: string }) {
   const chosen = items.filter(item => selection.has(item.id)).length;
   const canAdd = items.some(item => !selection.has(item.id) && bulkAction(item));
+  const risky = items.filter(item => isRisky(item) && enabledActions(item).length > 0).length;
   return <div role="group" aria-label={label} className="flex flex-wrap items-center gap-x-2 gap-y-1">
     <span className="font-mono text-xs tabular-nums text-muted-foreground">{chosen}/{items.length} selected</span>
     <Button variant="outline" size="sm" disabled={disabled || !canAdd} onClick={() => handlers.onSelectAll(items)}>Select all eligible</Button>
     <Button variant="ghost" size="sm" disabled={disabled || !chosen} onClick={() => handlers.onClear(items)}>Clear</Button>
+    {risky > 0 ? <span className="text-xs text-destructive-text">{risky} risky, not included</span> : null}
   </div>;
 }
 
@@ -136,26 +138,33 @@ function ItemRow({ item, actionId, overlap, disabled, handlers }: {
   const chosen = item.actions.find(action => action.id === actionId) ?? null;
   const pending = isGtPending(item);
   const branch = isBranchDecision(item);
+  const risky = isRisky(item);
+  const riskyAction = item.actions.find(action => isRiskyAction(action.id)) ?? null;
   return <li className={cn("grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-3 gap-y-2 px-4 py-3 @min-[40rem]:px-5 @min-[48rem]:grid-cols-[1.25rem_minmax(0,1fr)_auto]",
-    selected && "bg-state-active/40")}>
+    selected && "bg-state-active/40", risky && "border-l-2 border-l-destructive/60")}>
     <Checkbox id={`${id}-check`} checked={selected} disabled={disabled || blocked !== null}
       onCheckedChange={value => handlers.onToggle(item, value === true)} className="mt-0.5" aria-describedby={branch ? undefined : `${id}-gain`} />
     <div className="min-w-0 space-y-1.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <label htmlFor={`${id}-check`} className={cn("text-sm font-medium text-foreground", blocked === null && !disabled && "cursor-pointer")}>{item.label}</label>
+        {risky ? <Tag tone="critical"><Icon name="TriangleAlert" className="size-3 shrink-0" />Risky</Tag> : null}
         {pending ? <Tag tone="warning">{branch ? "Branch decision" : "Needs a decision"}</Tag> : null}
         {isUserHeld(item) ? <Tag tone="info">You keep this</Tag> : null}
         {item.source === "worktrees" && !pending && item.threads.length === 0 ? <Tag>No linked thread</Tag> : null}
         {chosen?.mode === "preview" ? <Tag tone="info">Preview only</Tag> : null}
         {overlap === "covered" ? <Tag>Inside another selection · counted once</Tag> : overlap === "partial" ? <Tag tone="warning">Overlaps another selection</Tag> : null}
       </div>
-      {item.detail ? <p className="text-xs text-muted-foreground">{item.detail}</p> : null}
+      {item.detail ? <p className="whitespace-pre-wrap text-xs text-muted-foreground">{item.detail}</p> : null}
       {item.paths.length > 0 ? <ul className="space-y-0.5">{item.paths.map(path => <li key={path}><Mono>{path}</Mono></li>)}</ul> : null}
       {item.threads.length > 0 ? <ThreadList threads={item.threads} onOpen={handlers.onOpenThread} /> : null}
-      {blocked ? <p className="flex items-start gap-1.5 text-xs text-warning-text"><Icon name="Ban" className="mt-0.5 size-3 shrink-0" />{blocked}</p> : null}
+      {risky && riskyAction && blocked === null ? <p className="flex items-start gap-1.5 rounded-md border border-destructive/40 bg-surface-destructive px-2 py-1.5 text-xs text-destructive-text">
+        <Icon name="TriangleAlert" className="mt-0.5 size-3 shrink-0" />
+        <span><b className="font-medium">{riskyAction.label}.</b> Select it with its own checkbox; Select all never includes it. Apply asks you to confirm the risk.</span>
+      </p> : null}
+      {blocked ? <p className="flex items-start gap-1.5 whitespace-pre-wrap text-xs text-warning-text"><Icon name="Ban" className="mt-0.5 size-3 shrink-0" />{blocked}</p> : null}
       {actions.length > 1 || (actions.length === 1 && item.actions.length > 1) ? <ActionChoice item={item} actionId={actionId} disabled={disabled} onAction={handlers.onAction} /> : null}
-      {chosen?.extraConfirm ? <p className="text-xs text-warning-text">Asks for a second confirmation: {chosen.extraConfirm}</p> : null}
-      {item.notes.length > 0 ? <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">{item.notes.map((note, index) => <li key={index}>{note}</li>)}</ul> : null}
+      {chosen?.extraConfirm && !item.notes.includes(chosen.extraConfirm) ? <p className="whitespace-pre-wrap text-xs text-warning-text">Asks for a second confirmation: {chosen.extraConfirm}</p> : null}
+      {item.notes.length > 0 ? <ul className={cn("list-disc space-y-0.5 whitespace-pre-wrap pl-4 text-xs", risky ? "text-destructive-text" : "text-muted-foreground")}>{item.notes.map((note, index) => <li key={index}>{note}</li>)}</ul> : null}
       {item.provenance.length > 0 ? <details className="text-xs text-muted-foreground">
         <summary className="cursor-pointer select-none hover:text-foreground">Where this was found</summary>
         <ul className="mt-1 space-y-0.5 pl-1">{item.provenance.map((line, index) => <li key={index}>{line}</li>)}</ul>
@@ -185,7 +194,7 @@ function ActionChoice({ item, actionId, disabled, onAction }: { item: Item; acti
         )}>
           <input type="radio" name={name} value={action.id} checked={actionId === action.id} disabled={off}
             onChange={() => onAction(item, action.id)} className="size-3 accent-foreground" />
-          {action.label}{action.mode === "preview" ? " (preview)" : ""}
+          {action.label}{action.mode === "preview" ? " (preview)" : ""}{isRiskyAction(action.id) ? <Tag tone="critical">Risky</Tag> : null}
         </label>;
       })}
     </div>
@@ -198,7 +207,7 @@ function ThreadList({ threads, onOpen }: { threads: ThreadLink[]; onOpen: (threa
     {threads.map(thread => {
       const state = threadState(thread);
       return <li key={`${thread.threadId}:${thread.relation}`} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-        <button type="button" onClick={() => onOpen(thread.threadId)} className="min-w-0 max-w-full truncate text-left font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
+        <button type="button" onClick={() => onOpen(thread.threadId)} className="min-w-0 max-w-full text-left font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
           {threadName(thread)}
         </button>
         <span className="text-muted-foreground">{relationLabel[thread.relation]}</span>

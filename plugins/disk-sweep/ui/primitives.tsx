@@ -5,6 +5,12 @@ import { cn } from "../lib/utils.ts";
 
 export type Tone = "neutral" | "calm" | "warning" | "critical" | "info";
 
+/**
+ * Lets unbroken text (hashes, long paths, branch names) wrap anywhere, so it never sets a minimum
+ * width wider than a phone screen. Inherited: set once on the page root and on portaled dialogs.
+ */
+export const wrapAnywhere = "[overflow-wrap:anywhere]";
+
 const toneText: Record<Tone, string> = {
   neutral: "text-muted-foreground",
   calm: "text-success",
@@ -22,7 +28,7 @@ export function Eyebrow({ children, className }: { children: ReactNode; classNam
 }
 
 export function Tag({ children, tone = "neutral", className }: { children: ReactNode; tone?: Tone; className?: string }) {
-  return <span className={cn("inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[11px] font-medium leading-4",
+  return <span className={cn("inline-flex max-w-full items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium leading-4",
     tone === "calm" && "border-success/30 bg-success/10 text-success",
     tone === "warning" && "border-warning/40 bg-warning/10 text-warning-text",
     tone === "critical" && "border-destructive/40 bg-surface-destructive text-destructive-text",

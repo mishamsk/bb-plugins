@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+- Review and apply on a dedicated screen, then follow progress and results. Back keeps your selections. Long paths, warnings and commands wrap on narrow screens.
+- Resume a held dry run without a countdown. Confirmation still applies once and changed or busy targets are skipped.
+- Mark unverified VS Code releases as risky and require individual selection and extra confirmation.
+- Show native mise prune output on separate lines and apply with `mise prune --yes`.
+
+## 0.1.1
 
 - Scan one machine from the page or `bb disk-sweep scan`: main volume (dysk), Trash, purgeable local Time Machine snapshots on macOS, sizes with dust, and uncovered space with its largest folders.
 - Per-machine settings: login or chosen shell, tool launchers such as `mise x -- dust`, and turning tools off.
-- Dry run held by the server for five minutes and applied once; each operation is re-derived and compared before it runs, and changed or busy targets are skipped.
+- Dry run held by the server and applied once; each operation is re-derived and compared before it runs, and changed or busy targets are skipped.

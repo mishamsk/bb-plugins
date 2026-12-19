@@ -1,19 +1,19 @@
 // Owner: C. Disk Sweep page. Talks to the server only through `uiContract` and refreshes on the
 // `stateChannel` realtime signal. Nothing scans, plans or applies without a click.
 import { experimental_useRpcQuery as useRpcQuery, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "../lib/utils.ts";
 import { stateChannel, uiContract } from "../src/shared/contract.ts";
 import type { Item, Machine, MachineState, Operation } from "../src/shared/model.ts";
 import { limits } from "../src/shared/settings.ts";
 import { ItemSections } from "./items.tsx";
 import {
-  applyArchivedShortcut, chooseAction, clearItems, overlaps, planView, reconcileSelection, scanView, selectAll, selectionTotals, toggleItem, toSelections,
+  adoptPlanSelection, applyArchivedShortcut, chooseAction, clearItems, overlaps, planView, reconcileSelection, scanView, selectAll, selectionTotals, toggleItem, toSelections,
   type ApplyRequest, type ArchivedShortcut, type SelectionMap,
 } from "./logic.ts";
 import { MachinePicker, ScanControl } from "./machines.tsx";
 import { Overview } from "./overview.tsx";
-import { Banner } from "./primitives.tsx";
+import { Banner, wrapAnywhere } from "./primitives.tsx";
 import { PlanReview, RunOutcome, SelectionBar, SelectionSummary } from "./review.tsx";
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -35,7 +35,7 @@ export function DiskSweepPage() {
   const [state, setState] = useState<MachineState | null>(null);
   const [stateError, setStateError] = useState<string | null>(null);
   const [busy, setBusy] = useState<null | "scan" | "dryRun" | "apply" | "discard">(null);
-  const [actionError, setActionError] = useState<{ kind: "scan" | "dryRun" | "apply"; text: string } | null>(null);
+  const [actionError, setActionError] = useState<{ kind: "scan" | "dryRun" | "apply" | "discard"; text: string } | null>(null);
   const [choices, setSelection] = useState<SelectionMap>(new Map());
   const selection = useMemo(() => reconcileSelection(choices, state?.report ?? null), [choices, state?.report]);
   // Titles of the operations sent to Apply, for the outcome once the server drops the plan.
@@ -44,12 +44,14 @@ export function DiskSweepPage() {
   const current = useRef<string | null>(null);
   current.current = machineId;
 
+  const revision = useRef(0);
   const load = useCallback(async (id: string) => {
+    const request = ++revision.current;
     try {
       const next = await rpc.call("state", { machineId: id });
-      if (current.current === id) { setState(next); setStateError(null); }
+      if (request === revision.current && current.current === id) { setState(next); setStateError(null); }
     } catch (error) {
-      if (current.current === id) setStateError(message(error));
+      if (request === revision.current && current.current === id) setStateError(message(error));
     }
   }, [rpc]);
 
@@ -71,21 +73,33 @@ export function DiskSweepPage() {
     return () => clearInterval(timer);
   }, [active, machineId, load]);
 
-  // A new scan discards the selection.
+  // Restore the held choices on entry, including refusals. Keep them when Back drops the token.
   const scanId = state?.report?.scanId ?? null;
-  useEffect(() => { setSelection(new Map()); }, [scanId]);
+  const token = state?.plan?.token ?? null;
+  useLayoutEffect(() => { setSelection(new Map()); }, [scanId]);
+  useLayoutEffect(() => {
+    if (state?.plan) setSelection(current => adoptPlanSelection(current, state.plan, state.report, machineId));
+  }, [machineId, scanId, token]);
 
-  const now = useNow(Boolean(state?.plan) || active);
+  const now = useNow(active);
   const machine = machines.data?.machines.find(entry => entry.id === machineId) ?? null;
 
   const run = async (kind: NonNullable<typeof busy>, call: () => Promise<MachineState | null>) => {
     if (!machineId) return;
+    const request = ++revision.current;
     setBusy(kind); setActionError(null);
     try {
       const next = await call();
-      if (next && current.current === machineId) setState(next);
+      if (next && current.current === machineId) {
+        // A realtime update may already have replaced the response (even consumed its token).
+        if (request === revision.current) setState(next);
+        else await load(machineId);
+      }
     } catch (error) {
-      if (kind !== "discard") setActionError({ kind, text: message(error) });
+      if (current.current === machineId) {
+        setActionError({ kind, text: message(error) });
+        void load(machineId);
+      }
     } finally { setBusy(null); }
   };
 
@@ -95,7 +109,6 @@ export function DiskSweepPage() {
     const report = state?.report;
     if (!report) return null;
     const plan = await rpc.call("dryRun", { machineId: machineId!, scanId: report.scanId, selections: toSelections(selection) });
-    requestAnimationFrame(() => document.getElementById("disk-sweep-plan")?.closest("section")?.scrollIntoView({ behavior: "smooth", block: "start" }));
     return state ? { ...state, plan } : null;
   });
   // Applies exactly the confirmed token on the confirmed machine, and only while that is still the
@@ -126,7 +139,7 @@ export type DiskSweepViewProps = {
   machines: Machine[] | undefined; machinesLoading: boolean; machinesError: string | null;
   machineId: string | null; machine: Machine | null; onSelectMachine: (id: string) => void;
   state: MachineState | null; stateError: string | null;
-  busy: null | "scan" | "dryRun" | "apply" | "discard"; actionError: { kind: "scan" | "dryRun" | "apply"; text: string } | null; now: number;
+  busy: null | "scan" | "dryRun" | "apply" | "discard"; actionError: { kind: "scan" | "dryRun" | "apply" | "discard"; text: string } | null; now: number;
   selection: SelectionMap; setSelection: (update: (current: SelectionMap) => SelectionMap) => void;
   applied: Map<string, Operation>; hiddenRun: string | null; onHideRun: (runId: string) => void;
   onScan: () => void; onCancel: () => void; onDryRun: () => void; onApply: (request: ApplyRequest) => void; onDiscard: () => void;
@@ -140,12 +153,14 @@ export function DiskSweepView(props: DiskSweepViewProps) {
   const scan = scanView(state);
   const scanning = scan.kind === "running";
   const running = state?.run?.state === "running";
-  const locked = scanning || running || busy === "apply";
+  // The server retains the last run even across subsequent scans.
+  const consumed = !!state?.run && !!report && state.run.startedAt >= report.finishedAt && !state.plan;
+  const locked = scanning || running || (busy !== null && busy !== "discard") || consumed;
   const totals = useMemo(() => selectionTotals(report, selection), [report, selection]);
   const overlap = useMemo(() => overlaps(report?.items.filter(item => selection.has(item.id)) ?? []), [report, selection]);
-  const plan = state?.plan ? planView(state.plan, report, selection, now, props.machineId) : null;
+  const plan = state?.plan ? planView(state.plan, report, selection, props.machineId) : null;
   const dryRunBlocker = !report ? "Scan first." : scanning ? "Wait for the scan to finish." : running ? "Wait for the current run to finish."
-    : selection.size === 0 ? "Select at least one row." : selection.size > limits.maxSelections ? `Select at most ${limits.maxSelections}.` : null;
+    : consumed ? "Scan again before another dry run." : selection.size === 0 ? "Select at least one row." : selection.size > limits.maxSelections ? `Select at most ${limits.maxSelections}.` : null;
   const canDryRun = dryRunBlocker === null;
   const update = (change: (current: SelectionMap) => SelectionMap) => setSelection(change);
   const handlers = {
@@ -156,46 +171,74 @@ export function DiskSweepView(props: DiskSweepViewProps) {
     onShortcut: (shortcut: ArchivedShortcut) => { if (report) update(current => applyArchivedShortcut(current, report, shortcut)); },
     onOpenThread: props.onOpenThread,
   };
-  const step = !props.machineId ? 1 : !report ? 2 : state?.run ? 5 : state?.plan ? 4 : 3;
-  const showRun = state?.run && state.run.runId !== props.hiddenRun;
+  const step = !props.machineId ? 1 : !report ? 2 : 3;
+  const outcome = !plan && (running || consumed) && state?.run?.runId !== props.hiddenRun ? state?.run : null;
+  const screen = plan?.plan.token ?? outcome?.runId ?? null;
+  const inventory = useRef<HTMLDivElement>(null);
+  const detail = useRef<HTMLDivElement>(null);
+  const returnTo = useRef<{ top: number; focus: HTMLElement | null } | null>(null);
+  useLayoutEffect(() => {
+    if (screen && detail.current) {
+      if (!returnTo.current || outcome) returnTo.current = { top: 0, focus: null };
+      detail.current.scrollTop = 0;
+      detail.current.querySelector("h2")?.focus({ preventScroll: true });
+    } else if (returnTo.current && inventory.current) {
+      inventory.current.scrollTop = returnTo.current.top;
+      const button = returnTo.current.focus;
+      (button?.isConnected && !button.matches(":disabled") ? button : inventory.current).focus({ preventScroll: true });
+      returnTo.current = null;
+    }
+  }, [screen]);
+  const dryRun = () => {
+    returnTo.current = { top: inventory.current?.scrollTop ?? 0, focus: document.activeElement instanceof HTMLElement ? document.activeElement : null };
+    props.onDryRun();
+  };
+  const viewport = cn("@container h-full min-w-0 w-full overflow-y-auto", wrapAnywhere);
+  return <>
+    {screen ? <div ref={detail} className={viewport}>
+      <div className="mx-auto w-full max-w-4xl space-y-4 px-3 py-4 @min-[40rem]:px-6">
+        {props.stateError ? <Banner tone="critical" title="Could not refresh this machine">{props.stateError}</Banner> : null}
+        {plan ? <PlanReview key={plan.plan.token} view={plan} report={report} machineId={props.machineId} machine={props.machine}
+          busy={busy !== null || running || scanning} error={props.actionError?.text ?? null}
+          onApply={props.onApply} onDiscard={props.onDiscard} onDryRunAgain={canDryRun ? props.onDryRun : null} /> : null}
+        {outcome ? <RunOutcome run={outcome} machine={props.machine} operations={props.applied} now={now} onDismiss={() => props.onHideRun(outcome.runId)} /> : null}
+      </div>
+    </div> : null}
+    <div ref={inventory} hidden={!!screen} tabIndex={-1} aria-label="Disk Sweep selection" className={viewport}>
+      <div className="mx-auto w-full max-w-6xl space-y-5 px-4 pb-8 pt-5 @min-[40rem]:px-6">
+        <header className="space-y-3">
+          <div className="space-y-1">
+            <h1 className="text-xl font-semibold tracking-tight text-foreground">Disk Sweep</h1>
+            <p className="max-w-2xl text-sm text-muted-foreground">See what takes space on one machine, choose what to clean, and review the exact dry run before anything runs.</p>
+          </div>
+          <Steps current={step} />
+        </header>
 
-  return <div className="@container h-full overflow-y-auto">
-    <div className="mx-auto w-full max-w-6xl space-y-5 px-4 pb-8 pt-5 @min-[40rem]:px-6">
-      <header className="space-y-3">
-        <div className="space-y-1">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground">Disk Sweep</h1>
-          <p className="max-w-2xl text-sm text-muted-foreground">See what takes space on one machine, choose what to clean, and review the exact dry run before anything runs.</p>
-        </div>
-        <Steps current={step} />
-      </header>
+        {consumed ? <Banner tone="info" title="Scan again before another dry run." /> : null}
+        <section aria-label="Machine and scan" className="space-y-4 rounded-xl border border-border bg-card p-4 @min-[40rem]:p-5">
+          <MachinePicker machines={props.machines} loading={props.machinesLoading} error={props.machinesError} selected={props.machineId} onSelect={props.onSelectMachine} />
+          {props.machineId ? <ScanControl machine={props.machine} state={state} busy={busy === "scan"} now={now} onScan={props.onScan} onCancel={props.onCancel} /> : null}
+          {props.stateError ? <Banner tone="critical" title="Could not read this machine's state">{props.stateError}</Banner> : null}
+          {props.actionError?.kind === "scan" ? <Banner tone="critical" title="The scan did not start">{props.actionError.text}</Banner> : null}
+        </section>
 
-      <section aria-label="Machine and scan" className="space-y-4 rounded-xl border border-border bg-card p-4 @min-[40rem]:p-5">
-        <MachinePicker machines={props.machines} loading={props.machinesLoading} error={props.machinesError} selected={props.machineId} onSelect={props.onSelectMachine} />
-        {props.machineId ? <ScanControl machine={props.machine} state={state} busy={busy === "scan"} now={now} onScan={props.onScan} onCancel={props.onCancel} /> : null}
-        {props.stateError ? <Banner tone="critical" title="Could not read this machine's state">{props.stateError}</Banner> : null}
-        {props.actionError?.kind === "scan" ? <Banner tone="critical" title="The scan did not start">{props.actionError.text}</Banner> : null}
-      </section>
+        {props.machineId && !report && scan.kind !== "running" && !props.stateError && state ? <EmptyScan /> : null}
 
-      {showRun && state?.run ? <RunOutcome run={state.run} machine={props.machine} operations={props.applied} now={now} onDismiss={() => props.onHideRun(state.run!.runId)} /> : null}
-      {plan ? <PlanReview key={plan.plan.token} view={plan} report={report} machineId={props.machineId} machine={props.machine} busy={busy !== null || running} error={props.actionError?.kind === "apply" ? props.actionError.text : null}
-        onApply={props.onApply} onDiscard={props.onDiscard} onDryRunAgain={props.onDryRun} /> : null}
-
-      {props.machineId && !report && scan.kind !== "running" && !props.stateError && state ? <EmptyScan /> : null}
-
-      {report ? <div className="grid items-start gap-5 @min-[60rem]:grid-cols-[minmax(0,1fr)_19rem]">
-        <div className="min-w-0 space-y-4">
-          <Overview report={report} stale={scanning} />
-          <ItemSections report={report} selection={selection} overlap={overlap} disabled={locked} handlers={handlers} />
-        </div>
-        <div className="space-y-4 @min-[60rem]:sticky @min-[60rem]:top-4">
-          <SelectionSummary totals={totals} count={selection.size} canDryRun={canDryRun && !locked} dryRunBlocker={dryRunBlocker}
-            busy={busy === "dryRun"} error={props.actionError?.kind === "dryRun" ? props.actionError.text : null}
-            onDryRun={props.onDryRun} onClear={() => setSelection(() => new Map())} />
-        </div>
-        <SelectionBar count={selection.size} totals={totals} canDryRun={canDryRun && !locked} busy={busy === "dryRun"} onDryRun={props.onDryRun} />
-      </div> : null}
+        {report ? <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 @min-[60rem]:grid-cols-[minmax(0,1fr)_19rem]">
+          <div className="min-w-0 space-y-4">
+            <Overview report={report} stale={scanning} />
+            <ItemSections report={report} selection={selection} overlap={overlap} disabled={locked} handlers={handlers} />
+          </div>
+          <div className="space-y-4 @min-[60rem]:sticky @min-[60rem]:top-4">
+            <SelectionSummary totals={totals} count={selection.size} canDryRun={canDryRun && !locked} dryRunBlocker={dryRunBlocker}
+              busy={busy === "dryRun"} error={props.actionError?.kind === "dryRun" ? props.actionError.text : null}
+              onDryRun={dryRun} onClear={() => setSelection(() => new Map())} />
+          </div>
+          <SelectionBar count={consumed ? 0 : selection.size} totals={totals} canDryRun={canDryRun && !locked} busy={busy === "dryRun"} onDryRun={dryRun} />
+        </div> : null}
+      </div>
     </div>
-  </div>;
+  </>;
 }
 
 function EmptyScan() {

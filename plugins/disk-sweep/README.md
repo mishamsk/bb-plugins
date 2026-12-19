@@ -17,10 +17,11 @@ Fold sections or individual groups to keep their counts and controls in view. Se
 ## How cleanup works
 
 1. **Scan** (read-only). Disk Sweep asks each tool on the chosen machine where its data lives, using that machine's shell environment, and measures the paths with dust.
-2. **Dry run.** Lists every operation exactly: the full command line, working folder and environment changes, or the exact paths to remove. Sizes are labelled exact, about, up to or unknown.
-3. **Confirm.** Applies that dry run once, within five minutes, for the person who ran it. Operations with a warning (such as saved thread files) need their own tick. Before each operation Disk Sweep reads the machine again and derives the operation anew, measures it, and checks once more right before the change; if anything it approved changed, the machine is gone, or the target is in use, it skips it and says why. Disk Sweep itself never stops processes or asks for elevated privileges; bb's own worktree removal and storage clearing stop processes working inside the folder they remove, as they do anywhere in bb.
+2. **Dry run** opens **Review and apply** for the selected machine. Check each operation, including the full command line, working folder and environment changes, or the exact paths to remove. Sizes are labelled exact, about, up to or unknown.
+   **Back to selection** discards the dry run and keeps your choices. If you leave the page instead, choose the same machine to resume a held review, even days later. Starting a scan or replacing the plan invalidates the previous review.
+3. **Apply** opens a confirmation for the reviewed operations. Only the person who requested the dry run can apply it, once. Operations with a warning (such as saved thread files) need their own tick. Before each operation Disk Sweep reads the machine again and derives the operation anew, measures it, and checks once more right before the change; if anything it approved changed, the machine is gone, or the target is in use, it skips it and says why. Disk Sweep itself never stops processes or asks for elevated privileges; bb's own worktree removal and storage clearing stop processes working inside the folder they remove, as they do anywhere in bb.
 
-After a cleanup, scan again before the next review.
+The outcome shows progress, skipped items and measured changes. Return to selection and scan again before the next review.
 
 ## What each cleanup does
 
@@ -35,20 +36,20 @@ Each row shows the actions it offers; the dry run shows the exact command or cal
 | Go build cache | Removes listed build entries unused for 2 days | The exact entries are listed, up to 20,000 per run. Never touches the module cache. |
 | Docker build cache | `docker buildx prune --filter until=168h` on the local engine's default builder | Only for a running engine on a local socket. Images, containers and volumes stay. |
 | Homebrew | `brew cleanup` | The review lists the paths `brew cleanup --dry-run` reports with the same settings: old versions, old downloads, logs, staging, and folders whose old files it prunes. It also removes, without listing them, downloads no cached file refers to, stale lock files and similar leftovers. Auto-update and autoremove are off; offered only when Homebrew belongs to you and the preview uninstalls nothing. |
-| mise | `mise prune --tools <tools>` | Removes the listed tool versions no config uses, with their caches; mise may run a tool plugin's uninstall hooks. A project that needs one installs it again. |
-| Old releases | Removes the listed release folders | Codex, VS Code server and Zed server. The current, newest and any running release stay. |
+| mise | `mise prune --yes` | Review the output of `mise prune --dry-run`. mise decides which versions to uninstall and may run plugin uninstall hooks. No tool filters or manual steps are needed. |
+| Old releases | Removes the listed release folders | Codex, VS Code server and Zed server. Known current, newest and running releases stay protected. An unverified VS Code build marked **Risky** may still be needed. Select its checkbox individually and acknowledge the warning to remove it. |
 | Worktrees | bb removes the environment, as `bb environment delete` does | bb runs the project's teardown hook and stops processes working inside it. The provider settles the branch: bb's built-in worktrees delete a branch bb created only when its commits are elsewhere; gt Worktrees deletes branches that are merged or match their remote, and keeps the rest as decisions. Blocked while another bb environment uses a folder inside it, or while the checkout is detached or on another branch than the one it was created for. A gt worktree created without a named branch is not offered: gt keeps that branch in its own records, so Disk Sweep cannot confirm it. A worktree whose removal failed offers Recover, which you choose by name. |
 | gt Worktrees decisions | The keep or delete choice gt Worktrees offers | Never selected in bulk. |
 | Thread storage | Storage & retention clears the thread, as `bb storage clear-thread` does | Archived and stopped threads only. Blocked while any bb environment uses a folder inside it. It stops processes working inside the folder. Saved files may be the only copy; a second tick is required. |
 
-Select all and the archived shortcuts (worktrees, storage, both) pick only routine actions: never Recover, a gt Worktrees decision, a worktree you created to keep, or a worktree no thread uses. Those you tick one by one.
+Select all and the archived shortcuts (worktrees, storage, both) pick only routine actions: never a risky action, Recover, a gt Worktrees decision, a worktree you created to keep, or a worktree no thread uses. Those you tick one by one.
 
 ## What a scan runs
 
 A scan is read-only for your data, but it does start programs on that machine:
 
 - **Your login shell**, once per scan, to read its environment. It runs your login files, as opening a terminal does.
-- **Read-only tool queries**, from a private empty folder: each tool's `--version`, `npm config get cache` (npm with logging and the update check off), `pnpm store path`, `uv cache dir`, `ccache --show-config`, `go env` (with `GOTOOLCHAIN=local`, so no toolchain download), `docker context inspect`, `docker buildx version` and `docker system df` (only for a local engine that is already running; it is never started), `brew --prefix`, `brew --cache` and `brew cleanup --dry-run` (without auto-update; skipped until Homebrew has its package data), and `mise ls --prunable`.
+- **Read-only tool queries**, from a private empty folder: each tool's `--version`, `npm config get cache` (npm with logging and the update check off), `pnpm store path`, `uv cache dir`, `ccache --show-config`, `go env` (with `GOTOOLCHAIN=local`, so no toolchain download), `docker context inspect`, `docker buildx version` and `docker system df` (only for a local engine that is already running; it is never started), `brew --prefix`, `brew --cache` and `brew cleanup --dry-run` (without auto-update; skipped until Homebrew has its package data), and `mise ls --prunable` for size estimates only.
 - **dust** over each measured folder and your home folder, **dysk** for the volume, and **ps** to see which tools are running.
 - **On macOS**, `diskutil apfs listSnapshots`, and the snapshot helper, which is compiled into the plugin's own data folder the first time.
 
@@ -120,7 +121,7 @@ Uncovered space is used space minus everything the rows measure, counting each f
 The page talks to the Disk Sweep server through plugin RPCs. Any signed-in bb user can call those directly too (for example with `bb plugin rpc call`), so the same rules hold there:
 
 - Other plugins can read reports but cannot scan, review or apply.
-- A dry run is held on the server for five minutes and applies once, only for the user who requested it, and only with the exact operation count and every warning acknowledged.
+- A dry run is held on the server without a time limit and applies once, only for the user who requested it, and only with the exact operation count and every warning acknowledged.
 - There is no cleanup command; `bb disk-sweep scan` only reads.
 
 ## Command

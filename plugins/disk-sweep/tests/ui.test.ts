@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Item, Report, ReviewedPlan, ThreadLink } from "../src/shared/model.ts";
 import {
-  activeShortcut, applyArchivedShortcut, applyRequest, archivedCounts, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes,
+  adoptPlanSelection, activeShortcut, applyArchivedShortcut, applyRequest, archivedCounts, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes,
   clearItems, gainText, reconcileSelection, platformName, planView, runSummary, sections, selectAll, selectionTotals, threadState, toggleItem,
 } from "../ui/logic.ts";
 
@@ -88,7 +88,21 @@ test("selection totals keep kinds apart and count shared paths once", () => {
   assert.equal(totals.contested, 1);
 });
 
-test("a dry run is applicable only for the same selection before it expires, and runs summarize observed change", () => {
+test("unverified releases require individual selection in every scope", () => {
+  const risky = item("versions", "unknown", { group: "vscode-server", actions: [{
+    id: "remove-unverified", label: "Remove unverified release", mode: "apply", extraConfirm: "Unverified", disabledReason: null,
+  }] });
+  const scan = report([risky, item("versions", "old")]);
+  const section = sections(scan)[0]!;
+  for (const scope of [scan.items, section.items, ...section.groups.map(group => group.items)]) {
+    assert.equal(selectAll(new Map(), scope).has(risky.id), false);
+  }
+  const chosen = toggleItem(new Map(), risky, true);
+  assert.equal(chosen.get(risky.id), "remove-unverified");
+  assert.equal(selectionTotals(scan, chosen).risky, 1);
+});
+
+test("a held plan restores operations and refusals on return and still requires matching confirmation", () => {
   const cache = item("caches", "npm");
   const scan = report([cache, item("versions", "zed-1")]);
   const plan: ReviewedPlan = {
@@ -100,16 +114,18 @@ test("a dry run is applicable only for the same selection before it expires, and
     totals: { operations: 1, exactBytes: 1000, aboutBytes: 0, upToBytes: 0, unknownCount: 0 },
   };
   const same = new Map([["caches:npm", "remove"], ["versions:zed-1", "remove"]]);
-  const view = planView(plan, scan, same, 60_000, "machine-a");
+  const view = planView(plan, scan, same, "machine-a");
   assert.equal(view.blocker, null);
   assert.equal(view.selectionChanged, false);
-  assert.equal(view.expired, false);
-  assert.equal(view.secondsLeft, 240);
   assert.deepEqual(view.needsAcknowledgement, ["caches:npm#remove"]);
   assert.equal(view.previews.length, 1);
-  assert.equal(planView(plan, scan, new Map([["caches:npm", "remove"]]), 60_000, "machine-a").selectionChanged, true);
-  assert.equal(planView(plan, scan, same, 300_000, "machine-a").expired, true);
-  assert.equal(planView(plan, scan, same, 60_000, "machine-b").blocker, "This dry run belongs to another machine.");
+  assert.equal(planView(plan, scan, new Map([["caches:npm", "remove"]]), "machine-a").selectionChanged, true);
+  const restored = adoptPlanSelection(new Map(), plan, scan, "machine-a");
+  assert.deepEqual(restored, same);
+  assert.equal(planView(plan, scan, restored, "machine-a").blocker, null);
+  assert.equal(adoptPlanSelection(new Map(), plan, scan, "machine-b").size, 0);
+  assert.equal(adoptPlanSelection(new Map(), plan, { ...scan, scanId: "new" }, "machine-a").size, 0);
+  assert.equal(planView(plan, scan, same, "machine-b").blocker, "This dry run belongs to another machine.");
 
   // The confirmation is a copy bound to one token and machine; acknowledgements cover only its operations.
   const confirmation = confirmationOf(plan);
@@ -117,14 +133,14 @@ test("a dry run is applicable only for the same selection before it expires, and
   assert.deepEqual(applyRequest(confirmation, new Set(["caches:npm#remove", "other#op"])),
     { machineId: "machine-a", token: "token-1", confirmCount: 1, acknowledged: ["caches:npm#remove"] });
   assert.equal(confirmationStale(confirmation, view, "machine-a"), null);
-  assert.match(confirmationStale(confirmation, planView({ ...plan, token: "token-2" }, scan, same, 60_000, "machine-a"), "machine-a") ?? "", /replaced/);
+  assert.match(confirmationStale(confirmation, planView({ ...plan, token: "token-2" }, scan, same, "machine-a"), "machine-a") ?? "", /replaced/);
   assert.match(confirmationStale(confirmation, null, "machine-a") ?? "", /discarded/);
   assert.match(confirmationStale(confirmation, view, "machine-b") ?? "", /Another machine/);
-  assert.match(confirmationStale(confirmation, planView(plan, scan, new Map(), 60_000, "machine-a"), "machine-a") ?? "", /selection changed/);
+  assert.match(confirmationStale(confirmation, planView(plan, scan, new Map(), "machine-a"), "machine-a") ?? "", /selection changed/);
 
   // Review totals count an operation inside another one's paths once.
   const nested = { ...plan.operations[0]!, id: "worktrees:w#remove", itemId: "worktrees:w", measurePaths: ["/fixture/caches/npm/inner"], gain: { kind: "about" as const, bytes: 900 } };
-  const totals = planView({ ...plan, operations: [plan.operations[0]!, nested] }, scan, same, 60_000, "machine-a").totals;
+  const totals = planView({ ...plan, operations: [plan.operations[0]!, nested] }, scan, same, "machine-a").totals;
   assert.deepEqual(totals.sum, { count: 2, exactBytes: 1000, aboutBytes: 0, upToBytes: 0, unknownCount: 0 });
   assert.equal(totals.covered, 1);
 

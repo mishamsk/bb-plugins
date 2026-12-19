@@ -8,10 +8,10 @@ import { cn } from "../lib/utils.ts";
 import type { Item, Machine, Operation, Refusal, Report, Run, Step } from "../src/shared/model.ts";
 import { limits } from "../src/shared/settings.ts";
 import {
-  applyRequest, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes, gainText, formatDuration, formatSigned, machineLabel, outcomeFreed, runSummary,
+  isRiskyAction, applyRequest, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes, gainText, formatDuration, formatSigned, machineLabel, outcomeFreed, runSummary,
   type ApplyRequest, type Confirmation, type PlanView, type SelectionTotals, type Sum,
 } from "./logic.ts";
-import { Banner, Eyebrow, Mono, Panel, Spinner, Stat, Tag } from "./primitives.tsx";
+import { wrapAnywhere, Banner, Eyebrow, Mono, Panel, Spinner, Stat, Tag } from "./primitives.tsx";
 
 // ── Selection summary ─────────────────────────────────────────────────────────────────────────
 
@@ -53,6 +53,7 @@ export function SelectionSummary({ totals, count, canDryRun, dryRunBlocker, busy
       </ul> : null}
       <p className="text-[11px] text-muted-foreground">Kinds are never added together. Estimates come from the scan; the dry run states each operation exactly.</p>
     </>}
+    {totals.risky > 0 ? <Tag tone="critical">{totals.risky} risky</Tag> : null}
     {totals.overLimit ? <Banner tone="warning" title={`At most ${limits.maxSelections} selections per dry run`} /> : null}
     {error ? <Banner tone="critical" title="Dry run failed">{error}</Banner> : null}
     <div className="flex flex-col gap-2">
@@ -77,10 +78,10 @@ export function SelectionBar({ count, totals, canDryRun, busy, onDryRun }: { cou
 
 export function PlanReview({ view, report, machineId, machine, busy, error, onApply, onDiscard, onDryRunAgain }: {
   view: PlanView; report: Report | null; machineId: string | null; machine: Machine | null; busy: boolean; error: string | null;
-  onApply: (request: ApplyRequest) => void; onDiscard: () => void; onDryRunAgain: () => void;
+  onApply: (request: ApplyRequest) => void; onDiscard: () => void; onDryRunAgain: (() => void) | null;
 }) {
   // The dialog shows and sends a copy taken when it opened; it closes as soon as that copy no
-  // longer matches the plan on the page (replaced, expired, other selection or machine).
+  // longer matches the plan on the page (replaced, other selection or machine).
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [closedReason, setClosedReason] = useState<string | null>(null);
   const stale = confirmation ? confirmationStale(confirmation, view, machineId) : null;
@@ -94,12 +95,13 @@ export function PlanReview({ view, report, machineId, machine, busy, error, onAp
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="space-y-1">
         <Eyebrow>Dry run · nothing has changed yet</Eyebrow>
-        <h2 id="disk-sweep-plan" className="text-lg font-semibold text-foreground">Review {plan.operations.length} operation{plan.operations.length === 1 ? "" : "s"}</h2>
+        <h2 tabIndex={-1} id="disk-sweep-plan" className="text-lg font-semibold text-foreground">Review and apply · {plan.operations.length} operation{plan.operations.length === 1 ? "" : "s"}</h2>
         <p className="text-xs text-muted-foreground">On <span className="font-medium text-foreground">{target}</span>. The steps Apply runs after rechecking each item; changed or busy items are skipped. Tool commands and bb actions decide their own details, as each operation describes.</p>
       </div>
-      <Tag tone={view.expired ? "critical" : view.secondsLeft < 60 ? "warning" : "neutral"}>
-        <Icon name="Timer" className="size-3" />{view.expired ? "Expired" : `Valid for ${formatDuration(view.secondsLeft * 1000)}`}
-      </Tag>
+      <div className="space-y-1">
+        <Button variant="outline" disabled={busy} onClick={onDiscard}>Back to selection</Button>
+        <p className="text-xs text-muted-foreground">Discards this dry run and keeps your choices.</p>
+      </div>
     </div>
 
     <div className="grid gap-4 @min-[32rem]:grid-cols-2 @min-[56rem]:grid-cols-4">
@@ -119,15 +121,14 @@ export function PlanReview({ view, report, machineId, machine, busy, error, onAp
     {view.previews.length > 0 ? <RefusalList title="Preview only · never applied" refusals={view.previews} items={items} /> : null}
     {view.refused.length > 0 ? <RefusalList title="Excluded from this plan" refusals={view.refused} items={items} tone="warning" /> : null}
 
-    {error ? <Banner tone="critical" title="Apply did not start">{error}</Banner> : null}
-    {blocker ? <Banner tone={view.expired || view.staleScan || view.wrongMachine ? "warning" : "info"} title={blocker} /> : null}
+    {error ? <Banner tone="critical" title="Request failed">{error}</Banner> : null}
+    {blocker ? <Banner tone={view.staleScan || view.wrongMachine ? "warning" : "info"} title={blocker} /> : null}
     {closedReason && !confirmation ? <Banner tone="info" title="The confirmation was closed">{closedReason} Review the plan again before applying.</Banner> : null}
-    <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
+    <div className="sticky bottom-0 flex flex-wrap items-center gap-2 border-t border-border bg-card py-3">
       <Button variant="destructive" disabled={busy || blocker !== null} onClick={() => { setClosedReason(null); setConfirmation(confirmationOf(plan)); }}>
         <Icon name="Trash2" />Apply {plan.operations.length} operation{plan.operations.length === 1 ? "" : "s"}…
       </Button>
-      {view.selectionChanged || view.expired ? <Button variant="outline" disabled={busy} onClick={onDryRunAgain}><Icon name="RefreshCw" />Dry run again</Button> : null}
-      <Button variant="ghost" disabled={busy} onClick={onDiscard}>Discard dry run</Button>
+      {view.selectionChanged && onDryRunAgain ? <Button variant="outline" disabled={busy} onClick={onDryRunAgain}><Icon name="RefreshCw" />Dry run again</Button> : null}
     </div>
     {confirmation ? <ConfirmDialog key={confirmation.token} confirmation={confirmation} target={target} busy={busy}
       onCancel={() => setConfirmation(null)}
@@ -139,12 +140,13 @@ function OperationCard({ index, operation, item }: { index: number; operation: O
   return <li className="space-y-3 rounded-lg border border-border p-3 @min-[40rem]:p-4">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div className="min-w-0 space-y-0.5">
+        {isRiskyAction(operation.actionId) ? <Tag tone="critical">Risky · unverified release</Tag> : null}
         <p className="text-sm font-medium text-foreground"><span className="mr-2 font-mono text-muted-foreground">{String(index).padStart(2, "0")}</span>{operation.title}</p>
-        {item ? <p className="text-xs text-muted-foreground">{item.label}</p> : null}
+        {item && !operation.title.includes(item.label) ? <p className="text-xs text-muted-foreground">{item.label}</p> : null}
       </div>
       <span className="font-mono text-sm tabular-nums text-foreground">{gainText(operation.gain)}</span>
     </div>
-    <p className="text-sm text-muted-foreground">{operation.effects}</p>
+    <p className="whitespace-pre-wrap text-sm text-muted-foreground">{operation.effects}</p>
     <ol className="space-y-2" aria-label="Steps">
       {operation.steps.map((step, stepIndex) => <li key={stepIndex}><StepSpec step={step} /></li>)}
     </ol>
@@ -194,8 +196,9 @@ function RefusalList({ title, refusals, items, tone = "neutral" }: { title: stri
     <ul className="divide-y divide-border rounded-lg border border-border">
       {refusals.map(refusal => <li key={`${refusal.itemId}#${refusal.actionId}`} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-3 py-2 text-xs">
         <span className="font-medium text-foreground">{items.get(refusal.itemId)?.label ?? refusal.itemId}</span>
+        {isRiskyAction(refusal.actionId) ? <Tag tone="critical">Risky</Tag> : null}
         <Tag tone={refusal.status === "preview-only" ? "info" : "warning"}>{refusal.status}</Tag>
-        <span className="basis-full text-muted-foreground">{refusal.reason}</span>
+        <span className="basis-full whitespace-pre-wrap text-muted-foreground">{refusal.reason}</span>
       </li>)}
     </ul>
   </div>;
@@ -211,7 +214,7 @@ export function ConfirmDialog({ confirmation, target, busy, onCancel, onConfirm 
   const request = applyRequest(confirmation, acknowledged);
   const count = `${operations.length} operation${operations.length === 1 ? "" : "s"}`;
   return <Dialog open onOpenChange={open => { if (!open) onCancel(); }}>
-    <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+    <DialogContent className={cn("max-h-[85vh] min-w-0 grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-lg", wrapAnywhere)}>
       <DialogHeader>
         <DialogTitle>Apply {count} on {target}?</DialogTitle>
         <DialogDescription>Each one is checked again first; changed or busy items are skipped. Removed files do not go to the Trash.</DialogDescription>
@@ -223,7 +226,7 @@ export function ConfirmDialog({ confirmation, target, busy, onCancel, onConfirm 
           <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">{gainText(operation.gain)}</span>
         </li>)}
       </ol>
-      {needed.length > 0 ? <fieldset className="space-y-2 rounded-lg border border-warning/40 bg-warning/5 p-3">
+      {needed.length > 0 ? <fieldset className="min-w-0 space-y-2 rounded-lg border border-warning/40 bg-warning/5 p-3">
         <legend className="px-1 text-xs font-medium text-warning-text">Confirm each of these</legend>
         {needed.map(operation => <label key={operation.id} className="flex cursor-pointer items-start gap-2 text-xs text-foreground">
           <Checkbox checked={acknowledged.has(operation.id)} className="mt-0.5"
@@ -248,13 +251,13 @@ export function RunOutcome({ run, machine, operations, now, onDismiss }: { run: 
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="space-y-1">
         <Eyebrow>{running ? "Applying" : "Outcome"}</Eyebrow>
-        <h2 id="disk-sweep-run" className="flex items-center gap-2 text-lg font-semibold text-foreground" aria-live="polite">
+        <h2 tabIndex={-1} id="disk-sweep-run" className="flex items-center gap-2 text-lg font-semibold text-foreground" aria-live="polite">
           {running ? <Spinner /> : null}
           {running ? `Applying · ${run.outcomes.length} finished` : run.state === "done" ? "Finished" : run.state === "cancelled" ? "Cancelled" : "Stopped with an error"}
         </h2>
         <p className="text-xs text-muted-foreground">On {machineLabel(run.machineId, machine && machine.id === run.machineId ? machine : null)} · started {new Date(run.startedAt).toLocaleTimeString()}{run.finishedAt ? ` · took ${formatDuration(run.finishedAt - run.startedAt)}` : ` · ${formatDuration(now - run.startedAt)} so far`}</p>
       </div>
-      {onDismiss && !running ? <Button variant="ghost" size="sm" onClick={onDismiss}>Hide</Button> : null}
+      {onDismiss && !running ? <Button variant="ghost" size="sm" onClick={onDismiss}>Back to selection</Button> : null}
     </div>
     <div className="grid gap-4 @min-[32rem]:grid-cols-2 @min-[56rem]:grid-cols-4">
       <Stat label="Done" value={summary.done} tone={summary.done > 0 ? "calm" : "info"} />
@@ -273,7 +276,7 @@ export function RunOutcome({ run, machine, operations, now, onDismiss }: { run: 
           <div className="flex flex-wrap items-center gap-2">
             <Icon name={outcome.status === "done" ? "CircleCheck" : outcome.status === "skipped" ? "CircleMinus" : "CircleX"}
               className={cn("size-4 shrink-0", outcome.status === "done" ? "text-success" : outcome.status === "skipped" ? "text-warning-text" : "text-destructive-text")} />
-            <span className="min-w-0 flex-1 text-sm text-foreground">{operation?.title ?? outcome.operationId}</span>
+            <span className="min-w-0 basis-40 grow text-sm text-foreground">{operation?.title ?? outcome.operationId}</span>
             <span className="font-mono text-xs tabular-nums text-muted-foreground">
               {operation ? <>Estimated: {estimateText(operation.gain)} · </> : null}
               Measured: {freed === null ? "not measured" : freed >= 0 ? `${formatBytes(freed)} freed` : `grew ${formatBytes(-freed)}`}

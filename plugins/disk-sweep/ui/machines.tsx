@@ -14,9 +14,9 @@ export function MachinePicker({ machines, loading, error, selected, onSelect }: 
     {error ? <Banner tone="critical" title="Machines could not be listed">{error}</Banner> : null}
     {loading && !machines ? <p className="text-xs text-muted-foreground">Loading machines…</p> : null}
     {machines && machines.length === 0 ? <p className="text-xs text-muted-foreground">No machines are registered with bb.</p> : null}
-    <div className="grid gap-2 @min-[36rem]:grid-cols-2 @min-[64rem]:grid-cols-3">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-2 @min-[36rem]:grid-cols-2 @min-[64rem]:grid-cols-3">
       {machines?.map(machine => <label key={machine.id} className={cn(
-        "flex min-h-14 cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 transition-colors focus-within:ring-1 focus-within:ring-ring",
+        "flex min-h-14 min-w-0 cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 transition-colors focus-within:ring-1 focus-within:ring-ring",
         selected === machine.id ? "border-foreground/60 bg-state-active" : "border-border hover:bg-state-hover",
       )}>
         <Icon name={isMacPlatform(machine.platform) ? "Laptop" : "Server"} className="size-5 shrink-0 text-muted-foreground" />
