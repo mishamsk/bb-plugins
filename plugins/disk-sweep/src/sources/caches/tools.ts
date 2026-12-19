@@ -473,7 +473,7 @@ const mise: Adapter = {
       operation: {
         title: "Prune unused mise tool versions",
         effects: `Runs mise prune --tools for ${tools.join(", ")}, which uninstalls ${names.join(", ")}: versions no tracked config file requests. `
-          + "mise also removes each version's cache folder and keeps any version a running process uses. "
+          + "mise also removes each version's cache folder, may run a tool plugin's uninstall hooks, and keeps any version a running process uses. "
           + "A project that needs a removed version installs it again with mise install. Config tracking is unchanged.",
         step: { type: "command", args: ["prune", "--tools", "--yes", ...tools], env: {}, timeoutMs: minutes(10) },
         gain: { kind: "about", bytes: null },

@@ -28,25 +28,25 @@ Each row shows the actions it offers; the dry run shows the exact command or cal
 | --- | --- | --- |
 | npm | `npm cache clean --force` for the discovered cache | Removes the package cache (`_cacache`) only. Keeps `_npx`, logs and settings; npm writes no log file. |
 | pnpm | `pnpm store prune` | Removes packages no project references. Size is an upper bound. |
-| uv | `uv cache prune --no-config` | Removes unused entries; waits up to 20 s for uv's cache lock. Size is an upper bound. |
+| uv | `uv cache prune --no-config` | Removes unused entries. Waits up to 20 s for uv's cache lock (uv 0.9.4 or later; older uv waits until the 5-minute limit). Size is an upper bound. |
 | ccache | `ccache --evict-older-than 7d` | Keeps entries used in the last 7 days. |
 | Go build cache | Removes listed build entries unused for 2 days | The exact entries are listed, up to 20,000 per run. Never touches the module cache. |
 | Docker build cache | `docker buildx prune --filter until=168h` on the local engine's default builder | Only for a running engine on a local socket. Images, containers and volumes stay. |
-| Homebrew | `brew cleanup` | With auto-update and autoremove off. |
-| mise | `mise prune --tools` | Removes tool versions no config uses, with their caches; mise may run a plugin's uninstall hooks. A project that needs one installs it again. |
+| Homebrew | `brew cleanup` | The review lists the paths `brew cleanup --dry-run` reports with the same settings: old versions, old downloads, logs and staging. It also removes stale lock files and similar leftovers it does not list. Auto-update and autoremove are off; offered only when Homebrew belongs to you and the preview uninstalls nothing. |
+| mise | `mise prune --tools <tools>` | Removes the listed tool versions no config uses, with their caches; mise may run a tool plugin's uninstall hooks. A project that needs one installs it again. |
 | Old releases | Removes the listed release folders | Codex, VS Code server and Zed server. The current, newest and any running release stay. |
 | Worktrees | bb removes the environment, as `bb environment delete` does | bb runs the project's teardown hook and stops processes working inside it. The provider settles the branch: bb's built-in worktrees delete a branch bb created only when its commits are elsewhere; gt Worktrees deletes branches that are merged or match their remote, and keeps the rest as decisions. A worktree whose removal failed offers Recover, which you choose by name. |
 | gt Worktrees decisions | The keep or delete choice gt Worktrees offers | Never selected in bulk. |
 | Thread storage | Storage & retention clears the thread, as `bb storage clear-thread` does | Archived and stopped threads only. It stops processes working inside the folder and removes bb worktrees inside it first. Saved files may be the only copy; a second tick is required. |
 
-Select all and the archived shortcuts (worktrees, storage, both) pick only routine actions: never Recover and never a gt Worktrees decision.
+Select all and the archived shortcuts (worktrees, storage, both) pick only routine actions: never Recover, a gt Worktrees decision, a worktree you created to keep, or a worktree no thread uses. Those you tick one by one.
 
 ## What a scan runs
 
 A scan is read-only for your data, but it does start programs on that machine:
 
 - **Your login shell**, once per scan, to read its environment. It runs your login files, as opening a terminal does.
-- **Read-only tool queries**, from a private empty folder: `npm config get cache` (with logging and the update check off), `pnpm store path`, `uv cache dir`, `ccache --show-config`, `go env` (with `GOTOOLCHAIN=local`, so no toolchain download), `docker context inspect` and `docker system df` (only for a local engine that is already running; it is never started), `brew --cache` (without auto-update) and `mise ls --prunable`.
+- **Read-only tool queries**, from a private empty folder: each tool's `--version`, `npm config get cache` (npm with logging and the update check off), `pnpm store path`, `uv cache dir`, `ccache --show-config`, `go env` (with `GOTOOLCHAIN=local`, so no toolchain download), `docker context inspect`, `docker buildx version` and `docker system df` (only for a local engine that is already running; it is never started), `brew --prefix`, `brew --cache` and `brew cleanup --dry-run` (without auto-update; skipped until Homebrew has its package data), and `mise ls --prunable`.
 - **dust** over each measured folder and your home folder, **dysk** for the volume, and **ps** to see which tools are running.
 - **On macOS**, `diskutil apfs listSnapshots`, and the snapshot helper, which is compiled into the plugin's own data folder the first time.
 

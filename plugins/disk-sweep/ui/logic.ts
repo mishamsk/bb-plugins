@@ -257,26 +257,10 @@ export function activeShortcut(selection: SelectionMap, report: Report): Archive
 
 // ── Totals ────────────────────────────────────────────────────────────────────────────────────
 
-export const within = (path: string, parent: string) => path === parent || path.startsWith(parent.endsWith("/") ? parent : `${parent}/`);
-
-export type Overlap = "none" | "covered" | "partial";
-
-/**
- * How each item's paths relate to the other items in the list. `covered`: every path sits inside
- * another item's path (an identical set counts once, for the earlier item), so its bytes are already
- * counted. `partial`: some paths overlap another item, so its share cannot be split and is left out
- * of byte totals as unknown.
- */
-export function overlaps(items: readonly { id: string; paths: readonly string[] }[]): Map<string, Overlap> {
-  const result = new Map<string, Overlap>();
-  items.forEach((item, index) => {
-    const others = items.flatMap((other, otherIndex) => otherIndex === index ? [] : other.paths.map(path => ({ path, otherIndex })));
-    const counted = (path: string) => others.some(other => within(path, other.path) && !(other.path === path && other.otherIndex > index));
-    if (item.paths.length > 0 && item.paths.every(counted)) result.set(item.id, "covered");
-    else result.set(item.id, item.paths.some(counted) ? "partial" : "none");
-  });
-  return result;
-}
+// One rule for the selection, the review and the server's dry-run totals: nested paths count once,
+// partly overlapping ones count as unknown (src/shared/overlap.ts).
+import { overlaps } from "../src/shared/overlap.ts";
+export { overlaps, within, type Overlap } from "../src/shared/overlap.ts";
 
 export type Sum = { count: number; exactBytes: number; aboutBytes: number; upToBytes: number; unknownCount: number };
 const emptySum = (): Sum => ({ count: 0, exactBytes: 0, aboutBytes: 0, upToBytes: 0, unknownCount: 0 });
