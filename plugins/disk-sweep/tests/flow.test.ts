@@ -4,10 +4,11 @@
  */
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { lstat, mkdir, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import plugin from "../server.ts";
+import { cachesSource } from "../src/sources/caches/index.ts";
 import { hostSources } from "../src/host/registry.ts";
 import { HostService, readWorktreeBranch } from "../src/host/service.ts";
 import { threadStorageSource, worktreesSource } from "../src/sources/bb/index.ts";
@@ -20,7 +21,7 @@ import { formatReport, reportJson } from "../src/server/format.ts";
 import { createHostClient, ServerService, userCaller } from "../src/server/service.ts";
 import { fixtureRoot, fixtureRunner, placeholderTool } from "./fakes.ts";
 
-const minute = 60 * 1000;
+const day = 24 * 60 * 60 * 1000;
 const me = userCaller("user-fixture");
 
 /** Like the versions source: no size at inventory, exact gain from the filled size in plan, a remove step. */
@@ -67,9 +68,10 @@ const cacheSource: HostSource = {
   async plan(ctx, { item, actionId }) {
     const command = await ctx.tools.command("npm", ["cache", "clean", "--force"], { env: { NPM_CONFIG_LOGS_DIR: join(ctx.neutralCwd, "npm-logs") } });
     if (!command) return { ok: false, refusal: { itemId: item.id, actionId, status: "unavailable", reason: "npm missing" } };
+    const candidates = (await readdir(item.paths[0]!)).map(name => join(item.paths[0]!, name));
     return { ok: true, operation: {
-      id: operationId(item.id, actionId), itemId: item.id, source: "caches", actionId, title: "Clean npm cache", effects: "Removes _cacache.",
-      steps: [{ type: "command", command }], measurePaths: item.paths, extraConfirm: null, gain: item.gain, fingerprint: "npm",
+      id: operationId(item.id, actionId), itemId: item.id, source: "caches", actionId, title: "Clean npm cache", effects: `Preview: ${candidates.join(", ")}`,
+      steps: [{ type: "command", command }], measurePaths: candidates, extraConfirm: null, gain: item.gain, fingerprint: `preview=${JSON.stringify(candidates)}`,
     } };
   },
 };
@@ -186,7 +188,10 @@ test("scan, dry run and apply run only re-derived operations, once", async t => 
   assert.equal(refused.status, "skipped");
   assert.ok(!fixture.calls.some(argv => argv.includes("--tampered")));
 
-  // Sizes drift after review and the worker restarts: neither changes what was approved.
+  // The candidate preview, sizes and worker can all change while a review is open.
+  clock.now += 4 * day;
+  assert.equal((await service.state("host-fixture")).plan?.token, plan.token);
+  await writeFile(join(home, ".npm/_cacache/new"), "new candidate");
   await writeFile(join(releases, "1.0.0/extra"), "grown");
   hosts.current = new HostService(hostDeps);
 
@@ -210,12 +215,13 @@ test("scan, dry run and apply run only re-derived operations, once", async t => 
   await assert.rejects(service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 3, acknowledged: ["thread-storage:thr_one#remove"] }, me), /no longer valid/);
   await assert.rejects(service.dryRun("host-fixture", report.scanId, [{ itemId: "versions:1.1.0", actionId: "remove" }], me), /Scan again/);
 
-  // A review expires, and a target replaced after review is skipped.
+  // A review has no time limit, but a new scan replaces it; a target replaced after review is skipped.
   const second = await service.scanNow("host-fixture");
-  const stale = await service.dryRun("host-fixture", second.scanId, [{ itemId: "versions:1.1.0", actionId: "remove" }], me);
-  clock.now += 6 * minute;
-  await assert.rejects(service.beginApply({ machineId: "host-fixture", token: stale.token, confirmCount: 1, acknowledged: [] }, me), /expired/);
+  const held = await service.dryRun("host-fixture", second.scanId, [{ itemId: "versions:1.1.0", actionId: "remove" }], me);
+  clock.now += 3 * day;
+  assert.equal((await service.state("host-fixture")).plan?.token, held.token);
   const third = await service.scanNow("host-fixture");
+  await assert.rejects(service.beginApply({ machineId: "host-fixture", token: held.token, confirmCount: 1, acknowledged: [] }, me), /no longer valid/);
   const review = await service.dryRun("host-fixture", third.scanId, [{ itemId: "versions:1.1.0", actionId: "remove" }], me);
   await rename(join(releases, "1.1.0"), join(releases, "moved"));
   await mkdir(join(releases, "1.1.0"));
@@ -255,7 +261,7 @@ test("the real cache and version sources go from scan to apply on a synthetic ho
     await writeFile(join(path, "codex-package.json"), JSON.stringify({ version, target, entrypoint: "bin/codex" }));
   }
   await symlink(`releases/0.8.0-${target}`, join(releases, "../current"));
-  const npmRoot = join(home, ".npm");
+  let npmRoot = join(home, ".npm");
   await mkdir(join(npmRoot, "_cacache"), { recursive: true });
   await writeFile(join(npmRoot, "_cacache/blob"), "y".repeat(700));
   const tools = join(root, "tools");
@@ -309,6 +315,15 @@ test("the real cache and version sources go from scan to apply on a synthetic ho
   assert.deepEqual(run.outcomes.map(outcome => outcome.status), ["done", "done"]);
   assert.deepEqual((await readdir(releases)).sort(), [`0.10.0-${target}`, `0.8.0-${target}`]);
   assert.ok(fixture.calls.some(argv => argv[0] === binaries.npm[0] && argv[1] === "cache" && argv[2] === "clean"));
+
+  const next = await service.scanNow("fixture-mac");
+  const review = await service.dryRun("host-fixture", next.scanId, [{ itemId: npm.id, actionId: "clean" }], me);
+  npmRoot = join(home, "other-npm");
+  await mkdir(join(npmRoot, "_cacache"), { recursive: true });
+  const moved = await (await service.beginApply({ machineId: "host-fixture", token: review.token, confirmCount: 1, acknowledged: [] }, me)).done;
+  assert.equal(moved.outcomes[0]?.status, "skipped");
+  assert.match(moved.outcomes[0]?.reason ?? "", /command or its target changed/);
+  assert.equal(fixture.calls.filter(argv => argv[1] === "cache" && argv[2] === "clean").length, 1);
 });
 
 test("one confirmation runs once, a slower review never replaces newer state, and only its user applies it", async t => {
@@ -316,7 +331,9 @@ test("one confirmation runs once, a slower review never replaces newer state, an
   const { service } = await setup(t, { beforePlan: () => gate.armed ? new Promise<void>(resolve => { gate.release = resolve; }) : Promise.resolve() });
   const report = await service.scanNow("host-fixture");
   const selection = [{ itemId: "versions:1.0.0", actionId: "remove" }];
+  const previous = await service.dryRun("host-fixture", report.scanId, selection, me);
   const plan = await service.dryRun("host-fixture", report.scanId, selection, me);
+  await assert.rejects(service.beginApply({ machineId: "host-fixture", token: previous.token, confirmCount: 1, acknowledged: [] }, me), /no longer valid/);
   await assert.rejects(service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 1, acknowledged: [] }, userCaller("someone-else")), /another user/);
   await assert.rejects(service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 1, acknowledged: [] }, { pluginId: "other-plugin", userId: "user-fixture" }), /Another plugin/);
   await assert.rejects(service.dryRun("host-fixture", report.scanId, selection, { pluginId: "other-plugin", userId: null }), /Another plugin/);
@@ -534,4 +551,37 @@ test("an empty release in a saved report cannot be reviewed or listed by the CLI
   assert.ok(!JSON.parse(reportJson(report, 100_000)).items.some((row: Item) => row.id === empty.id));
   await assert.rejects(restored.dryRun("host-fixture", report.scanId, [{ itemId: empty.id, actionId: "remove" }], me), /empty item/);
   assert.equal((await restored.state("host-fixture")).plan, null);
+});
+
+test("delayed Go trim removes only unchanged reviewed entries, even after reused entries age again", async t => {
+  const { root, home, hostDeps, clock, binaries } = await setup(t);
+  const cache = join(home, "go-build");
+  const shard = join(cache, "aa");
+  await mkdir(shard, { recursive: true });
+  await writeFile(join(cache, "README"), "This directory holds cached build artifacts from the Go build system.");
+  const entry = (hex: string) => join(shard, hex.repeat(64) + "-a");
+  const old = new Date(clock.now - 5 * day);
+  for (const hex of "abcde") {
+    await writeFile(entry(hex), hex);
+    const time = hex === "e" ? new Date(clock.now) : old;
+    await utimes(entry(hex), time, time);
+  }
+  const go = await placeholderTool(join(root, "tools"), "go");
+  const machine = { machineId: "host-fixture", shell: "none" as const, binaries: { dust: binaries.dust, go: [go] }, disabled: [] };
+  const { runner } = fixtureRunner({ other: argv => argv[0] === go && argv[1] === "env" ? { stdout: JSON.stringify({ GOCACHE: cache }) } : undefined });
+  const host = new HostService({ ...hostDeps, runner, sources: [cachesSource] });
+  const signal = new AbortController().signal;
+  const { ctx } = await host.session(machine, signal);
+  const { items } = await cachesSource.inventory(ctx, { keys: ["go"] });
+  const plan = await host.plan({ machine, selections: [{ item: items[0]!, actionId: "trim-2d" }] }, signal);
+  assert.deepEqual(plan.refused, []);
+  await rm(entry("b"));
+  await rename(entry("c"), join(cache, "original"));
+  await writeFile(entry("c"), "replacement");
+  await utimes(entry("c"), old, old);
+  await utimes(entry("d"), new Date(clock.now), new Date(clock.now));
+  clock.now += 7 * day;
+  const result = await host.apply({ machine, operation: plan.operations[0]! }, signal);
+  assert.equal(result.status, "done");
+  assert.deepEqual((await readdir(shard)).sort(), [..."cde"].map(hex => hex.repeat(64) + "-a"));
 });

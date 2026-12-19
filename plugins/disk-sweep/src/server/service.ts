@@ -125,7 +125,6 @@ export class ServerService {
 
   async state(machineId: string): Promise<MachineState> {
     const entry = await this.entry(machineId);
-    if (entry.plan && entry.plan.expiresAt <= this.deps.now()) entry.plan = null;
     return { machineId, scan: entry.scan, report: entry.report, plan: entry.plan, run: entry.run };
   }
 
@@ -325,9 +324,10 @@ export class ServerService {
     }
     // A scan, apply, discard or other review that started meanwhile wins: never publish over it.
     if (entry.epoch !== epoch || entry.busy || entry.report?.scanId !== scanId) throw new UserError("The machine's state changed during the dry run. Run it again.");
-    const now = this.deps.now();
+    // Held in server memory until it is applied, discarded, replaced by another dry run or a scan;
+    // never saved to disk and never timed out. `expiresAt` stays only for older pages.
     const plan: ReviewedPlan = {
-      token: randomUUID(), machineId: machine.id, scanId, createdAt: now, expiresAt: now + limits.planTtlMs, operations, refused,
+      token: randomUUID(), machineId: machine.id, scanId, createdAt: this.deps.now(), expiresAt: Number.MAX_SAFE_INTEGER, operations, refused,
       // Nested paths count once, so a worktree inside a cleared storage folder is not counted twice.
       totals: totals(operations.map(operation => ({ id: operation.id, paths: operation.measurePaths, gain: operation.gain }))),
     };
@@ -367,7 +367,6 @@ export class ServerService {
     const plan = entry.plan;
     if (entry.busy) throw new UserError("A scan or cleanup is already running");
     if (!plan || plan.token !== input.token || plan.machineId !== input.machineId) throw new UserError("This review is no longer valid. Run the dry run again.");
-    if (plan.expiresAt <= this.deps.now()) { entry.plan = null; throw new UserError("This review expired. Run the dry run again."); }
     if (entry.planUser !== caller.userId) throw new UserError("This review belongs to another user. Run the dry run again.");
     if (entry.report?.scanId !== plan.scanId || entry.appliedScanId === plan.scanId) throw new UserError("This review is from an older scan. Scan again.");
     if (plan.operations.length === 0) throw new UserError("Nothing in this review can be applied");

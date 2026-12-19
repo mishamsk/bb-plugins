@@ -207,6 +207,8 @@ export const stepSchema = z.discriminatedUnion("type", [
     /** Every path must sit strictly inside `root`, on the same filesystem; symlinks are removed, not followed. */
     root: z.string(),
     paths: z.array(z.string()).min(1),
+    /** Go trim only, in path order. A missing snapshot never authorizes removal. */
+    identities: z.array(z.string().nullable()).optional(),
   }).strict(),
   z.object({
     type: z.literal("server"),
@@ -232,7 +234,7 @@ export const operationSchema = z.object({
   /** Paths re-measured before and after for the observed change. */
   measurePaths: z.array(z.string()),
   extraConfirm: z.string().nullable(),
-  /** Module-chosen state that must be unchanged at apply (identities, versions, link sets). Not sizes that drift. */
+  /** Source state for revalidation (identities, versions, link sets). Not sizes that drift. */
   fingerprint: z.string(),
   /** sha256 over everything above except `gain` (src/shared/digest.ts). Apply re-plans and compares. */
   digest: z.string(),
@@ -254,7 +256,11 @@ export const totalsSchema = z.object({
   unknownCount: z.number().int().nonnegative(),
 }).strict();
 
-/** A dry run the server holds: single use, short-lived, bound to one machine and scan. */
+/**
+ * A dry run the server holds in memory: single use, bound to one machine, scan and user, kept until
+ * applied, discarded, replaced or a new scan starts. `expiresAt` is always `Number.MAX_SAFE_INTEGER`
+ * (no time limit) and kept only for pages that still read it.
+ */
 export const reviewedPlanSchema = z.object({
   token: z.string(),
   machineId: z.string(),
