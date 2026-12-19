@@ -1,4 +1,220 @@
-// Owner: C. Placeholder until the UI lands.
+// Owner: C. Disk Sweep page. Talks to the server only through `uiContract` and refreshes on the
+// `stateChannel` realtime signal. Nothing scans, plans or applies without a click.
+import { experimental_useRpcQuery as useRpcQuery, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { cn } from "../lib/utils.ts";
+import { stateChannel, uiContract } from "../src/shared/contract.ts";
+import type { Item, Machine, MachineState, Operation } from "../src/shared/model.ts";
+import { limits } from "../src/shared/settings.ts";
+import { ItemSections } from "./items.tsx";
+import {
+  applyArchivedShortcut, chooseAction, clearItems, overlaps, planView, scanView, selectAll, selectionTotals, toggleItem, toSelections,
+  type ArchivedShortcut, type SelectionMap,
+} from "./logic.ts";
+import { MachinePicker, ScanControl } from "./machines.tsx";
+import { Overview } from "./overview.tsx";
+import { Banner } from "./primitives.tsx";
+import { PlanReview, RunOutcome, SelectionBar, SelectionSummary } from "./review.tsx";
+
+const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+function useNow(fast: boolean) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), fast ? 1000 : 30_000);
+    return () => clearInterval(timer);
+  }, [fast]);
+  return now;
+}
+
 export function DiskSweepPage() {
-  return <div className="p-6 text-sm text-muted-foreground">Disk Sweep is being built.</div>;
+  const rpc = useRpc<typeof uiContract>();
+  const navigate = useBbNavigate();
+  const machines = useRpcQuery({ contract: uiContract, method: "machines", input: null });
+  const [machineId, setMachineId] = useState<string | null>(null);
+  const [state, setState] = useState<MachineState | null>(null);
+  const [stateError, setStateError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<null | "scan" | "dryRun" | "apply" | "discard">(null);
+  const [actionError, setActionError] = useState<{ kind: "scan" | "dryRun" | "apply"; text: string } | null>(null);
+  const [selection, setSelection] = useState<SelectionMap>(new Map());
+  // Titles of the operations sent to Apply, for the outcome once the server drops the plan.
+  const [applied, setApplied] = useState<Map<string, Operation>>(new Map());
+  const [hiddenRun, setHiddenRun] = useState<string | null>(null);
+  const current = useRef<string | null>(null);
+  current.current = machineId;
+
+  const load = useCallback(async (id: string) => {
+    try {
+      const next = await rpc.call("state", { machineId: id });
+      if (current.current === id) { setState(next); setStateError(null); }
+    } catch (error) {
+      if (current.current === id) setStateError(message(error));
+    }
+  }, [rpc]);
+
+  useEffect(() => {
+    setState(null); setStateError(null); setActionError(null); setSelection(new Map());
+    if (machineId) void load(machineId);
+  }, [machineId, load]);
+
+  useRealtime(stateChannel, payload => {
+    const id = (payload as { machineId?: unknown } | null)?.machineId;
+    if (machineId && (id === undefined || id === machineId)) void load(machineId);
+  });
+
+  // Fallback while a job runs, in case a realtime signal is missed. Reads state only.
+  const active = state?.scan.state === "running" || state?.run?.state === "running";
+  useEffect(() => {
+    if (!active || !machineId) return;
+    const timer = setInterval(() => void load(machineId), 4000);
+    return () => clearInterval(timer);
+  }, [active, machineId, load]);
+
+  // A new scan discards the selection.
+  const scanId = state?.report?.scanId ?? null;
+  useEffect(() => { setSelection(new Map()); }, [scanId]);
+
+  const now = useNow(Boolean(state?.plan) || active);
+  const machine = machines.data?.machines.find(entry => entry.id === machineId) ?? null;
+
+  const run = async (kind: NonNullable<typeof busy>, call: () => Promise<MachineState | null>) => {
+    if (!machineId) return;
+    setBusy(kind); setActionError(null);
+    try {
+      const next = await call();
+      if (next && current.current === machineId) setState(next);
+    } catch (error) {
+      if (kind !== "discard") setActionError({ kind, text: message(error) });
+    } finally { setBusy(null); }
+  };
+
+  const onScan = () => run("scan", () => rpc.call("startScan", { machineId: machineId! }));
+  const onCancel = () => run("scan", () => rpc.call("cancelScan", { machineId: machineId! }));
+  const onDryRun = () => run("dryRun", async () => {
+    const report = state?.report;
+    if (!report) return null;
+    const plan = await rpc.call("dryRun", { machineId: machineId!, scanId: report.scanId, selections: toSelections(selection) });
+    requestAnimationFrame(() => document.getElementById("disk-sweep-plan")?.closest("section")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    return state ? { ...state, plan } : null;
+  });
+  const onApply = (acknowledged: string[]) => run("apply", async () => {
+    const plan = state?.plan;
+    if (!plan) return null;
+    setApplied(new Map(plan.operations.map(operation => [operation.id, operation])));
+    return rpc.call("apply", { machineId: machineId!, token: plan.token, confirmCount: plan.operations.length, acknowledged });
+  });
+  const onDiscard = () => run("discard", () => rpc.call("discardPlan", { machineId: machineId! }));
+
+  return <DiskSweepView
+    machines={machines.data?.machines} machinesLoading={machines.isLoading} machinesError={machines.error?.message ?? null}
+    machineId={machineId} machine={machine} onSelectMachine={setMachineId}
+    state={state} stateError={stateError} busy={busy} actionError={actionError} now={now}
+    selection={selection} setSelection={setSelection} applied={applied}
+    hiddenRun={hiddenRun} onHideRun={setHiddenRun}
+    onScan={onScan} onCancel={onCancel} onDryRun={onDryRun} onApply={onApply} onDiscard={onDiscard}
+    onOpenThread={threadId => navigate.toThread(threadId)} />;
+}
+
+export type DiskSweepViewProps = {
+  machines: Machine[] | undefined; machinesLoading: boolean; machinesError: string | null;
+  machineId: string | null; machine: Machine | null; onSelectMachine: (id: string) => void;
+  state: MachineState | null; stateError: string | null;
+  busy: null | "scan" | "dryRun" | "apply" | "discard"; actionError: { kind: "scan" | "dryRun" | "apply"; text: string } | null; now: number;
+  selection: SelectionMap; setSelection: (update: (current: SelectionMap) => SelectionMap) => void;
+  applied: Map<string, Operation>; hiddenRun: string | null; onHideRun: (runId: string) => void;
+  onScan: () => void; onCancel: () => void; onDryRun: () => void; onApply: (acknowledged: string[]) => void; onDiscard: () => void;
+  onOpenThread: (threadId: string) => void;
+};
+
+/** The whole page from plain props, so it renders the same with fixtures as with the server. */
+export function DiskSweepView(props: DiskSweepViewProps) {
+  const { state, selection, setSelection, busy, now } = props;
+  const report = state?.report ?? null;
+  const scan = scanView(state);
+  const scanning = scan.kind === "running";
+  const running = state?.run?.state === "running";
+  const locked = scanning || running || busy === "apply";
+  const totals = useMemo(() => selectionTotals(report, selection), [report, selection]);
+  const overlap = useMemo(() => overlaps(report?.items.filter(item => selection.has(item.id)) ?? []), [report, selection]);
+  const plan = state?.plan ? planView(state.plan, report, selection, now) : null;
+  const dryRunBlocker = !report ? "Scan first." : scanning ? "Wait for the scan to finish." : running ? "Wait for the current run to finish."
+    : selection.size === 0 ? "Select at least one row." : selection.size > limits.maxSelections ? `Select at most ${limits.maxSelections}.` : null;
+  const canDryRun = dryRunBlocker === null;
+  const update = (change: (current: SelectionMap) => SelectionMap) => setSelection(change);
+  const handlers = {
+    onToggle: (item: Item, on: boolean) => update(current => toggleItem(current, item, on)),
+    onAction: (item: Item, actionId: string) => update(current => chooseAction(current, item, actionId)),
+    onSelectAll: (items: Item[]) => update(current => selectAll(current, items)),
+    onClear: (items: Item[]) => update(current => clearItems(current, items)),
+    onShortcut: (shortcut: ArchivedShortcut) => { if (report) update(current => applyArchivedShortcut(current, report, shortcut)); },
+    onOpenThread: props.onOpenThread,
+  };
+  const step = !props.machineId ? 1 : !report ? 2 : state?.run ? 5 : state?.plan ? 4 : 3;
+  const showRun = state?.run && state.run.runId !== props.hiddenRun;
+
+  return <div className="@container h-full overflow-y-auto">
+    <div className="mx-auto w-full max-w-6xl space-y-5 px-4 pb-8 pt-5 @min-[40rem]:px-6">
+      <header className="space-y-3">
+        <div className="space-y-1">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">Disk Sweep</h1>
+          <p className="max-w-2xl text-sm text-muted-foreground">See what takes space on one machine, choose what to clean, and review the exact dry run before anything runs.</p>
+        </div>
+        <Steps current={step} />
+      </header>
+
+      <section aria-label="Machine and scan" className="space-y-4 rounded-xl border border-border bg-card p-4 @min-[40rem]:p-5">
+        <MachinePicker machines={props.machines} loading={props.machinesLoading} error={props.machinesError} selected={props.machineId} onSelect={props.onSelectMachine} />
+        {props.machineId ? <ScanControl machine={props.machine} state={state} busy={busy === "scan"} now={now} onScan={props.onScan} onCancel={props.onCancel} /> : null}
+        {props.stateError ? <Banner tone="critical" title="Could not read this machine's state">{props.stateError}</Banner> : null}
+        {props.actionError?.kind === "scan" ? <Banner tone="critical" title="The scan did not start">{props.actionError.text}</Banner> : null}
+      </section>
+
+      {showRun && state?.run ? <RunOutcome run={state.run} operations={props.applied} now={now} onDismiss={() => props.onHideRun(state.run!.runId)} /> : null}
+      {plan ? <PlanReview view={plan} report={report} busy={busy !== null || running} error={props.actionError?.kind === "apply" ? props.actionError.text : null}
+        onApply={props.onApply} onDiscard={props.onDiscard} onDryRunAgain={props.onDryRun} /> : null}
+
+      {props.machineId && !report && scan.kind !== "running" && !props.stateError && state ? <EmptyScan /> : null}
+
+      {report ? <div className="grid items-start gap-5 @min-[60rem]:grid-cols-[minmax(0,1fr)_19rem]">
+        <div className="min-w-0 space-y-4">
+          <Overview report={report} stale={scanning} />
+          <ItemSections report={report} selection={selection} overlap={overlap} disabled={locked} handlers={handlers} />
+        </div>
+        <div className="space-y-4 @min-[60rem]:sticky @min-[60rem]:top-4">
+          <SelectionSummary totals={totals} count={selection.size} canDryRun={canDryRun && !locked} dryRunBlocker={dryRunBlocker}
+            busy={busy === "dryRun"} error={props.actionError?.kind === "dryRun" ? props.actionError.text : null}
+            onDryRun={props.onDryRun} onClear={() => setSelection(() => new Map())} />
+        </div>
+        <SelectionBar count={selection.size} totals={totals} canDryRun={canDryRun && !locked} busy={busy === "dryRun"} onDryRun={props.onDryRun} />
+      </div> : null}
+    </div>
+  </div>;
+}
+
+function EmptyScan() {
+  return <div className="rounded-xl border border-dashed border-border px-6 py-10 text-center">
+    <p className="text-sm font-medium text-foreground">No scan yet for this machine</p>
+    <p className="mt-1 text-xs text-muted-foreground">Press Scan when you are ready. Nothing is scanned automatically.</p>
+  </div>;
+}
+
+const stepNames = ["Machine", "Scan", "Select", "Dry run", "Apply"];
+
+function Steps({ current }: { current: number }) {
+  return <ol aria-label="Progress" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+    {stepNames.map((name, index) => {
+      const number = index + 1;
+      return <Step key={name} number={number} current={current} last={number === stepNames.length}>{name}</Step>;
+    })}
+  </ol>;
+}
+
+function Step({ number, current, last, children }: { number: number; current: number; last: boolean; children: ReactNode }) {
+  const state = number < current ? "done" : number === current ? "current" : "next";
+  return <li aria-current={state === "current" ? "step" : undefined} className="flex items-center gap-2">
+    <span className={cn("grid size-5 place-items-center rounded-full border font-mono text-[10px]",
+      state === "current" ? "border-foreground bg-foreground text-background" : state === "done" ? "border-foreground/40 text-foreground" : "border-border text-muted-foreground")}>{number}</span>
+    <span className={state === "next" ? "text-muted-foreground" : "font-medium text-foreground"}>{children}</span>
+    {last ? null : <span aria-hidden className="h-px w-4 bg-border @min-[40rem]:w-8" />}
+  </li>;
 }

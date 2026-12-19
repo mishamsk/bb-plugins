@@ -1,0 +1,397 @@
+// Owner: C. Pure page logic: selection, archived shortcuts, totals and formatting. No React, so
+// tests/ui.test.ts covers it directly.
+import type { ActionOffer, Estimate, Item, MachineState, Outcome, Report, ReviewedPlan, Run, Selection, SourceId, ThreadLink } from "../src/shared/model.ts";
+import { limits } from "../src/shared/settings.ts";
+
+// ── Formatting ────────────────────────────────────────────────────────────────────────────────
+
+/** Decimal units for display; arithmetic always stays in raw bytes. */
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined) return "Unknown";
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let value = bytes;
+  let unit = 0;
+  while (Math.abs(value) >= 1000 && unit < units.length - 1) { value /= 1000; unit += 1; }
+  if (unit === 0) return `${value} B`;
+  const digits = Math.abs(value) >= 100 ? 0 : 1;
+  return `${value.toFixed(digits)} ${units[unit]}`;
+}
+
+/** A signed change, such as "+1.2 GB" freed or "−300 MB". Zero stays "0 B". */
+export function formatSigned(bytes: number | null): string {
+  if (bytes === null) return "Unavailable";
+  if (bytes === 0) return "0 B";
+  return `${bytes > 0 ? "+" : "−"}${formatBytes(Math.abs(bytes))}`;
+}
+
+export function estimateText(estimate: Estimate): string {
+  if (estimate.kind === "unknown" || estimate.bytes === null) return "Unknown gain";
+  if (estimate.kind === "exact") return formatBytes(estimate.bytes);
+  if (estimate.kind === "about") return `About ${formatBytes(estimate.bytes)}`;
+  return `Up to ${formatBytes(estimate.bytes)}`;
+}
+
+/** The same estimate phrased as what an action gives back, for rows and operations. */
+export function gainText(estimate: Estimate): string {
+  if (estimate.kind === "unknown" || estimate.bytes === null) return "Gain unknown";
+  if (estimate.kind === "exact") return `Frees ${formatBytes(estimate.bytes)}`;
+  return `Frees ${estimate.kind === "about" ? "about" : "up to"} ${formatBytes(estimate.bytes)}`;
+}
+
+export const estimateKindLabel: Record<Estimate["kind"], string> = {
+  exact: "Exact", about: "About", upTo: "Up to", unknown: "Unknown",
+};
+
+/** Display-only shell quoting of an argv; commands never run through a shell. */
+export function commandLine(argv: readonly string[]): string {
+  return argv.map(arg => /^[A-Za-z0-9_./=:,@%+-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`).join(" ");
+}
+
+export function formatDuration(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min ${String(seconds % 60).padStart(2, "0")} s`;
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+export function ago(at: number, now: number): string {
+  const seconds = Math.max(0, Math.round((now - at) / 1000));
+  if (seconds < 45) return "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 36) return `${hours} h ago`;
+  return `${Math.round(hours / 24)} d ago`;
+}
+
+// ── Sections and groups ───────────────────────────────────────────────────────────────────────
+
+export type SectionId = Exclude<SourceId, "snapshots">;
+
+export const sectionOrder: readonly { id: SectionId; title: string; blurb: string }[] = [
+  { id: "caches", title: "Tool caches", blurb: "Caches the tools on this machine report for themselves. Each action is the tool's own cleanup command or an exact list of paths." },
+  { id: "versions", title: "Old tool versions", blurb: "Older CLI and server releases. The current release stays." },
+  { id: "worktrees", title: "Worktrees", blurb: "bb worktrees with every linked thread, and worktrees gt Worktrees kept for a decision." },
+  { id: "thread-storage", title: "Thread storage", blurb: "Saved files of each thread. They may be the only copy; the conversation stays." },
+  { id: "trash", title: "Trash", blurb: "Files already in the Trash." },
+];
+
+const groupLabels: Record<string, string> = {
+  npm: "npm", pnpm: "pnpm", uv: "uv", ccache: "ccache", go: "Go", docker: "Docker build cache", brew: "Homebrew", mise: "mise",
+  codex: "Codex CLI", "vscode-server": "VS Code Server", zed: "Zed server",
+  worktree: "Worktrees", "gt-pending": "Waiting for a decision in gt Worktrees", "thread-storage": "Thread storage", trash: "Trash",
+};
+
+export function groupLabel(group: string): string {
+  return groupLabels[group] ?? group.replace(/[-_]+/g, " ").replace(/^\w/, letter => letter.toUpperCase());
+}
+
+/** gt Worktrees items that wait for the user's decision; never part of an archived shortcut. */
+export const isGtPending = (item: Item) => item.source === "worktrees" && item.group.startsWith("gt");
+
+export type ItemGroup = { group: string; label: string; items: Item[] };
+export type Section = { id: SectionId; title: string; blurb: string; groups: ItemGroup[]; items: Item[] };
+
+/** Report items by section then group, in report order; empty sections are left out. */
+export function sections(report: Report): Section[] {
+  return sectionOrder.map(({ id, title, blurb }) => {
+    const items = report.items.filter(item => item.source === id);
+    const groups: ItemGroup[] = [];
+    for (const item of items) {
+      let entry = groups.find(group => group.group === item.group);
+      if (!entry) { entry = { group: item.group, label: groupLabel(item.group), items: [] }; groups.push(entry); }
+      entry.items.push(item);
+    }
+    // Pending gt decisions first: they are the ones that need a person.
+    groups.sort((a, b) => Number(b.group.startsWith("gt")) - Number(a.group.startsWith("gt")));
+    return { id, title, blurb, groups, items };
+  }).filter(section => section.items.length > 0);
+}
+
+// ── Selection ─────────────────────────────────────────────────────────────────────────────────
+
+/** One chosen action per item: itemId → actionId. */
+export type SelectionMap = ReadonlyMap<string, string>;
+
+export const enabledActions = (item: Item): ActionOffer[] => item.disabledReason === null ? item.actions.filter(action => action.disabledReason === null) : [];
+export const isSelectable = (item: Item) => enabledActions(item).length > 0;
+
+/** The action a checkbox or bulk shortcut picks: the first enabled apply action, else the first enabled preview. */
+export function defaultAction(item: Item): ActionOffer | null {
+  const actions = enabledActions(item);
+  return actions.find(action => action.mode === "apply") ?? actions[0] ?? null;
+}
+
+/** Why a row cannot be selected, or null. */
+export function blockedReason(item: Item): string | null {
+  if (item.disabledReason) return item.disabledReason;
+  if (item.actions.length === 0) return "Report only: no action is offered for this item.";
+  if (!isSelectable(item)) return item.actions.map(action => action.disabledReason).find(Boolean) ?? "No action is available now.";
+  return null;
+}
+
+export function toggleItem(selection: SelectionMap, item: Item, on: boolean): Map<string, string> {
+  const next = new Map(selection);
+  const action = defaultAction(item);
+  if (on && action) next.set(item.id, action.id); else next.delete(item.id);
+  return next;
+}
+
+export function chooseAction(selection: SelectionMap, item: Item, actionId: string): Map<string, string> {
+  const next = new Map(selection);
+  if (enabledActions(item).some(action => action.id === actionId)) next.set(item.id, actionId);
+  return next;
+}
+
+/** Select every selectable item that is not selected yet, keeping chosen actions. */
+export function selectAll(selection: SelectionMap, items: readonly Item[]): Map<string, string> {
+  const next = new Map(selection);
+  for (const item of items) {
+    const action = defaultAction(item);
+    if (action && !next.has(item.id) && !isGtPending(item)) next.set(item.id, action.id);
+  }
+  return next;
+}
+
+export function clearItems(selection: SelectionMap, items: readonly Item[]): Map<string, string> {
+  const next = new Map(selection);
+  for (const item of items) next.delete(item.id);
+  return next;
+}
+
+/** Drop selections whose item or action is gone or disabled in this report. */
+export function reconcileSelection(selection: SelectionMap, report: Report | null): Map<string, string> {
+  const next = new Map<string, string>();
+  if (!report) return next;
+  const byId = new Map(report.items.map(item => [item.id, item]));
+  for (const [itemId, actionId] of selection) {
+    const item = byId.get(itemId);
+    if (item && enabledActions(item).some(action => action.id === actionId)) next.set(itemId, actionId);
+  }
+  return next;
+}
+
+export const toSelections = (selection: SelectionMap): Selection[] => [...selection].map(([itemId, actionId]) => ({ itemId, actionId }));
+export const selectionKey = (itemId: string, actionId: string) => `${itemId}#${actionId}`;
+
+// ── Archived shortcuts ────────────────────────────────────────────────────────────────────────
+
+export type ArchivedScope = "worktree" | "storage";
+export type ArchivedShortcut = "worktrees" | "storage" | "both";
+
+export function archivedScope(item: Item): ArchivedScope | null {
+  if (item.source === "worktrees" && !isGtPending(item)) return "worktree";
+  if (item.source === "thread-storage") return "storage";
+  return null;
+}
+
+/** Every linked thread is archived. An item without any thread link is never "archived". */
+export const allThreadsArchived = (item: Item) => item.threads.length > 0 && item.threads.every(thread => thread.archived);
+
+/** The apply action an archived shortcut picks, or null when the row is not eligible. */
+export function archivedAction(item: Item): ActionOffer | null {
+  if (!allThreadsArchived(item)) return null;
+  return enabledActions(item).find(action => action.mode === "apply") ?? null;
+}
+
+export type ScopeCounts = { eligible: number; blocked: number };
+
+/** Included and blocked counts for each scope: rows whose threads are all archived, eligible or not. */
+export function archivedCounts(report: Report): Record<ArchivedScope, ScopeCounts> {
+  const counts: Record<ArchivedScope, ScopeCounts> = { worktree: { eligible: 0, blocked: 0 }, storage: { eligible: 0, blocked: 0 } };
+  for (const item of report.items) {
+    const scope = archivedScope(item);
+    if (!scope || !allThreadsArchived(item)) continue;
+    if (archivedAction(item)) counts[scope].eligible += 1; else counts[scope].blocked += 1;
+  }
+  return counts;
+}
+
+/**
+ * Replace only the archived part of the selection: drop every selected row whose threads are all
+ * archived in either scope, then add the eligible rows of the chosen scope(s). Live rows chosen by
+ * hand, caches and pending gt decisions stay as they are. One scope never selects the other.
+ */
+export function applyArchivedShortcut(selection: SelectionMap, report: Report, shortcut: ArchivedShortcut): Map<string, string> {
+  const next = new Map(selection);
+  const wanted = new Set<ArchivedScope>(shortcut === "both" ? ["worktree", "storage"] : [shortcut === "worktrees" ? "worktree" : "storage"]);
+  for (const item of report.items) {
+    const scope = archivedScope(item);
+    if (!scope || !allThreadsArchived(item)) continue;
+    next.delete(item.id);
+    const action = archivedAction(item);
+    if (wanted.has(scope) && action) next.set(item.id, action.id);
+  }
+  return next;
+}
+
+/** Which shortcut the current archived selection matches exactly, if any. */
+export function activeShortcut(selection: SelectionMap, report: Report): ArchivedShortcut | null {
+  const candidates: ArchivedShortcut[] = ["both", "worktrees", "storage"];
+  const archivedIds = report.items.filter(item => archivedScope(item) && allThreadsArchived(item)).map(item => item.id);
+  const chosen = archivedIds.filter(id => selection.has(id));
+  if (chosen.length === 0) return null;
+  for (const shortcut of candidates) {
+    const expected = applyArchivedShortcut(new Map(), report, shortcut);
+    if (expected.size === chosen.length && chosen.every(id => expected.get(id) === selection.get(id))) return shortcut;
+  }
+  return null;
+}
+
+// ── Totals ────────────────────────────────────────────────────────────────────────────────────
+
+export const within = (path: string, parent: string) => path === parent || path.startsWith(parent.endsWith("/") ? parent : `${parent}/`);
+
+export type Overlap = "none" | "covered" | "partial";
+
+/**
+ * How each item's paths relate to the other items in the list. `covered`: every path sits inside
+ * another item's path (an identical set counts once, for the earlier item), so its bytes are already
+ * counted. `partial`: some paths overlap another item, so its share cannot be split and is left out
+ * of byte totals as unknown.
+ */
+export function overlaps(items: readonly Item[]): Map<string, Overlap> {
+  const result = new Map<string, Overlap>();
+  items.forEach((item, index) => {
+    const others = items.flatMap((other, otherIndex) => otherIndex === index ? [] : other.paths.map(path => ({ path, otherIndex })));
+    const counted = (path: string) => others.some(other => within(path, other.path) && !(other.path === path && other.otherIndex > index));
+    if (item.paths.length > 0 && item.paths.every(counted)) result.set(item.id, "covered");
+    else result.set(item.id, item.paths.some(counted) ? "partial" : "none");
+  });
+  return result;
+}
+
+export type Sum = { count: number; exactBytes: number; aboutBytes: number; upToBytes: number; unknownCount: number };
+const emptySum = (): Sum => ({ count: 0, exactBytes: 0, aboutBytes: 0, upToBytes: 0, unknownCount: 0 });
+
+function addEstimate(sum: Sum, estimate: Estimate) {
+  sum.count += 1;
+  if (estimate.kind === "unknown" || estimate.bytes === null) sum.unknownCount += 1;
+  else if (estimate.kind === "exact") sum.exactBytes += estimate.bytes;
+  else if (estimate.kind === "about") sum.aboutBytes += estimate.bytes;
+  else sum.upToBytes += estimate.bytes;
+}
+
+export type SelectionTotals = {
+  /** Selections whose action applies. */
+  apply: Sum;
+  /** Selections that only preview. */
+  preview: Sum;
+  /** Selections already counted inside another selected item. */
+  covered: number;
+  /** Selections that share some paths with another; counted as unknown. */
+  contested: number;
+  overLimit: boolean;
+};
+
+/** Estimated gains of the selection; kinds are never mixed and shared paths are counted once. */
+export function selectionTotals(report: Report | null, selection: SelectionMap): SelectionTotals {
+  const totals: SelectionTotals = { apply: emptySum(), preview: emptySum(), covered: 0, contested: 0, overLimit: selection.size > limits.maxSelections };
+  if (!report) return totals;
+  const chosen = report.items.filter(item => selection.has(item.id));
+  const overlap = overlaps(chosen);
+  for (const item of chosen) {
+    const action = item.actions.find(offer => offer.id === selection.get(item.id));
+    const sum = action?.mode === "preview" ? totals.preview : totals.apply;
+    const state = overlap.get(item.id);
+    if (state === "covered") { totals.covered += 1; sum.count += 1; continue; }
+    if (state === "partial") { totals.contested += 1; addEstimate(sum, { kind: "unknown", bytes: null }); continue; }
+    addEstimate(sum, item.gain);
+  }
+  return totals;
+}
+
+/** Allocated bytes of a list counted once across overlapping items, and how many are unmeasured. */
+export function allocatedTotal(items: readonly Item[]): { bytes: number; unmeasured: number; contested: number } {
+  const overlap = overlaps(items);
+  let bytes = 0, unmeasured = 0, contested = 0;
+  for (const item of items) {
+    const state = overlap.get(item.id);
+    if (state === "covered") continue;
+    if (state === "partial") { contested += 1; continue; }
+    if (item.allocatedBytes === null) unmeasured += 1; else bytes += item.allocatedBytes;
+  }
+  return { bytes, unmeasured, contested };
+}
+
+// ── Scan, plan and run state ──────────────────────────────────────────────────────────────────
+
+export type ScanView =
+  | { kind: "never" }
+  | { kind: "running"; progress: string | null; startedAt: number | null; hasPrevious: boolean }
+  | { kind: "failed" | "cancelled"; error: string | null; hasPrevious: boolean }
+  | { kind: "done" };
+
+export function scanView(state: MachineState | null): ScanView {
+  if (!state) return { kind: "never" };
+  const hasPrevious = state.report !== null;
+  switch (state.scan.state) {
+    case "running": return { kind: "running", progress: state.scan.progress, startedAt: state.scan.startedAt, hasPrevious };
+    case "failed": case "cancelled": return { kind: state.scan.state, error: state.scan.error, hasPrevious };
+    default: return state.report ? { kind: "done" } : { kind: "never" };
+  }
+}
+
+/** Source and tool problems worth showing; tools that are simply not installed stay hidden. */
+export function scanProblems(report: Report): { partial: boolean; sources: Report["sources"]; tools: Report["tools"]; errors: string[] } {
+  const sources = report.sources.filter(source => source.state === "partial" || source.state === "error" || source.state === "unavailable");
+  const tools = report.tools.filter(tool => tool.state === "error" || (tool.state === "missing" && (tool.tool === "dust" || tool.tool === "dysk")));
+  return { partial: sources.length > 0 || tools.length > 0 || report.errors.length > 0 || report.uncovered === null || report.volume === null, sources, tools, errors: report.errors };
+}
+
+export type PlanView = {
+  plan: ReviewedPlan;
+  secondsLeft: number;
+  expired: boolean;
+  /** The plan was reviewed against an older scan than the one shown. */
+  staleScan: boolean;
+  /** The current selection differs from what this plan reviewed. */
+  selectionChanged: boolean;
+  needsAcknowledgement: string[];
+  previews: ReviewedPlan["refused"];
+  refused: ReviewedPlan["refused"];
+};
+
+export function planView(plan: ReviewedPlan, report: Report | null, selection: SelectionMap, now: number): PlanView {
+  const reviewed = new Set([...plan.operations.map(op => selectionKey(op.itemId, op.actionId)), ...plan.refused.map(refusal => selectionKey(refusal.itemId, refusal.actionId))]);
+  const current = new Set([...selection].map(([itemId, actionId]) => selectionKey(itemId, actionId)));
+  const selectionChanged = reviewed.size !== current.size || [...current].some(key => !reviewed.has(key));
+  return {
+    plan,
+    secondsLeft: Math.max(0, Math.floor((plan.expiresAt - now) / 1000)),
+    expired: now >= plan.expiresAt,
+    staleScan: report !== null && report.scanId !== plan.scanId,
+    selectionChanged,
+    needsAcknowledgement: plan.operations.filter(op => op.extraConfirm !== null).map(op => op.id),
+    previews: plan.refused.filter(refusal => refusal.status === "preview-only"),
+    refused: plan.refused.filter(refusal => refusal.status !== "preview-only"),
+  };
+}
+
+/** Bytes an operation freed by its before/after measurement: positive when space came back. */
+export const outcomeFreed = (outcome: Outcome) => outcome.beforeBytes === null || outcome.afterBytes === null ? null : outcome.beforeBytes - outcome.afterBytes;
+
+export function runSummary(run: Run) {
+  const counts = { done: 0, skipped: 0, failed: 0 };
+  let measured = 0, unmeasured = 0;
+  for (const outcome of run.outcomes) {
+    counts[outcome.status] += 1;
+    const freed = outcomeFreed(outcome);
+    if (freed === null) unmeasured += 1; else measured += freed;
+  }
+  const freeChange = run.freeBefore === null || run.freeAfter === null ? null : run.freeAfter - run.freeBefore;
+  return { ...counts, measured, unmeasured, freeChange };
+}
+
+// ── Threads ───────────────────────────────────────────────────────────────────────────────────
+
+export const relationLabel: Record<ThreadLink["relation"], string> = { primary: "Runs here", attached: "Attached", storage: "Owns storage" };
+
+export function threadState(thread: ThreadLink): { label: string; tone: "calm" | "warning" | "neutral" } {
+  const status = thread.status ? ` · ${thread.status}` : "";
+  if (thread.archived) return { label: `Archived${status}`, tone: thread.status === "running" ? "warning" : "calm" };
+  return { label: `Live${status}`, tone: "warning" };
+}
+
+export const threadName = (thread: ThreadLink) => thread.title?.trim() || thread.threadId;
