@@ -7,7 +7,7 @@ import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
 import { hostContract, hostSignals } from "./src/shared/contract.ts";
 import { spawnRunner } from "./src/host/exec.ts";
 import { hostSources } from "./src/host/registry.ts";
-import { HostService } from "./src/host/service.ts";
+import { HostService, readWorktreeBranch } from "./src/host/service.ts";
 
 let service: HostService | null = null;
 function serviceFor(dataDir: string) {
@@ -34,6 +34,7 @@ export default experimental_defineHostEntry({
     runSteps: (input, context) => serviceFor(context.experimental_paths.dataDir).runSteps(input, context.signal),
     volume: ({ machine }, context) => serviceFor(context.experimental_paths.dataDir).volume(machine, context.signal),
     sizePaths: (input, context) => serviceFor(context.experimental_paths.dataDir).sizePaths(input, context.signal),
+    worktreeBranch: ({ path }) => readWorktreeBranch(path),
     sizeChildren: (input, context) => serviceFor(context.experimental_paths.dataDir).sizeChildren(input, context.signal),
   },
 });

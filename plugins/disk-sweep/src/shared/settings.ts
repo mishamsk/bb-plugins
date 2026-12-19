@@ -85,9 +85,9 @@ export const settingsDescriptors = {
   scanTimeoutMinutes: {
     type: "number",
     label: "Scan time limit (minutes)",
-    description: "Time limit for one machine scan.",
+    description: "Time limit for one machine scan, up to 30 minutes (bb's limit for one host call).",
     default: 15,
-    experimental_schema: z.number().int().min(1).max(120),
+    experimental_schema: z.number().int().min(1).max(30),
   },
 } as const;
 
@@ -98,4 +98,6 @@ export const limits = {
   uncoveredLargest: 10,
   outputTailBytes: 4096,
   defaultCommandTimeoutMs: 5 * 60 * 1000,
+  /** bb ends any host call after 30 minutes. */
+  maxHostCallMs: 30 * 60 * 1000,
 } as const;

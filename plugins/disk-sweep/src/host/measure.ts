@@ -42,19 +42,26 @@ function dustProblem(stderr: string): string | null {
   return /permission|denied|not permitted/i.test(stderr) ? "Some folders could not be read" : null;
 }
 
-/** Allocated size of one path; missing paths and symlinks are reported, not measured. */
+/**
+ * Allocated size of one path. A path that does not exist measures 0. A symlink, an unreadable or
+ * partly readable folder, a timeout or a dust failure measures nothing (`bytes: null`) with a reason.
+ */
 export async function dustSize(tools: MachineTools, path: string, timeoutMs: number): Promise<SizeResult> {
   try {
     const info = await lstat(path);
     if (info.isSymbolicLink()) return { id: path, bytes: null, error: "Symbolic link, not measured" };
     if (!info.isDirectory()) return { id: path, bytes: info.blocks * 512, error: null };
-  } catch { return { id: path, bytes: null, error: "Missing" }; }
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? { id: path, bytes: 0, error: null, missing: true } : { id: path, bytes: null, error: "Cannot be read" };
+  }
   try {
     const result = await tools.run("dust", [...dustBase, "-d", "0", path], { timeoutMs, maxOutputBytes: 1 << 20 });
     if (result.timedOut) return { id: path, bytes: null, error: "Timed out" };
     if (result.exitCode !== 0 && !result.stdout.trim()) return { id: path, bytes: null, error: `dust failed (exit ${result.exitCode ?? result.signal})` };
     const [root] = parseDustJson(result.stdout);
-    return { id: path, bytes: root?.bytes ?? null, error: root ? dustProblem(result.stderr) : "dust printed nothing" };
+    if (!root) return { id: path, bytes: null, error: "dust printed nothing" };
+    const problem = dustProblem(result.stderr);
+    return problem ? { id: path, bytes: null, error: problem } : { id: path, bytes: root.bytes, error: null };
   } catch (error) { return { id: path, bytes: null, error: error instanceof Error ? error.message : String(error) }; }
 }
 
@@ -86,7 +93,7 @@ export async function dustChildren(tools: MachineTools, root: string, timeoutMs:
   return { exists: true, children, error };
 }
 
-type DyskEntry = { "mount-point"?: string; fs?: string; stats?: { bsize?: number; blocks?: number; bfree?: number; bavail?: number; bused?: number } | null };
+type DyskEntry = { "mount-point"?: string; fs?: string; "fs-type"?: string | null; stats?: { bsize?: number; blocks?: number; bfree?: number; bavail?: number; bused?: number } | null };
 
 /** The filesystem dysk reports for one path, from unrounded block counts. */
 export function parseDyskVolume(text: string): Volume {
@@ -99,7 +106,8 @@ export function parseDyskVolume(text: string): Volume {
   const used = stats.bfree !== undefined ? stats.blocks - stats.bfree : stats.bused;
   if (used === undefined) throw new Error("dysk listed no free or used blocks");
   return {
-    mount: entry["mount-point"]!, filesystem: entry.fs ?? "",
+    // `fs` is the device (such as /dev/disk3s5); `fs-type` is the filesystem (such as APFS).
+    mount: entry["mount-point"]!, filesystem: entry["fs-type"] ?? entry.fs ?? "",
     totalBytes: stats.blocks * stats.bsize, usedBytes: used * stats.bsize, availableBytes: stats.bavail * stats.bsize,
   };
 }

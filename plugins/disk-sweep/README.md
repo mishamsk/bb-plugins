@@ -1,6 +1,6 @@
 # Disk Sweep
 
-Manual disk review for one bb machine. Pick a machine, scan it, select what to remove, review the exact dry run, and confirm. Nothing runs on its own: no schedules, free-space triggers or automatic cleanup.
+Manual disk review for one bb machine (persistent machines only). Pick a machine, scan it, select what to remove, review the exact dry run, and confirm. Nothing runs on its own: no schedules, free-space triggers or automatic cleanup.
 
 ## What it shows
 
@@ -16,7 +16,7 @@ Manual disk review for one bb machine. Pick a machine, scan it, select what to r
 
 1. **Scan** (read-only). Disk Sweep asks each tool on the chosen machine where its data lives, using that machine's shell environment, and measures the paths with dust.
 2. **Dry run.** Lists every operation exactly: the full command line, working folder and environment changes, or the exact paths to remove. Sizes are labelled exact, about, up to or unknown.
-3. **Confirm.** Applies that dry run once, within five minutes. Operations with a warning (such as saved thread files) need their own tick. Before each operation Disk Sweep reads the machine again and derives the operation anew; if anything it approved changed, or the target is in use, it skips it and says why. It never stops processes or asks for elevated privileges.
+3. **Confirm.** Applies that dry run once, within five minutes, for the person who ran it. Operations with a warning (such as saved thread files) need their own tick. Before each operation Disk Sweep reads the machine again and derives the operation anew, measures it, and checks once more right before the change; if anything it approved changed, the machine is gone, or the target is in use, it skips it and says why. Disk Sweep itself never stops processes or asks for elevated privileges; bb's own worktree removal and storage clearing stop processes working inside the folder they remove, as they do anywhere in bb.
 
 After a cleanup, scan again before the next review.
 
@@ -33,11 +33,11 @@ Each row shows the actions it offers; the dry run shows the exact command or cal
 | Go build cache | Removes listed build entries unused for 2 days | The exact entries are listed, up to 20,000 per run. Never touches the module cache. |
 | Docker build cache | `docker buildx prune --filter until=168h` on the local engine's default builder | Only for a running engine on a local socket. Images, containers and volumes stay. |
 | Homebrew | `brew cleanup` | With auto-update and autoremove off. |
-| mise | `mise prune --tools` | Removes tool versions no config uses. A project that needs one installs it again. |
+| mise | `mise prune --tools` | Removes tool versions no config uses, with their caches; mise may run a plugin's uninstall hooks. A project that needs one installs it again. |
 | Old releases | Removes the listed release folders | Codex, VS Code server and Zed server. The current, newest and any running release stay. |
-| Worktrees | bb removes the environment, as `bb environment delete` does | gt Worktrees or bb's own teardown decides what happens to the branch. A worktree whose removal failed offers Recover, which you choose by name. |
+| Worktrees | bb removes the environment, as `bb environment delete` does | bb runs the project's teardown hook and stops processes working inside it. The provider settles the branch: bb's built-in worktrees delete a branch bb created only when its commits are elsewhere; gt Worktrees deletes branches that are merged or match their remote, and keeps the rest as decisions. A worktree whose removal failed offers Recover, which you choose by name. |
 | gt Worktrees decisions | The keep or delete choice gt Worktrees offers | Never selected in bulk. |
-| Thread storage | Storage & retention clears the thread, as `bb storage clear-thread` does | Archived and stopped threads only. Saved files may be the only copy; a second tick is required. |
+| Thread storage | Storage & retention clears the thread, as `bb storage clear-thread` does | Archived and stopped threads only. It stops processes working inside the folder and removes bb worktrees inside it first. Saved files may be the only copy; a second tick is required. |
 
 Select all and the archived shortcuts (worktrees, storage, both) pick only routine actions: never Recover and never a gt Worktrees decision.
 
@@ -50,14 +50,16 @@ A scan is read-only for your data, but it does start programs on that machine:
 - **dust** over each measured folder and your home folder, **dysk** for the volume, and **ps** to see which tools are running.
 - **On macOS**, `diskutil apfs listSnapshots`, and the snapshot helper, which is compiled into the plugin's own data folder the first time.
 
-Tools keep their own state: for example, a query can refresh a tool's own metadata cache.
+Tools keep their own state: for example, a query can refresh a tool's own metadata cache. Reading gt Worktrees' pending decisions lets gt drop decisions that have expired, as it does whenever they are listed.
 
 ## Limits
 
 - Sizes come from dust and are allocated bytes on one filesystem. A dust configuration file in your home folder can change its output.
 - The uncovered breakdown covers your home folder, four levels deep, up to its 80 largest entries.
 - Tool caches set only in one project's configuration are not found.
-- A release, cache or worktree that a running program uses is skipped, not stopped. Disk Sweep never asks for elevated privileges.
+- A release or cache that a running program uses is skipped, not stopped. Disk Sweep never asks for elevated privileges.
+- A size is shown only when every path was measured completely. A path that no longer exists measures 0; a folder that could not be read fully has no estimate, and the row says which path.
+- Tested with dust 1.2 and dysk 3.8. dust needs JSON (`-j`) and byte (`-o b`) output.
 - Freed space can lag: some removals finish in the background, and macOS may take time to report space from snapshots and purged files.
 
 ## Requirements
@@ -80,7 +82,7 @@ Tools keep their own state: for example, a query can refresh a tool's own metada
     }
   }
   ```
-- **Scan time limit (minutes):** default 15.
+- **Scan time limit (minutes):** default 15, at most 30 (bb's limit for one call to a machine).
 
 ### Tools managed by mise
 
@@ -110,6 +112,14 @@ On macOS, local Time Machine snapshots hold space that disk tools count as used,
 ## Uncovered space
 
 Uncovered space is used space minus everything the rows measure, counting each folder once. Disk Sweep breaks down your home folder (a few levels deep) and lists the largest folders no row covers. The rest of the used space, outside your home folder or below the breakdown, is shown as one remainder. Uncovered space is for orientation: it is not a cleanup estimate.
+
+## Who can run a cleanup
+
+The page talks to the Disk Sweep server through plugin RPCs. Any signed-in bb user can call those directly too (for example with `bb plugin rpc call`), so the same rules hold there:
+
+- Other plugins can read reports but cannot scan, review or apply.
+- A dry run is held on the server for five minutes and applies once, only for the user who requested it, and only with the exact operation count and every warning acknowledged.
+- There is no cleanup command; `bb disk-sweep scan` only reads.
 
 ## Command
 

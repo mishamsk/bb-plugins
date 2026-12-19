@@ -99,7 +99,13 @@ export interface HostSource {
 
 /** Read-only host helpers available to server sources (they call this plugin's host worker). */
 export interface HostReads {
+  /** dust sizes on the chosen machine; see `SizeResult` for missing versus unreadable paths. */
   sizePaths(paths: readonly { id: string; path: string }[]): Promise<SizeResult[]>;
+  /**
+   * The branch checked out at a git worktree folder on the chosen machine (for example a gt
+   * Worktrees pending path), or null when it is not a worktree or HEAD is detached.
+   */
+  worktreeBranch?(path: string): Promise<string | null>;
   sizeChildren(root: string): Promise<{ exists: boolean; children: { name: string; path: string; directory: boolean; bytes: number | null }[]; error: string | null }>;
 }
 

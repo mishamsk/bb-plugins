@@ -14,10 +14,16 @@ import {
 import { limits, resolvedMachineSchema } from "./settings.ts";
 
 const machine = resolvedMachineSchema;
+/**
+ * One measured path. `bytes` is set only for a complete measurement: a path that does not exist
+ * measures 0 with no error and `missing: true`; an unreadable, partly readable or timed-out path has `bytes: null` and
+ * an `error`.
+ */
 const sizeResultSchema = z.object({
   id: z.string(),
   bytes: z.number().int().nonnegative().nullable(),
   error: z.string().nullable(),
+  missing: z.boolean().optional(),
 }).strict();
 export type SizeResult = z.infer<typeof sizeResultSchema>;
 
@@ -92,6 +98,15 @@ export const hostContract = defineRpcContract({
   sizePaths: {
     input: z.object({ machine, paths: z.array(z.object({ id: z.string(), path: z.string() }).strict()).max(5000) }).strict(),
     output: z.object({ sizes: z.array(sizeResultSchema) }).strict(),
+    experimental_retryable: true,
+  },
+  /**
+   * The branch checked out in the git worktree at `path`, read from its `.git` file and HEAD
+   * without running git. Null when `path` is not a worktree folder or HEAD is detached.
+   */
+  worktreeBranch: {
+    input: z.object({ machine, path: z.string() }).strict(),
+    output: z.object({ branch: z.string().nullable(), error: z.string().nullable() }).strict(),
     experimental_retryable: true,
   },
   /** Direct children of `root` with their sizes; a missing root returns `exists: false`. */

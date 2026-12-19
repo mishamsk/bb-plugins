@@ -101,6 +101,10 @@ export function fakeServerContext(overrides: Partial<Omit<ServerContext, "sdk">>
  */
 export function fixtureRunner(options: {
   volume?: { mount: string; totalBytes: number; freeBytes: number };
+  /** Runs before dust answers for a path, for changes that happen while a measurement runs. */
+  beforeDust?: (path: string) => void | Promise<void>;
+  /** Paths dust reports as partly unreadable. */
+  deny?: readonly string[];
   processes?: string;
   other?: (argv: readonly string[]) => Partial<{ exitCode: number; stdout: string; stderr: string }> | undefined;
 } = {}) {
@@ -123,7 +127,9 @@ export function fixtureRunner(options: {
     const done = (stdout: string) => ({ exitCode: 0, signal: null, timedOut: false, stdout, stderr: "" });
     if (argv.includes("dust") || tool === "dust") {
       const depth = Number(argv[argv.indexOf("-d") + 1] ?? 0);
+      await options.beforeDust?.(argv.at(-1)!);
       const { bytes: _bytes, ...root } = await tree(argv.at(-1)!, depth);
+      if (options.deny?.includes(argv.at(-1)!)) return { ...done(JSON.stringify(root)), stderr: "Did not have permissions for all directories" };
       return done(JSON.stringify(root));
     }
     if (argv.includes("dysk") || tool === "dysk") {

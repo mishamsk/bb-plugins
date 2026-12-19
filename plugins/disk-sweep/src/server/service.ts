@@ -15,6 +15,7 @@ import {
   type Report, type ReviewedPlan, type Run, type Selection, type SourceStatus,
 } from "../shared/model.ts";
 import { limits, resolveMachine, type ResolvedMachine } from "../shared/settings.ts";
+import { totals } from "../shared/overlap.ts";
 import type { ServerContext, ServerSource } from "../shared/source.ts";
 
 export function createHostClient(bb: BbPluginApi) {
@@ -43,13 +44,26 @@ type Entry = {
   loaded: boolean;
   /** The scan the last cleanup was reviewed from: its report is stale for new reviews. */
   appliedScanId: string | null;
+  /** Bumped by every scan start, published review, discard and apply, so a slower dry run cannot publish over them. */
+  epoch: number;
+  /** The bb user who requested the held plan. */
+  planUser: string | null;
 };
 
+/**
+ * Who called a page RPC. Other plugins (`plugin`) may read but never scan, review or apply; a plan
+ * applies only for the user who requested its dry run.
+ */
+export type Caller = { pluginId: string | null; userId: string | null };
+export const userCaller = (userId: string | null = null): Caller => ({ pluginId: null, userId });
+
+const required = ["dust", "dysk"] as const;
+
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
-const sum = (values: readonly (number | null | undefined)[]) => {
-  const known = values.filter((value): value is number => typeof value === "number");
-  return known.length > 0 ? known.reduce((total, value) => total + value, 0) : null;
-};
+/** Sum of complete measurements only: any missing value makes the total unknown. */
+const total = (values: readonly (number | null | undefined)[]): number | null =>
+  values.every((value): value is number => typeof value === "number") ? values.reduce((sum: number, value) => sum + value, 0) : null;
+const clampHostCall = (ms: number) => Math.min(ms, limits.maxHostCallMs);
 const within = (root: string, path: string) => path === root || path.startsWith(root.endsWith("/") ? root : `${root}/`);
 
 export class UserError extends Error {}
@@ -73,7 +87,8 @@ export class ServerService {
   async machines(): Promise<Machine[]> {
     const hosts = await this.deps.sdk.hosts.list();
     return hosts
-      .filter(host => host.lifecycle.phase === "active")
+      // Persistent machines only: an ephemeral one can disappear with its data mid-review.
+      .filter(host => host.lifecycle.phase === "active" && host.type === "persistent")
       .map(host => ({ id: host.id, name: host.name, connected: host.status === "connected", platform: host.os?.family ?? null }))
       .sort((left, right) => left.name.localeCompare(right.name));
   }
@@ -95,7 +110,7 @@ export class ServerService {
   private async entry(machineId: string): Promise<Entry> {
     let entry = this.entries.get(machineId);
     if (!entry) {
-      entry = { scan: { state: "idle", startedAt: null, progress: null, error: null }, report: null, plan: null, run: null, busy: null, abort: null, loaded: false, appliedScanId: null };
+      entry = { scan: { state: "idle", startedAt: null, progress: null, error: null }, report: null, plan: null, run: null, busy: null, abort: null, loaded: false, appliedScanId: null, epoch: 0, planUser: null };
       this.entries.set(machineId, entry);
     }
     if (!entry.loaded) {
@@ -129,14 +144,20 @@ export class ServerService {
     return resolveMachine((await this.deps.settings()).machines, machine);
   }
 
+  /**
+   * A context for one machine and one read. Its `sdk` is a fresh view of bb's SDK, so anything a
+   * source caches per SDK object never crosses machines, scans or the recheck before a change.
+   */
   private context(machine: Machine, resolved: ResolvedMachine, signal: AbortSignal): ServerContext {
     const options = { hostId: machine.id, signal, timeoutMs: 10 * 60 * 1000 };
+    const sdk = new Proxy(this.deps.sdk, {});
     return {
-      hostId: machine.id, machine: resolved, sdk: this.deps.sdk, signal, now: () => this.deps.now(), log: this.deps.log,
+      hostId: machine.id, machine: resolved, sdk, signal, now: () => this.deps.now(), log: this.deps.log,
       callPluginRpc: (pluginId, method, input) => this.deps.sdk.plugins.callRpc({ pluginId, method, input: input as never, outputSchema: z.unknown(), signal }),
       host: {
         sizePaths: async paths => (await this.deps.host.call("sizePaths", { machine: resolved, paths: [...paths] }, options)).sizes,
         sizeChildren: root => this.deps.host.call("sizeChildren", { machine: resolved, root }, options),
+        worktreeBranch: async path => (await this.deps.host.call("worktreeBranch", { machine: resolved, path }, { ...options, timeoutMs: 30000 })).branch,
       },
     };
   }
@@ -144,7 +165,8 @@ export class ServerService {
   // ── Scan ────────────────────────────────────────────────────────────────────────────────────
 
   /** Start a scan in the background. */
-  async startScan(machineId: string): Promise<MachineState> {
+  async startScan(machineId: string, caller: Caller): Promise<MachineState> {
+    refusePlugins(caller, "start a scan");
     const { done } = await this.beginScan(machineId);
     void done.catch(() => {});
     return this.state(machineId);
@@ -163,12 +185,13 @@ export class ServerService {
     const abort = new AbortController();
     const scanId = randomUUID();
     this.scanIds.set(machine.id, scanId);
-    Object.assign(entry, { busy: "scan", abort, plan: null, scan: { state: "running", startedAt: this.deps.now(), progress: "Starting", error: null } });
+    Object.assign(entry, { busy: "scan", abort, plan: null, planUser: null, epoch: entry.epoch + 1, scan: { state: "running", startedAt: this.deps.now(), progress: "Starting", error: null } });
     this.deps.publish(machine.id);
     return { done: this.runScan(machine, entry, scanId, abort.signal) };
   }
 
-  async cancelScan(machineId: string): Promise<MachineState> {
+  async cancelScan(machineId: string, caller: Caller): Promise<MachineState> {
+    refusePlugins(caller, "cancel a scan");
     const entry = await this.entry(machineId);
     if (entry.busy === "scan") entry.abort?.abort();
     return this.state(machineId);
@@ -202,9 +225,11 @@ export class ServerService {
         id: `${item.id}|${index}`, path, ...(item.paths.length === 1 && item.allocatedBytes !== null ? { bytes: item.allocatedBytes } : {}),
       })));
       const { scanTimeoutMinutes } = await this.deps.settings();
-      const scan = await this.deps.host.call("scan", { scanId, machine: resolved, external }, { hostId: machine.id, signal, timeoutMs: scanTimeoutMinutes * 60 * 1000 });
+      const scan = await this.deps.host.call("scan", { scanId, machine: resolved, external }, { hostId: machine.id, signal, timeoutMs: clampHostCall(scanTimeoutMinutes * 60 * 1000) });
       const sizes = new Map(scan.external.map(result => [result.id, result.bytes]));
-      const filled = serverItems.map(item => fillSizes({ ...item, allocatedBytes: item.allocatedBytes ?? sum(item.paths.map((_, index) => sizes.get(`${item.id}|${index}`))) }));
+      let filled = serverItems.map(item => fillSizes({ ...item, allocatedBytes: item.allocatedBytes ?? (item.paths.length ? total(item.paths.map((_, index) => sizes.get(`${item.id}|${index}`))) : null) }));
+      const missingTools = missingPrerequisites(scan.tools);
+      if (missingTools) filled = filled.map(item => blockItem(item, missingTools));
       const report = reportSchema.parse({
         scanId, machineId: machine.id, platform: scan.platform, startedAt, finishedAt: this.deps.now(), shell: scan.shell,
         volume: scan.volume, snapshots: scan.snapshots, uncovered: scan.uncovered, tools: scan.tools,
@@ -264,7 +289,8 @@ export class ServerService {
     return { ok: true, operation: sealed };
   }
 
-  async dryRun(machineId: string, scanId: string, selections: readonly Selection[]): Promise<ReviewedPlan> {
+  async dryRun(machineId: string, scanId: string, selections: readonly Selection[], caller: Caller): Promise<ReviewedPlan> {
+    refusePlugins(caller, "review a cleanup");
     const machine = await this.machine(machineId);
     const entry = await this.entry(machine.id);
     if (entry.busy) throw new UserError("Wait for the running scan or cleanup to finish");
@@ -272,6 +298,9 @@ export class ServerService {
     if (!report || report.scanId !== scanId) throw new UserError("This selection is from an older scan. Scan again.");
     if (entry.appliedScanId === report.scanId) throw new UserError("Scan again after a cleanup before reviewing more.");
     if (!machine.connected) throw new UserError(`${machine.name} is offline`);
+    const missingTools = missingPrerequisites(report.tools);
+    if (missingTools) throw new UserError(missingTools);
+    const epoch = entry.epoch;
     const resolved = await this.resolved(machine);
     const signal = new AbortController().signal;
     const ctx = this.context(machine, resolved, signal);
@@ -288,55 +317,66 @@ export class ServerService {
       if (result.ok) operations.push(result.operation); else refused.push(result.refusal);
     }
     if (hostSelections.length > 0) {
-      const planned = await this.deps.host.call("plan", { machine: resolved, selections: hostSelections }, { hostId: machine.id, timeoutMs: 10 * 60 * 1000 });
+      const planned = await this.deps.host.call("plan", { machine: resolved, selections: hostSelections }, { hostId: machine.id, timeoutMs: clampHostCall(20 * 60 * 1000) });
       const asked = new Set(hostSelections.map(selection => operationId(selection.item.id, selection.actionId)));
       operations.push(...planned.operations.filter(operation => asked.has(operation.id) && digestOperation(operation) === operation.digest));
       refused.push(...planned.refused);
     }
+    // A scan, apply, discard or other review that started meanwhile wins: never publish over it.
+    if (entry.epoch !== epoch || entry.busy || entry.report?.scanId !== scanId) throw new UserError("The machine's state changed during the dry run. Run it again.");
     const now = this.deps.now();
-    const totals = { operations: operations.length, exactBytes: 0, aboutBytes: 0, upToBytes: 0, unknownCount: 0 };
-    for (const operation of operations) {
-      const { kind, bytes } = operation.gain;
-      if (kind === "unknown" || bytes === null) totals.unknownCount += 1;
-      else if (kind === "exact") totals.exactBytes += bytes;
-      else if (kind === "about") totals.aboutBytes += bytes;
-      else totals.upToBytes += bytes;
-    }
-    const plan: ReviewedPlan = { token: randomUUID(), machineId: machine.id, scanId, createdAt: now, expiresAt: now + limits.planTtlMs, operations, refused, totals };
+    const plan: ReviewedPlan = {
+      token: randomUUID(), machineId: machine.id, scanId, createdAt: now, expiresAt: now + limits.planTtlMs, operations, refused,
+      // Nested paths count once, so a worktree inside a cleared storage folder is not counted twice.
+      totals: totals(operations.map(operation => ({ id: operation.id, paths: operation.measurePaths, gain: operation.gain }))),
+    };
     entry.plan = plan;
+    entry.planUser = caller.userId;
+    entry.epoch += 1;
     this.deps.publish(machine.id);
     return plan;
   }
 
-  async discardPlan(machineId: string): Promise<MachineState> {
-    (await this.entry(machineId)).plan = null;
+  async discardPlan(machineId: string, caller: Caller): Promise<MachineState> {
+    refusePlugins(caller, "discard a review");
+    const entry = await this.entry(machineId);
+    entry.plan = null;
+    entry.planUser = null;
+    entry.epoch += 1;
     this.deps.publish(machineId);
     return this.state(machineId);
   }
 
   // ── Apply ───────────────────────────────────────────────────────────────────────────────────
 
-  async apply(input: { machineId: string; token: string; confirmCount: number; acknowledged: readonly string[] }): Promise<MachineState> {
-    const { done } = await this.beginApply(input);
+  async apply(input: { machineId: string; token: string; confirmCount: number; acknowledged: readonly string[] }, caller: Caller): Promise<MachineState> {
+    const { done } = await this.beginApply(input, caller);
     void done.catch(error => this.deps.log(`Cleanup run failed: ${errorText(error)}`));
     return this.state(input.machineId);
   }
 
   /** Validate and consume the held plan, then return the running cleanup. Exposed for tests. */
-  async beginApply(input: { machineId: string; token: string; confirmCount: number; acknowledged: readonly string[] }): Promise<{ done: Promise<Run> }> {
-    const entry = await this.entry(input.machineId);
+  async beginApply(input: { machineId: string; token: string; confirmCount: number; acknowledged: readonly string[] }, caller: Caller): Promise<{ done: Promise<Run> }> {
+    refusePlugins(caller, "apply a cleanup");
+    // Every await comes first; the checks below and the consumption run without yielding, so two
+    // confirmations of one plan (a double click, two tabs) cannot both pass.
+    const machine = await this.machine(input.machineId);
+    const entry = await this.entry(machine.id);
+    if (!machine.connected) throw new UserError(`${machine.name} is offline`);
     const plan = entry.plan;
     if (entry.busy) throw new UserError("A scan or cleanup is already running");
     if (!plan || plan.token !== input.token || plan.machineId !== input.machineId) throw new UserError("This review is no longer valid. Run the dry run again.");
     if (plan.expiresAt <= this.deps.now()) { entry.plan = null; throw new UserError("This review expired. Run the dry run again."); }
+    if (entry.planUser !== caller.userId) throw new UserError("This review belongs to another user. Run the dry run again.");
+    if (entry.report?.scanId !== plan.scanId || entry.appliedScanId === plan.scanId) throw new UserError("This review is from an older scan. Scan again.");
     if (plan.operations.length === 0) throw new UserError("Nothing in this review can be applied");
     if (input.confirmCount !== plan.operations.length) throw new UserError(`Confirm all ${plan.operations.length} operations`);
     const missing = plan.operations.filter(operation => operation.extraConfirm && !input.acknowledged.includes(operation.id));
     if (missing.length > 0) throw new UserError(`Confirm the warning for ${missing.map(operation => operation.title).join(", ")}`);
-    const machine = await this.machine(input.machineId);
-    if (!machine.connected) throw new UserError(`${machine.name} is offline`);
     // Single use: consumed before anything runs.
     entry.plan = null;
+    entry.planUser = null;
+    entry.epoch += 1;
     entry.appliedScanId = plan.scanId;
     entry.busy = "apply";
     entry.run = { runId: randomUUID(), planToken: plan.token, machineId: machine.id, state: "running", startedAt: this.deps.now(), finishedAt: null, freeBefore: null, freeAfter: null, outcomes: [] };
@@ -349,11 +389,10 @@ export class ServerService {
     const signal = new AbortController().signal;
     try {
       const resolved = await this.resolved(machine);
-      const ctx = this.context(machine, resolved, signal);
       const free = async () => (await this.deps.host.call("volume", { machine: resolved }, { hostId: machine.id, timeoutMs: 60000 }).catch(() => null))?.volume?.availableBytes ?? null;
       run.freeBefore = await free();
       for (const operation of plan.operations) {
-        const outcome = await this.applyOne(ctx, resolved, machine, operation).catch((error): Outcome => ({
+        const outcome = await this.applyOne(resolved, machine, operation, signal).catch((error): Outcome => ({
           operationId: operation.id, status: "failed", reason: errorText(error), beforeBytes: null, afterBytes: null, output: "",
         }));
         run.outcomes.push(outcome);
@@ -372,17 +411,45 @@ export class ServerService {
     return run;
   }
 
-  private async applyOne(ctx: ServerContext, resolved: ResolvedMachine, machine: Machine, reviewed: Operation): Promise<Outcome> {
-    const timeoutMs = reviewed.steps.reduce((total, step) => total + (step.type === "command" ? step.command.timeoutMs : 0), 10 * 60 * 1000);
+  /**
+   * Right before a change: the machine is still listed, connected and persistent, and every step
+   * that names a machine names this one.
+   */
+  private async verifyTarget(machine: Machine, operation: Operation): Promise<string | null> {
+    let current: Machine;
+    try { current = await this.machine(machine.id); } catch { return "The machine is no longer available"; }
+    if (current.id !== machine.id || !current.connected) return `${machine.name} is offline`;
+    for (const step of operation.steps) {
+      if (step.type === "server" && step.target.hostId !== undefined && step.target.hostId !== machine.id) return "The operation names another machine";
+    }
+    return null;
+  }
+
+  private async applyOne(resolved: ResolvedMachine, machine: Machine, reviewed: Operation, signal: AbortSignal): Promise<Outcome> {
+    const timeoutMs = clampHostCall(reviewed.steps.reduce((sum, step) => sum + (step.type === "command" ? step.command.timeoutMs : 0), 10 * 60 * 1000));
+    const skipped = (reason: string, beforeBytes: number | null = null): Outcome => ({ operationId: reviewed.id, status: "skipped", reason, beforeBytes, afterBytes: null, output: "" });
+    const wrongTarget = await this.verifyTarget(machine, reviewed);
+    if (wrongTarget) return skipped(wrongTarget);
     const source = this.deps.sources.find(candidate => candidate.id === reviewed.source);
+    // Host operations: the host re-derives, measures and rechecks itself.
     if (!source) return this.deps.host.call("apply", { machine: resolved, operation: reviewed }, { hostId: machine.id, timeoutMs });
-    const skipped = (reason: string): Outcome => ({ operationId: reviewed.id, status: "skipped", reason, beforeBytes: null, afterBytes: null, output: "" });
-    const fresh = await this.planServer(ctx, source, { id: reviewed.itemId, actionId: reviewed.actionId });
-    if (!fresh.ok) return skipped(fresh.refusal.reason);
-    if (fresh.operation.digest !== reviewed.digest) return skipped("It changed since the dry run. Scan and review again.");
-    const operation = fresh.operation;
-    const measure = async () => sum((await ctx.host.sizePaths(operation.measurePaths.map(path => ({ id: path, path })))).map(result => result.bytes));
+    const target = { id: reviewed.itemId, actionId: reviewed.actionId };
+    const first = await this.planServer(this.context(machine, resolved, signal), source, target);
+    if (!first.ok) return skipped(first.refusal.reason);
+    if (first.operation.digest !== reviewed.digest) return skipped("It changed since the dry run. Scan and review again.");
+    const ctx = this.context(machine, resolved, signal);
+    const measure = async () => {
+      if (reviewed.measurePaths.length === 0) return null;
+      return total((await ctx.host.sizePaths(reviewed.measurePaths.map(path => ({ id: path, path })))).map(result => result.bytes));
+    };
     const beforeBytes = await measure().catch(() => null);
+    // Measuring can take minutes: read bb again, from a fresh view, right before the change.
+    const final = await this.planServer(this.context(machine, resolved, signal), source, target);
+    if (!final.ok) return skipped(final.refusal.reason, beforeBytes);
+    if (final.operation.digest !== reviewed.digest) return skipped("It changed while it was being measured. Scan and review again.", beforeBytes);
+    const stillThere = await this.verifyTarget(machine, final.operation);
+    if (stillThere) return skipped(stillThere, beforeBytes);
+    const operation = final.operation;
     const executed = await source.execute(ctx, operation);
     if (executed.status !== "done") return { operationId: operation.id, status: executed.status, reason: executed.reason, beforeBytes, afterBytes: null, output: executed.output };
     if (operation.steps.some(step => step.type === "remove")) {
@@ -391,4 +458,18 @@ export class ServerService {
     }
     return { operationId: operation.id, status: "done", reason: null, beforeBytes, afterBytes: await measure().catch(() => null), output: executed.output };
   }
+}
+
+function refusePlugins(caller: Caller, action: string) {
+  if (caller.pluginId !== null) throw new UserError(`Another plugin (${caller.pluginId}) cannot ${action}; only a person using bb can.`);
+}
+
+/** The reason cleanup is unavailable when dust or dysk was not found, or null. */
+export function missingPrerequisites(tools: readonly { tool: string; state: string }[]): string | null {
+  const missing = required.filter(tool => tools.find(status => status.tool === tool)?.state !== "found");
+  return missing.length === 0 ? null : `${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} required before any cleanup. Install ${missing.length === 1 ? "it" : "them"} or set a launcher in Disk Sweep's Machines setting, then scan again.`;
+}
+
+function blockItem(item: Item, reason: string): Item {
+  return { ...item, disabledReason: reason, actions: item.actions.map(action => ({ ...action, disabledReason: action.disabledReason ?? reason })) };
 }

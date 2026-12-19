@@ -6,8 +6,8 @@
  * Apply never runs steps from its input: it re-reads the item, re-plans it, compares digests and
  * runs the freshly derived steps, after checking they stay within the item's own paths and tools.
  */
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, mkdir, readFile } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
 import type { HostScan, SizeResult } from "../shared/contract.ts";
 import { digestOperation, sealOperation } from "../shared/digest.ts";
 import {
@@ -56,9 +56,13 @@ export function pool(size: number) {
 }
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
-const sum = (values: readonly (number | null | undefined)[]) => {
-  const known = values.filter((value): value is number => typeof value === "number");
-  return known.length > 0 ? known.reduce((total, value) => total + value, 0) : null;
+/** Sum of complete measurements only: any missing value makes the total unknown. */
+export const total = (values: readonly (number | null | undefined)[]): number | null =>
+  values.every((value): value is number => typeof value === "number") ? values.reduce((sum: number, value) => sum + value, 0) : null;
+/** Partial sum for orientation (uncovered space), never for estimates. */
+const known = (values: readonly (number | null | undefined)[]) => {
+  const present = values.filter((value): value is number => typeof value === "number");
+  return present.length > 0 ? present.reduce((sum, value) => sum + value, 0) : null;
 };
 
 export class HostService {
@@ -72,6 +76,8 @@ export class HostService {
     if (cached && this.deps.now() - cached.at < 60000) return cached.value;
     const value = captureShellEnv(machine, { runner: this.deps.runner, workerEnv: this.deps.workerEnv, loginShell: this.deps.loginShell, cwd, signal });
     this.shells.set(key, { at: this.deps.now(), value });
+    // Only a captured environment is reused: a fallback (cancelled or failed shell) is retried next time.
+    void value.then(result => { if (!result.captured) this.shells.delete(key); }, () => this.shells.delete(key));
     return value;
   }
 
@@ -93,7 +99,7 @@ export class HostService {
         return new Map(await Promise.all(unique.map(async path => [path, { ...await memo.get(path)!, id: path }] as const)));
       },
     };
-    const measure = async (paths: readonly string[]) => sum(await Promise.all(paths.map(async path => (await dustSize(tools, path, dustTimeoutMs)).bytes)));
+    const measure = async (paths: readonly string[]) => paths.length === 0 ? null : total(await Promise.all(paths.map(async path => (await dustSize(tools, path, dustTimeoutMs)).bytes)));
     const seed = (path: string, bytes: number) => { if (!memo.has(path)) memo.set(path, Promise.resolve({ id: path, bytes, error: null })); };
     return { ctx, tools, shell, measure, seed };
   }
@@ -102,8 +108,14 @@ export class HostService {
   private async fill(item: Item, ctx: HostContext, carry?: Item): Promise<Item> {
     let allocatedBytes = item.allocatedBytes;
     if (allocatedBytes === null && carry?.allocatedBytes != null && JSON.stringify(carry.paths) === JSON.stringify(item.paths)) allocatedBytes = carry.allocatedBytes;
-    if (allocatedBytes === null && item.paths.length > 0) allocatedBytes = sum([...(await ctx.size(item.paths)).values()].map(result => result.bytes));
-    return { ...item, allocatedBytes, gain: fillGain(item.gain, allocatedBytes) };
+    let notes = item.notes;
+    if (allocatedBytes === null && item.paths.length > 0) {
+      const sizes = [...(await ctx.size(item.paths)).values()];
+      allocatedBytes = total(sizes.map(result => result.bytes));
+      const problems = sizes.filter(result => result.error).map(result => `${result.id}: ${result.error}`);
+      if (problems.length > 0) notes = [...notes, `Not fully measured, so no estimate: ${problems.join("; ")}`];
+    }
+    return { ...item, allocatedBytes, gain: fillGain(item.gain, allocatedBytes), notes };
   }
 
   async probe(machine: ResolvedMachine, signal: AbortSignal) {
@@ -245,10 +257,16 @@ export class HostService {
     const reviewed = input.operation;
     const skipped = (reason: string): Outcome => ({ operationId: reviewed.id, status: "skipped", reason, beforeBytes: null, afterBytes: null, output: "" });
     const session = await this.session(input.machine, signal);
-    const result = await this.planOne(session, { source: reviewed.source, id: reviewed.itemId, actionId: reviewed.actionId }, undefined, false);
+    const target = { source: reviewed.source, id: reviewed.itemId, actionId: reviewed.actionId };
+    const result = await this.planOne(session, target, undefined, false);
     if (!result.ok) return skipped(result.refusal.reason);
     if (result.operation.digest !== reviewed.digest) return skipped("It changed since the dry run. Scan and review again.");
-    return this.execute(session, result.operation, true);
+    // Measuring can take minutes: check once more right before anything runs.
+    const beforeBytes = await session.measure(result.operation.measurePaths);
+    const final = await this.planOne(session, target, undefined, false);
+    if (!final.ok) return { ...skipped(final.refusal.reason), beforeBytes };
+    if (final.operation.digest !== reviewed.digest) return { ...skipped("It changed while it was being measured. Scan and review again."), beforeBytes };
+    return this.execute(session, final.operation, true, beforeBytes);
   }
 
   async runSteps(input: { machine: ResolvedMachine; operation: Operation }, signal: AbortSignal): Promise<Outcome> {
@@ -256,11 +274,11 @@ export class HostService {
     const fail = (reason: string): Outcome => ({ operationId: operation.id, status: "failed", reason, beforeBytes: null, afterBytes: null, output: "" });
     if (digestOperation(operation) !== operation.digest) return fail("The operation does not match its digest");
     if (operation.steps.some(step => step.type === "command")) return fail("Command steps run only for host sources");
-    return this.execute(await this.session(input.machine, signal), operation, false);
+    // The server measured and rechecked just before this call; run at once.
+    return this.execute(await this.session(input.machine, signal), operation, false, null);
   }
 
-  private async execute(session: Session, operation: Operation, commands: boolean): Promise<Outcome> {
-    const beforeBytes = await session.measure(operation.measurePaths);
+  private async execute(session: Session, operation: Operation, commands: boolean, beforeBytes: number | null): Promise<Outcome> {
     const output: string[] = [];
     let failure: string | null = null;
     for (const step of operation.steps) {
@@ -303,4 +321,33 @@ export class HostService {
 export function describeSteps(steps: readonly Step[]): string {
   return steps.map(step => step.type === "command" ? `Runs: ${step.command.argv.join(" ")}`
     : step.type === "remove" ? `Removes ${step.paths.length} path${step.paths.length === 1 ? "" : "s"} in ${step.root}` : step.description).join(". ");
+}
+
+/**
+ * The branch checked out in a git worktree folder, read from files only: `<path>/.git` is a file
+ * pointing at the repository's worktree folder, whose HEAD names the branch. A main checkout
+ * (`.git` folder) reads its own HEAD. No git process runs.
+ */
+export async function readWorktreeBranch(path: string): Promise<{ branch: string | null; error: string | null }> {
+  if (!isAbsolute(path) || resolve(path) !== path) return { branch: null, error: "Not a normalized absolute path" };
+  try {
+    const folder = await lstat(path);
+    if (!folder.isDirectory()) return { branch: null, error: folder.isSymbolicLink() ? "The path is a symbolic link" : "Not a folder" };
+    const dotGit = join(path, ".git");
+    const marker = await lstat(dotGit).catch(() => null);
+    if (!marker) return { branch: null, error: "Not a git checkout" };
+    let gitDir: string;
+    if (marker.isDirectory()) gitDir = dotGit;
+    else if (marker.isFile() && marker.size < 4096) {
+      const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(await readFile(dotGit, "utf8"))?.[1];
+      if (!pointer) return { branch: null, error: "The .git file names no repository" };
+      gitDir = isAbsolute(pointer) ? pointer : resolve(path, pointer);
+    } else return { branch: null, error: "Unexpected .git entry" };
+    const head = await lstat(join(gitDir, "HEAD")).catch(() => null);
+    if (!head?.isFile() || head.size > 4096) return { branch: null, error: "No readable HEAD" };
+    const ref = /^ref:\s*refs\/heads\/(.+?)\s*$/.exec(await readFile(join(gitDir, "HEAD"), "utf8"))?.[1];
+    return { branch: ref ?? null, error: null };
+  } catch (error) {
+    return { branch: null, error: errorText(error) };
+  }
 }

@@ -20,6 +20,7 @@ export const helperSource = String.raw`#include <sys/attr.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -27,8 +28,64 @@ export const helperSource = String.raw`#include <sys/attr.h>
 #define ATTR_CMNEXT_PRIVATESIZE 0x00000008
 #endif
 
-/* Prints "<name>\t<private bytes>" per snapshot, or "<name>\t-" when the size is not returned or the entry has an error. */
+/*
+ * Prints "<name>\t<private bytes>" per snapshot, or "<name>\t-" when the size is missing or the
+ * entry reports an error. Records are laid out as getattrlistbulk(2) documents: length,
+ * returned attributes, then ATTR_CMN_ERROR, ATTR_CMN_NAME, and the fork (extended common)
+ * attribute ATTR_CMNEXT_PRIVATESIZE. A malformed record stops parsing with exit 3.
+ */
+static int parse(const char *buf, size_t size, int count) {
+  const char *entry = buf;
+  const char *end = buf + size;
+  for (int i = 0; i < count; i++) {
+    uint32_t length;
+    if ((size_t)(end - entry) < sizeof length) return 3;
+    memcpy(&length, entry, sizeof length);
+    if (length < sizeof length + sizeof(attribute_set_t) || length > (size_t)(end - entry)) return 3;
+    const char *record_end = entry + length;
+    const char *field = entry + sizeof length;
+    attribute_set_t returned;
+    memcpy(&returned, field, sizeof returned);
+    field += sizeof returned;
+    uint32_t error = 0;
+    if (returned.commonattr & ATTR_CMN_ERROR) {
+      if ((size_t)(record_end - field) < sizeof error) return 3;
+      memcpy(&error, field, sizeof error);
+      field += sizeof error;
+    }
+    if (!(returned.commonattr & ATTR_CMN_NAME)) return 3;
+    attrreference_t ref;
+    if ((size_t)(record_end - field) < sizeof ref) return 3;
+    memcpy(&ref, field, sizeof ref);
+    const char *name = field + ref.attr_dataoffset;
+    if (ref.attr_dataoffset < (int32_t)sizeof ref || ref.attr_length < 1 || name < field || name >= record_end
+        || ref.attr_length > (uint32_t)(record_end - name) || name[ref.attr_length - 1] != '\0') return 3;
+    field += sizeof ref;
+    int known = 0;
+    off_t bytes = 0;
+    if (error == 0 && (returned.forkattr & ATTR_CMNEXT_PRIVATESIZE) && (size_t)(record_end - field) >= sizeof bytes) {
+      memcpy(&bytes, field, sizeof bytes);
+      known = bytes >= 0;
+    }
+    if (known) printf("%s\t%lld\n", name, (long long)bytes); else printf("%s\t-\n", name);
+    entry = record_end;
+  }
+  return 0;
+}
+
 int main(int argc, char **argv) {
+  static char buf[256 * 1024];
+  if (argc == 3 && strcmp(argv[1], "--parse") == 0) {
+    /* Test mode: a file holding a uint32 record count followed by packed records. */
+    FILE *file = fopen(argv[2], "rb");
+    if (!file) { fprintf(stderr, "open: %s\n", strerror(errno)); return 1; }
+    size_t size = fread(buf, 1, sizeof buf, file);
+    fclose(file);
+    uint32_t count;
+    if (size < sizeof count) return 3;
+    memcpy(&count, buf, sizeof count);
+    return parse(buf + sizeof count, size - sizeof count, (int)count);
+  }
   if (argc != 2) { fprintf(stderr, "usage: snapshot-sizes <volume>\n"); return 2; }
   int fd = open(argv[1], O_RDONLY | O_DIRECTORY);
   if (fd < 0) { fprintf(stderr, "open: %s\n", strerror(errno)); return 1; }
@@ -37,40 +94,12 @@ int main(int argc, char **argv) {
   al.bitmapcount = ATTR_BIT_MAP_COUNT;
   al.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_ERROR;
   al.forkattr = ATTR_CMNEXT_PRIVATESIZE;
-  static char buf[256 * 1024];
   for (;;) {
     int count = fs_snapshot_list(fd, &al, buf, sizeof buf, 0);
     if (count < 0) { fprintf(stderr, "fs_snapshot_list: %s\n", strerror(errno)); close(fd); return 1; }
     if (count == 0) break;
-    char *entry = buf;
-    for (int i = 0; i < count; i++) {
-      uint32_t length;
-      memcpy(&length, entry, sizeof length);
-      char *field = entry + sizeof length;
-      attribute_set_t returned;
-      memcpy(&returned, field, sizeof returned);
-      field += sizeof returned;
-      const char *name = "";
-      if (returned.commonattr & ATTR_CMN_NAME) {
-        attrreference_t ref;
-        memcpy(&ref, field, sizeof ref);
-        name = field + ref.attr_dataoffset;
-        field += sizeof ref;
-      }
-      uint32_t error = 0;
-      if (returned.commonattr & ATTR_CMN_ERROR) {
-        memcpy(&error, field, sizeof error);
-        field += sizeof error;
-      }
-      if (error == 0 && (returned.forkattr & ATTR_CMNEXT_PRIVATESIZE)) {
-        off_t size;
-        memcpy(&size, field, sizeof size);
-        printf("%s\t%lld\n", name, (long long)size);
-      } else {
-        printf("%s\t-\n", name);
-      }
-      entry += length;
-    }
+    int status = parse(buf, sizeof buf, count);
+    if (status != 0) { fprintf(stderr, "malformed snapshot record\n"); close(fd); return status; }
   }
   close(fd);
   return 0;

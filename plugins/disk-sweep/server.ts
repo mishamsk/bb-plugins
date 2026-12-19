@@ -7,7 +7,17 @@ import { stateChannel, uiContract } from "./src/shared/contract.ts";
 import { settingsDescriptors } from "./src/shared/settings.ts";
 import { formatReport, reportJson } from "./src/server/format.ts";
 import { serverSources } from "./src/server/registry.ts";
-import { createHostClient, ServerService, UserError } from "./src/server/service.ts";
+import { createHostClient, ServerService, UserError, type Caller } from "./src/server/service.ts";
+
+/** bb says who called: another plugin, or a person (the app, the bb CLI, an agent) acting for a bb user. */
+type RpcContext = { experimental_caller?: { kind: "plugin"; pluginId: string } | { kind: "client" }; experimental_user?: { id: string } };
+const callerOf = (context: unknown): Caller => {
+  const rpc = (context ?? {}) as RpcContext;
+  return {
+    pluginId: rpc.experimental_caller?.kind === "plugin" ? rpc.experimental_caller.pluginId : null,
+    userId: rpc.experimental_user?.id ?? null,
+  };
+};
 
 export default function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define(settingsDescriptors);
@@ -28,11 +38,11 @@ export default function plugin(bb: BbPluginApi) {
   bb.rpc.register(uiContract, {
     machines: async () => ({ machines: await service.machines() }),
     state: ({ machineId }) => service.state(machineId),
-    startScan: ({ machineId }) => service.startScan(machineId),
-    cancelScan: ({ machineId }) => service.cancelScan(machineId),
-    dryRun: ({ machineId, scanId, selections }) => service.dryRun(machineId, scanId, selections),
-    apply: input => service.apply(input),
-    discardPlan: ({ machineId }) => service.discardPlan(machineId),
+    startScan: ({ machineId }, context) => service.startScan(machineId, callerOf(context)),
+    cancelScan: ({ machineId }, context) => service.cancelScan(machineId, callerOf(context)),
+    dryRun: ({ machineId, scanId, selections }, context) => service.dryRun(machineId, scanId, selections, callerOf(context)),
+    apply: (input, context) => service.apply(input, callerOf(context)),
+    discardPlan: ({ machineId }, context) => service.discardPlan(machineId, callerOf(context)),
   });
 
   bb.cli.register(defineCli({

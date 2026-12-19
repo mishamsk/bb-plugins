@@ -27,6 +27,10 @@ Each owner edits only their paths and adds their own `tests/<area>.test.ts`. Cha
 
 ## Rules for sources
 
+- **Measurements.** `ctx.size` and `HostReads.sizePaths` return bytes only for a complete measurement. A missing path is `{ bytes: 0, missing: true }`; an unreadable or partial one is `{ bytes: null, error }`.
+- **Fresh reads.** Each server context has its own view of bb's SDK, so a cache keyed on `ctx.sdk` never crosses machines, scans, or the final recheck. Apply re-plans twice per operation: before measuring and right before the change.
+- **Branches.** `ctx.host.worktreeBranch(path)` reads the branch checked out at a worktree folder on the chosen machine, from its files.
+
 - **Sizes.** Leave `allocatedBytes` null to have lead measure the item's `paths` (host) or take the size from the host scan (server). Set `gain` (on the item or the planned operation) to `{ kind: "exact" | "about" | "upTo", bytes: null }` to have lead fill bytes from the item's `allocatedBytes` (`fillGain` in model.ts); `unknown` stays unknown. In `plan`, the item already carries the filled sizes.
 - **Digest.** It covers everything the user approves except `gain`, so a size that drifts or is missing at apply never counts as a change. Put what must not change in `fingerprint` and `steps`.
 - **Neutral folder.** `ctx.neutralCwd` is a stable private folder (`<plugin data>/neutral`), the same for the dry run and apply, so commands that use it digest identically.

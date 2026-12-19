@@ -9,15 +9,17 @@ import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import plugin from "../server.ts";
 import { hostSources } from "../src/host/registry.ts";
-import { HostService } from "../src/host/service.ts";
+import { HostService, readWorktreeBranch } from "../src/host/service.ts";
+import { threadStorageSource, worktreesSource } from "../src/sources/bb/index.ts";
 import { hostContract } from "../src/shared/contract.ts";
 import { sealOperation } from "../src/shared/digest.ts";
 import { itemId, operationId, type Item } from "../src/shared/model.ts";
 import type { HostSource, ServerSource } from "../src/shared/source.ts";
-import { createHostClient, ServerService } from "../src/server/service.ts";
+import { createHostClient, ServerService, userCaller } from "../src/server/service.ts";
 import { fixtureRoot, fixtureRunner, placeholderTool } from "./fakes.ts";
 
 const minute = 60 * 1000;
+const me = userCaller("user-fixture");
 
 /** Like the versions source: no size at inventory, exact gain from the filled size in plan, a remove step. */
 function releasesSource(root: string): HostSource {
@@ -96,7 +98,9 @@ function storageSource(root: string, executed: string[]): ServerSource {
   };
 }
 
-async function setup(t: TestContext) {
+type SetupOptions = { beforeDust?: (path: string) => void | Promise<void>; deny?: string[]; withoutDust?: boolean; beforePlan?: () => Promise<void> };
+
+async function setup(t: TestContext, options: SetupOptions = {}) {
   const { root: raw, cleanup } = await fixtureRoot();
   t.after(cleanup);
   const root = await realpath(raw);
@@ -115,15 +119,19 @@ async function setup(t: TestContext) {
   await writeFile(join(home, "media/video"), "m".repeat(5000));
   const tools = join(root, "tools");
   const binaries = { dust: [await placeholderTool(tools, "dust")], dysk: [await placeholderTool(tools, "dysk")], npm: [await placeholderTool(tools, "npm")] };
-  const fixture = fixtureRunner({ volume: { mount: "/fixture", totalBytes: 100_000, freeBytes: 40_000 }, other: argv => argv[0] === binaries.npm[0] ? { stdout: "cleaned" } : undefined });
+  const fixture = fixtureRunner({
+    volume: { mount: "/fixture", totalBytes: 100_000, freeBytes: 40_000 }, beforeDust: path => options.beforeDust?.(path), deny: options.deny,
+    other: argv => argv[0] === binaries.npm[0] ? { stdout: "cleaned" } : undefined,
+  });
   const hostDeps = {
     runner: fixture.runner, sources: [releasesSource(releases), cacheSource], dataDir: join(root, "plugin-data"), home, platform: "linux" as const,
     workerEnv: { PATH: "" }, loginShell: null, now: () => clock.now,
   };
   const clock = { now: Date.UTC(2026, 0, 15) };
   const hosts = { current: new HostService(hostDeps) };
-  const machines = JSON.stringify({ "*": { shell: "none", binaries } });
+  const machines = JSON.stringify({ "*": { shell: "none", binaries: options.withoutDust ? { dysk: binaries.dysk, npm: binaries.npm } : binaries } });
   const callHost = async ({ method, input, signal }: { method: string; input: unknown; signal?: AbortSignal }) => {
+    if (method === "plan") await options.beforePlan?.();
     const spec = hostContract[method as keyof typeof hostContract];
     const parsed = spec.input.parse(input) as never;
     const live = signal ?? new AbortController().signal;
@@ -132,7 +140,7 @@ async function setup(t: TestContext) {
       : method === "scan" ? service.scan!(parsed, live, () => {}) : service[method]!(parsed, live);
     return spec.output.parse(await call);
   };
-  const host = { id: "host-fixture", name: "fixture-box", status: "connected", lifecycle: { phase: "active" }, os: { family: "linux" } };
+  const host = { id: "host-fixture", name: "fixture-box", status: "connected", type: "persistent", lifecycle: { phase: "active" }, os: { family: "linux" } };
   const fake = createFakePluginHost({
     pluginId: "disk-sweep", experimental_hostEntry: true, settings: { machines, scanTimeoutMinutes: 5 },
     sdk: { hosts: { list: async () => [host] } } as never, experimental_callHostRpc: callHost,
@@ -162,7 +170,7 @@ test("scan, dry run and apply run only re-derived operations, once", async t => 
   const plan = await service.dryRun("host-fixture", report.scanId, [
     { itemId: "versions:1.0.0", actionId: "remove" }, { itemId: "caches:npm", actionId: "clean" },
     { itemId: "thread-storage:thr_one", actionId: "remove" }, { itemId: "versions:9.9.9", actionId: "remove" },
-  ]);
+  ], me);
   assert.deepEqual(plan.operations.map(operation => operation.id), ["thread-storage:thr_one#remove", "versions:1.0.0#remove", "caches:npm#clean"]);
   assert.deepEqual(plan.refused.map(refusal => refusal.itemId), ["versions:9.9.9"]);
   assert.deepEqual(plan.totals, { operations: 3, exactBytes: 1777, aboutBytes: 500, upToBytes: 0, unknownCount: 0 });
@@ -180,14 +188,16 @@ test("scan, dry run and apply run only re-derived operations, once", async t => 
   await writeFile(join(releases, "1.0.0/extra"), "grown");
   hosts.current = new HostService(hostDeps);
 
-  await assert.rejects(service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 2, acknowledged: [] }), /Confirm all 3/);
-  await assert.rejects(service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 3, acknowledged: [] }), /Confirm the warning/);
-  const { done } = await service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 3, acknowledged: ["thread-storage:thr_one#remove"] });
+  await assert.rejects(service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 2, acknowledged: [] }, me), /Confirm all 3/);
+  await assert.rejects(service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 3, acknowledged: [] }, me), /Confirm the warning/);
+  const { done } = await service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 3, acknowledged: ["thread-storage:thr_one#remove"] }, me);
   const run = await done;
   assert.deepEqual(run.outcomes.map(outcome => [outcome.operationId, outcome.status]), [
     ["thread-storage:thr_one#remove", "done"], ["versions:1.0.0#remove", "done"], ["caches:npm#clean", "done"],
   ]);
   assert.deepEqual(executed, ["thread-storage:thr_one#remove"]);
+  // A removed folder measures 0 afterwards, not "not measured".
+  assert.deepEqual(run.outcomes.find(outcome => outcome.operationId === "versions:1.0.0#remove")?.afterBytes, 0);
   assert.deepEqual((await readdir(releases)).sort(), ["1.1.0", "2.0.0"]);
   assert.deepEqual(await readdir(storage), []);
   const npmCall = fixture.calls.find(argv => argv[0] === binaries.npm[0])!;
@@ -195,20 +205,20 @@ test("scan, dry run and apply run only re-derived operations, once", async t => 
   assert.deepEqual([run.freeBefore, run.state], [40_000, "done"]);
 
   // Single use, and a cleanup needs a fresh scan before the next review.
-  await assert.rejects(service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 3, acknowledged: ["thread-storage:thr_one#remove"] }), /no longer valid/);
-  await assert.rejects(service.dryRun("host-fixture", report.scanId, [{ itemId: "versions:1.1.0", actionId: "remove" }]), /Scan again/);
+  await assert.rejects(service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 3, acknowledged: ["thread-storage:thr_one#remove"] }, me), /no longer valid/);
+  await assert.rejects(service.dryRun("host-fixture", report.scanId, [{ itemId: "versions:1.1.0", actionId: "remove" }], me), /Scan again/);
 
   // A review expires, and a target replaced after review is skipped.
   const second = await service.scanNow("host-fixture");
-  const stale = await service.dryRun("host-fixture", second.scanId, [{ itemId: "versions:1.1.0", actionId: "remove" }]);
+  const stale = await service.dryRun("host-fixture", second.scanId, [{ itemId: "versions:1.1.0", actionId: "remove" }], me);
   clock.now += 6 * minute;
-  await assert.rejects(service.beginApply({ machineId: "host-fixture", token: stale.token, confirmCount: 1, acknowledged: [] }), /expired/);
+  await assert.rejects(service.beginApply({ machineId: "host-fixture", token: stale.token, confirmCount: 1, acknowledged: [] }, me), /expired/);
   const third = await service.scanNow("host-fixture");
-  const review = await service.dryRun("host-fixture", third.scanId, [{ itemId: "versions:1.1.0", actionId: "remove" }]);
+  const review = await service.dryRun("host-fixture", third.scanId, [{ itemId: "versions:1.1.0", actionId: "remove" }], me);
   await rename(join(releases, "1.1.0"), join(releases, "moved"));
   await mkdir(join(releases, "1.1.0"));
   await rm(join(releases, "moved"), { recursive: true });
-  const replaced = await (await service.beginApply({ machineId: "host-fixture", token: review.token, confirmCount: 1, acknowledged: [] })).done;
+  const replaced = await (await service.beginApply({ machineId: "host-fixture", token: review.token, confirmCount: 1, acknowledged: [] }, me)).done;
   assert.deepEqual(replaced.outcomes.map(outcome => outcome.status), ["skipped"]);
   assert.ok((await lstat(join(releases, "1.1.0"))).isDirectory());
 });
@@ -260,7 +270,7 @@ test("the real cache and version sources go from scan to apply on a synthetic ho
   const machines = JSON.stringify({ "*": { shell: "none", binaries } });
   const fake = createFakePluginHost({
     pluginId: "disk-sweep", experimental_hostEntry: true, settings: { machines, scanTimeoutMinutes: 5 },
-    sdk: { hosts: { list: async () => [{ id: "host-fixture", name: "fixture-mac", status: "connected", lifecycle: { phase: "active" }, os: { family: "macos" } }] } } as never,
+    sdk: { hosts: { list: async () => [{ id: "host-fixture", name: "fixture-mac", status: "connected", type: "persistent", lifecycle: { phase: "active" }, os: { family: "macos" } }] } } as never,
     experimental_callHostRpc: async ({ method, input, signal }) => {
       const spec = hostContract[method as keyof typeof hostContract];
       const parsed = spec.input.parse(input) as never;
@@ -286,15 +296,182 @@ test("the real cache and version sources go from scan to apply on a synthetic ho
   assert.deepEqual(report.items.filter(item => item.source === "caches").map(item => item.key), ["npm"]);
   assert.equal(report.snapshots.state, "error");
 
-  const plan = await service.dryRun("host-fixture", report.scanId, [{ itemId: release.id, actionId: "remove" }, { itemId: npm.id, actionId: "clean" }]);
+  const plan = await service.dryRun("host-fixture", report.scanId, [{ itemId: release.id, actionId: "remove" }, { itemId: npm.id, actionId: "clean" }], me);
   assert.deepEqual(plan.refused, []);
   assert.deepEqual(plan.operations.map(operation => operation.gain.bytes !== null), [true, true]);
   const clean = plan.operations.find(operation => operation.source === "caches")!.steps[0]!;
   assert.ok(clean.type === "command" && clean.command.cwd === join(dataDir, "neutral"));
 
   hosts.current = new HostService(hostDeps);
-  const run = await (await service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 2, acknowledged: [] })).done;
+  const run = await (await service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 2, acknowledged: [] }, me)).done;
   assert.deepEqual(run.outcomes.map(outcome => outcome.status), ["done", "done"]);
   assert.deepEqual((await readdir(releases)).sort(), [`0.10.0-${target}`, `0.8.0-${target}`]);
   assert.ok(fixture.calls.some(argv => argv[0] === binaries.npm[0] && argv[1] === "cache" && argv[2] === "clean"));
+});
+
+test("one confirmation runs once, a slower review never replaces newer state, and only its user applies it", async t => {
+  const gate: { armed: boolean; release: (() => void) | null } = { armed: false, release: null };
+  const { service } = await setup(t, { beforePlan: () => gate.armed ? new Promise<void>(resolve => { gate.release = resolve; }) : Promise.resolve() });
+  const report = await service.scanNow("host-fixture");
+  const selection = [{ itemId: "versions:1.0.0", actionId: "remove" }];
+  const plan = await service.dryRun("host-fixture", report.scanId, selection, me);
+  await assert.rejects(service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 1, acknowledged: [] }, userCaller("someone-else")), /another user/);
+  await assert.rejects(service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 1, acknowledged: [] }, { pluginId: "other-plugin", userId: "user-fixture" }), /Another plugin/);
+  await assert.rejects(service.dryRun("host-fixture", report.scanId, selection, { pluginId: "other-plugin", userId: null }), /Another plugin/);
+  await assert.rejects(service.startScan("host-fixture", { pluginId: "other-plugin", userId: null }), /Another plugin/);
+
+  // A double click: both confirmations arrive together; exactly one runs.
+  const both = await Promise.allSettled([
+    service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 1, acknowledged: [] }, me),
+    service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 1, acknowledged: [] }, me),
+  ]);
+  assert.deepEqual(both.map(result => result.status).sort(), ["fulfilled", "rejected"]);
+  const winner = both.find(result => result.status === "fulfilled") as PromiseFulfilledResult<{ done: Promise<{ outcomes: { status: string }[] }> }>;
+  assert.deepEqual((await winner.value.done).outcomes.map(outcome => outcome.status), ["done"]);
+
+  // A dry run still running when the review is discarded never publishes its plan.
+  const next = await service.scanNow("host-fixture");
+  gate.armed = true;
+  const slow = service.dryRun("host-fixture", next.scanId, [{ itemId: "versions:1.1.0", actionId: "remove" }], me);
+  while (!gate.release) await new Promise(resolve => setTimeout(resolve, 1));
+  await service.discardPlan("host-fixture", me);
+  gate.release();
+  await assert.rejects(slow, /changed during the dry run/);
+  assert.equal((await service.state("host-fixture")).plan, null);
+});
+
+test("a target that changes while it is being measured is skipped", async t => {
+  const armed = { path: "" };
+  const { service, releases } = await setup(t, { beforeDust: async path => {
+    if (path !== armed.path) return;
+    armed.path = "";
+    // Replaced by another copy between the first check and the change: a new folder identity.
+    await rm(path, { recursive: true });
+    await mkdir(path);
+  } });
+  const report = await service.scanNow("host-fixture");
+  const plan = await service.dryRun("host-fixture", report.scanId, [{ itemId: "versions:1.0.0", actionId: "remove" }], me);
+  armed.path = join(releases, "1.0.0");
+  const run = await (await service.beginApply({ machineId: "host-fixture", token: plan.token, confirmCount: 1, acknowledged: [] }, me)).done;
+  assert.equal(run.outcomes[0]?.status, "skipped");
+  assert.match(run.outcomes[0]?.reason ?? "", /changed while it was being measured/);
+  assert.ok((await lstat(join(releases, "1.0.0"))).isDirectory());
+});
+
+test("without dust no row can be cleaned, and partly readable folders have no estimate", async t => {
+  const missing = await setup(t, { withoutDust: true });
+  const blocked = await missing.service.scanNow("host-fixture");
+  assert.ok(blocked.items.every(item => item.actions.every(action => action.disabledReason)));
+  assert.match(blocked.errors.join(" "), /dust is required/);
+  const storage = blocked.items.find(item => item.source === "thread-storage")!;
+  await assert.rejects(missing.service.dryRun("host-fixture", blocked.scanId, [{ itemId: storage.id, actionId: "remove" }], me), /dust is required/);
+
+  const deny: string[] = [];
+  const partial = await setup(t, { deny });
+  deny.push(join(partial.releases, "1.0.0"));
+  const report = await partial.service.scanNow("host-fixture");
+  const release = report.items.find(item => item.id === "versions:1.0.0")!;
+  assert.deepEqual([release.allocatedBytes, release.gain], [null, { kind: "unknown", bytes: null }]);
+  assert.match(release.notes.join(" "), /Not fully measured/);
+});
+
+test("bb worktrees and thread storage go through the server per machine, and a link added after review stops removal", async t => {
+  const { root: raw, cleanup } = await fixtureRoot();
+  t.after(cleanup);
+  const root = await realpath(raw);
+  const home = join(root, "home");
+  const storageRoot = join(home, "bb/thread-storage");
+  await mkdir(join(storageRoot, "thr-a"), { recursive: true });
+  await writeFile(join(storageRoot, "thr-a/notes.md"), "n".repeat(400));
+  await mkdir(join(home, "trees/env-b"), { recursive: true });
+  await writeFile(join(home, "trees/env-b/file"), "w".repeat(600));
+  const thread = (id: string, fields: Record<string, unknown> = {}) => ({
+    id, title: `Thread ${id}`, titleFallback: null, archivedAt: 1000, deletedAt: null, environmentId: null, workEnvironmentIds: [] as string[],
+    status: "idle", queuedWork: "none", visibility: "visible", pinnedAt: null, ...fields,
+  });
+  const environment = (id: string, hostId: string, path: string) => ({
+    id, hostId, path, additionalPaths: [], name: null, branchName: `feature-${id}`, isWorktree: true, workspaceProvisionType: "managed-worktree",
+    managed: true, heldBy: null, environmentProviderId: "worktree", lifecycle: { phase: "active", retireAt: null, teardown: null }, hostLifecycle: "active", status: "ready",
+  });
+  const threads = [thread("thr-a", { environmentId: "env-a" }), thread("thr-b", { environmentId: "env-b" })];
+  const environments = [environment("env-a", "host-a", join(home, "trees/env-a")), environment("env-b", "host-a", join(home, "trees/env-b"))];
+  const calls: string[] = [];
+  const machine = (id: string) => ({ id, name: id, status: "connected", type: "persistent", lifecycle: { phase: "active" }, os: { family: "linux" } });
+  const sdk = {
+    hosts: {
+      list: async () => [machine("host-a"), machine("host-b")],
+      get: async ({ hostId }: { hostId: string }) => ({ threadStorageRootPath: hostId === "host-a" ? storageRoot : null }),
+    },
+    threads: {
+      list: async ({ archived, limit, offset }: { archived: boolean; limit: number; offset: number }) => threads.filter(row => (row.archivedAt !== null) === archived).slice(offset, offset + limit),
+      storageLocation: async ({ threadId }: { threadId: string }) => ({ hostId: "host-a", storageRootPath: join(storageRoot, threadId) }),
+    },
+    environments: {
+      list: async ({ hostId, limit, offset }: { hostId: string; limit: number; offset: number }) => environments.filter(row => row.hostId === hostId).slice(offset, offset + limit),
+      delete: async ({ environmentId }: { environmentId: string }) => { calls.push(`delete ${environmentId}`); return { ok: true }; },
+    },
+    plugins: {
+      callRpc: async ({ pluginId, method, input }: { pluginId: string; method: string; input: unknown }) => {
+        if (pluginId === "gt-worktrees" && method === "pendingItems") return { items: [] };
+        if (pluginId === "bb--git" && method === "status") {
+          return Object.fromEntries((input as { keys: string[] }).keys.map(key => [key, { outcome: "available", workspace: {
+            workingTree: { fileCount: 0, hasUncommittedChanges: false, state: "clean" }, checkout: { kind: "branch", branchName: `feature-${key}` },
+          } }]));
+        }
+        if (pluginId === "bb--storage-retention" && method === "clearThread") {
+          const { threadId } = input as { threadId: string };
+          calls.push(`clear ${threadId}`);
+          await rm(join(storageRoot, threadId), { recursive: true });
+          return { ok: true };
+        }
+        throw new Error(`Unexpected RPC ${pluginId}.${method}`);
+      },
+    },
+  };
+  const tools = join(root, "tools");
+  const binaries = { dust: [await placeholderTool(tools, "dust")], dysk: [await placeholderTool(tools, "dysk")] };
+  const fixture = fixtureRunner();
+  const hostService = new HostService({ runner: fixture.runner, sources: [], dataDir: join(root, "plugin-data"), home, platform: "linux", workerEnv: { PATH: "" }, loginShell: null, now: () => Date.now() });
+  const machines = JSON.stringify({ "*": { shell: "none", binaries } });
+  const fake = createFakePluginHost({
+    pluginId: "disk-sweep", experimental_hostEntry: true, settings: { machines, scanTimeoutMinutes: 5 }, sdk: sdk as never,
+    experimental_callHostRpc: async ({ method, input, signal }) => {
+      const spec = hostContract[method as keyof typeof hostContract];
+      const parsed = spec.input.parse(input) as never;
+      const service = hostService as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const live = signal ?? new AbortController().signal;
+      const result = method === "volume" ? service.volume!((parsed as { machine: unknown }).machine, live)
+        : method === "scan" ? service.scan!(parsed, live, () => {}) : method === "worktreeBranch" ? readWorktreeBranch((parsed as { path: string }).path)
+        : service[method]!(parsed, live);
+      return spec.output.parse(await result);
+    },
+  });
+  t.after(() => fake.harness.lifecycle.dispose());
+  const service = new ServerService({
+    host: createHostClient(fake.bb), sources: [worktreesSource, threadStorageSource], sdk: fake.bb.sdk,
+    settings: async () => ({ machines, scanTimeoutMinutes: 5 }), storeDir: () => join(root, "store"), publish: () => {}, log: () => {}, now: () => Date.now(),
+  });
+
+  const report = await service.scanNow("host-a");
+  // Right after, the other machine sees none of host-a's worktrees or storage.
+  const other = await service.scanNow("host-b");
+  assert.deepEqual(other.items.filter(item => item.source === "worktrees" || item.source === "thread-storage"), []);
+  const storage = report.items.find(item => item.id === "thread-storage:thr-a")!;
+  const tree = report.items.find(item => item.id === "worktrees:env-b")!;
+  assert.ok(storage && tree, "both rows are listed");
+  assert.equal(storage.allocatedBytes, 400);
+
+  const plan = await service.dryRun("host-a", report.scanId, [{ itemId: storage.id, actionId: "clear" }, { itemId: tree.id, actionId: "remove" }], me);
+  assert.deepEqual(plan.refused, []);
+  const warned = plan.operations.filter(operation => operation.extraConfirm).map(operation => operation.id);
+  await assert.rejects(service.beginApply({ machineId: "host-a", token: plan.token, confirmCount: plan.operations.length, acknowledged: [] }, me), /Confirm the warning/);
+
+  // After review a live thread links the worktree: its removal must not run.
+  threads.push(thread("thr-live", { archivedAt: null, workEnvironmentIds: ["env-b"] }));
+  const run = await (await service.beginApply({ machineId: "host-a", token: plan.token, confirmCount: plan.operations.length, acknowledged: warned }, me)).done;
+  const outcome = (id: string) => run.outcomes.find(entry => entry.operationId === id)!;
+  assert.equal(outcome("thread-storage:thr-a#clear").status, "done");
+  assert.equal(outcome("thread-storage:thr-a#clear").afterBytes, 0);
+  assert.equal(outcome("worktrees:env-b#remove").status, "skipped");
+  assert.deepEqual(calls, ["clear thr-a"]);
 });

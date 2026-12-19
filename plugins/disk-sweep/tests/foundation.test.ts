@@ -5,6 +5,7 @@ import plugin from "../server.ts";
 import { digestOperation, sealOperation } from "../src/shared/digest.ts";
 import { operationSchema, type DraftOperation } from "../src/shared/model.ts";
 import { resolveMachine } from "../src/shared/settings.ts";
+import { totals } from "../src/shared/overlap.ts";
 import { hostSources } from "../src/host/registry.ts";
 import { serverSources } from "../src/server/registry.ts";
 import { fakeTools } from "./fakes.ts";
@@ -50,4 +51,14 @@ test("every source has one owner module and the server registers its surfaces", 
     plugin(bb);
     assert.ok(harness.registrations.cli);
   } finally { await harness.lifecycle.dispose(); }
+});
+
+test("dry-run totals count nested paths once and overlapping ones as unknown", () => {
+  assert.deepEqual(totals([
+    { id: "storage", paths: ["/fixture/storage/thr-a"], gain: { kind: "exact", bytes: 1000 } },
+    { id: "tree", paths: ["/fixture/storage/thr-a/worktree"], gain: { kind: "about", bytes: 900 } },
+    { id: "mixed", paths: ["/fixture/storage/thr-a/other", "/fixture/elsewhere"], gain: { kind: "exact", bytes: 50 } },
+    { id: "branch", paths: [], gain: { kind: "exact", bytes: 0 } },
+    { id: "prune", paths: ["/fixture/cache"], gain: { kind: "upTo", bytes: 300 } },
+  ]), { operations: 5, exactBytes: 1000, aboutBytes: 0, upToBytes: 300, unknownCount: 1 });
 });

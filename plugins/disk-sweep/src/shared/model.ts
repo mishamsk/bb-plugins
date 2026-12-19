@@ -314,9 +314,13 @@ export const machineStateSchema = z.object({
 }).strict();
 export type MachineState = z.infer<typeof machineStateSchema>;
 
-/** A gain marked exact, about or up to but without bytes takes the measured allocated bytes; unknown stays unknown. */
+/**
+ * A gain marked exact, about or up to but without bytes takes the measured allocated bytes. Without
+ * a complete measurement it becomes unknown; an unknown gain stays unknown.
+ */
 export function fillGain(gain: Estimate, allocatedBytes: number | null): Estimate {
-  return gain.bytes === null && gain.kind !== "unknown" && allocatedBytes !== null ? { kind: gain.kind, bytes: allocatedBytes } : gain;
+  if (gain.bytes !== null || gain.kind === "unknown") return gain;
+  return allocatedBytes === null ? { kind: "unknown", bytes: null } : { kind: gain.kind, bytes: allocatedBytes };
 }
 
 export const itemId = (source: SourceId, key: string) => `${source}:${key}`;
