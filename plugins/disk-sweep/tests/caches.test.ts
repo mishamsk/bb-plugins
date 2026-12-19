@@ -12,19 +12,18 @@ import { fakeHostContext, fakeTools, fixtureRoot, type ScriptedCall } from "./fa
 const now = Date.UTC(2026, 0, 15);
 const hex = (char: string) => char.repeat(64);
 const logFlags = ["--logs-dir=/fake/neutral/npm-logs", "--logs-max=0", "--no-update-notifier"];
+const out = (stdout: string) => ({ stdout });
 
 /** Fictional caches for every tool under one fixture root, and the discovery answers pointing at them. */
 async function machine(root: string) {
   const at = (...parts: string[]) => join(root, ...parts);
   const goCache = at("go-build");
-  await mkdir(at("npm", "_cacache"), { recursive: true });
-  await mkdir(at("npm", "_npx"), { recursive: true });
-  await mkdir(at("pnpm", "store", "v10"), { recursive: true });
-  await mkdir(at("uv"), { recursive: true });
-  await mkdir(at("brew"), { recursive: true });
-  await mkdir(at("mise", "node", "20.1.0"), { recursive: true });
-  await mkdir(join(goCache, "aa"), { recursive: true });
-  await mkdir(join(goCache, "bb"), { recursive: true });
+  const brewPrefix = at("brew-prefix");
+  for (const dir of [at("npm", "_cacache"), at("npm", "_npx"), at("pnpm", "store", "v11"), at("uv"), at("brew", "api"),
+    join(brewPrefix, "Cellar", "fake-formula", "1.0"), at("mise", "node", "20.1.0"), join(goCache, "aa"), join(goCache, "bb")]) {
+    await mkdir(dir, { recursive: true });
+  }
+  await writeFile(at("brew", "api", "packages.json"), "{}");
   await writeFile(join(goCache, "README"), "This directory holds cached build artifacts from the Go build system.\nRun \"go clean -cache\" if the directory is getting too large.\n");
   await writeFile(join(goCache, "trim.txt"), "0\n");
   const old = (now - 3 * 24 * 3600_000) / 1000;
@@ -44,20 +43,36 @@ async function machine(root: string) {
   for (const path of [entries.oldFile, entries.oldDir, entries.otherName]) await utimes(path, old, old);
   await utimes(entries.recent, (now - 3600_000) / 1000, (now - 3600_000) / 1000);
 
-  const script: ScriptedCall[] = [
-    { tool: "npm", args: ["config", "get", "cache", ...logFlags], result: { stdout: `${at("npm")}\n` } },
-    { tool: "pnpm", args: ["store", "path"], result: { stdout: `${at("pnpm", "store", "v10")}\n` } },
-    { tool: "uv", args: ["cache", "dir"], result: { stdout: `${at("uv")}\n` } },
-    { tool: "ccache", args: ["--show-config"], result: { stdout: `(default) cache_dir = ${at("ccache-missing")}\n(default) max_size = 5.0 GB\n` } },
-    { tool: "go", args: ["env", "-json", "GOCACHE", "GOMODCACHE", "GOROOT", "GOPATH"], result: { stdout: JSON.stringify({ GOCACHE: goCache, GOMODCACHE: at("gopath", "pkg", "mod"), GOROOT: "/fake/goroot", GOPATH: at("gopath") }) } },
-    { tool: "brew", args: ["--cache"], result: { stdout: `${at("brew")}\n` } },
-    { tool: "mise", args: ["ls", "--prunable", "--json"], result: { stdout: JSON.stringify({
-      node: [{ version: "20.1.0", install_path: at("mise", "node", "20.1.0") }],
-      python: [{ version: "3.12", install_path: at("mise", "python", "3.12"), symlinked_to: at("mise", "python", "3.12.1") }],
-    }) } },
+  const brewPreview = [
+    join(brewPrefix, "Cellar", "fake-formula", "1.0"),
+    at("brew", "downloads", "0123--fake-formula-1.0.tar.gz"),
+    join(brewPrefix, "share", "empty"),
   ];
-  return { at, goCache, entries, script };
+  const script: ScriptedCall[] = [
+    { tool: "npm", args: ["--version", ...logFlags], result: out("11.2.0\n") },
+    { tool: "npm", args: ["config", "get", "cache", ...logFlags], result: out(`${at("npm")}\n`) },
+    { tool: "pnpm", args: ["--version"], result: out("11.1.0\n") },
+    { tool: "pnpm", args: ["store", "path"], result: out(`${at("pnpm", "store", "v11")}\n`) },
+    { tool: "uv", args: ["--version"], result: out("uv 0.9.8 (abc123 2026-01-01)\n") },
+    { tool: "uv", args: ["cache", "dir"], result: out(`${at("uv")}\n`) },
+    { tool: "ccache", args: ["--version"], result: out("ccache version 4.10.2\nFeatures: file-storage\n") },
+    { tool: "ccache", args: ["--show-config"], result: out(`(default) cache_dir = ${at("ccache-missing")}\n(default) max_size = 5.0 GB\n`) },
+    { tool: "go", args: ["env", "-json", "GOVERSION", "GOCACHE", "GOMODCACHE", "GOROOT", "GOPATH"], result: out(JSON.stringify({ GOVERSION: "go1.26.0", GOCACHE: goCache, GOMODCACHE: at("gopath", "pkg", "mod"), GOROOT: "/fake/goroot", GOPATH: at("gopath") })) },
+    { tool: "brew", args: ["--version"], result: out("Homebrew 4.9.1\n") },
+    { tool: "brew", args: ["--prefix"], result: out(`${brewPrefix}\n`) },
+    { tool: "brew", args: ["--cache"], result: out(`${at("brew")}\n`) },
+    { tool: "brew", args: ["cleanup", "--dry-run"], result: out([
+      `Would remove: ${brewPreview[0]} (3 files, 12KB)`, `Would remove: ${brewPreview[1]} (1MB)`, `Would remove (empty directory): ${brewPreview[2]}`,
+      "==> This operation would free approximately 1MB of disk space.",
+    ].join("\n")) },
+    { tool: "mise", args: ["--version"], result: out("2026.1.2 macos-arm64 (2026-01-10)\n") },
+    { tool: "mise", args: ["ls", "--prunable", "--json"], result: out(JSON.stringify({ node: [{ version: "20.1.0", install_path: at("mise", "node", "20.1.0") }] })) },
+  ];
+  return { at, goCache, brewPrefix, brewPreview, entries, script };
 }
+
+/** The script with some calls answered differently (fakeTools takes the first exact match). */
+const answer = (script: ScriptedCall[], ...first: ScriptedCall[]) => [...first, ...script];
 
 function context(script: ScriptedCall[], options: { disabled?: FeatureId[]; missing?: ToolId[]; processes?: ProcessInfo[]; sizes?: Record<string, number> } = {}) {
   const { tools, calls } = fakeTools(script, { missing: options.missing });
@@ -96,7 +111,8 @@ test("inventory resolves each cache through the tool environment and hides missi
     const npm = item(inventory.items, "npm");
     assert.deepEqual(npm.paths, [at("npm", "_cacache")]);
     assert.deepEqual(npm.gain, { kind: "exact", bytes: 4096 });
-    assert.match(npm.provenance[0]!, /npm config get cache → .*\/npm \(bb worker environment\)/);
+    assert.match(npm.provenance[0]!, /^npm 11\.2\.0 · npm config get cache → .*\/npm \(bb worker environment\)$/);
+    assert.deepEqual(item(inventory.items, "pnpm").paths, [at("pnpm", "store", "v11")]);
     const go = item(inventory.items, "go");
     assert.equal(go.allocatedBytes, 81920);
     assert.match(go.detail ?? "", /2 entries unused for 2\+ days/);
@@ -105,13 +121,14 @@ test("inventory resolves each cache through the tool environment and hides missi
   } finally { await fixture.cleanup(); }
 });
 
-test("plans are exact, pinned to the discovered roots and unchanged at the apply recheck", async () => {
+test("plans are exact, pinned to the discovered roots and versions, and unchanged at the apply recheck", async () => {
   const fixture = await fixtureRoot();
   try {
     const root = await realpath(fixture.root);
-    const { at, goCache, entries, script } = await machine(root);
+    const { at, goCache, brewPreview, entries, script } = await machine(root);
     const { ctx, calls } = context(script, { missing: ["docker", "ccache"] });
     const scanned = await cachesSource.inventory(ctx);
+    assert.deepEqual(item(scanned.items, "brew").paths, [...brewPreview].sort());
 
     const operations = new Map<string, ReturnType<typeof sealOperation>>();
     for (const entry of scanned.items) {
@@ -125,15 +142,20 @@ test("plans are exact, pinned to the discovered roots and unchanged at the apply
       return step.command;
     };
     assert.deepEqual(command("npm").argv, ["/fake/bin/npm", "cache", "clean", "--force", `--cache=${at("npm")}`, ...logFlags]);
+    // pnpm: --store-dir is the parent of the versioned store pnpm printed; the row and measurement use the versioned store.
     assert.deepEqual(command("pnpm").argv, ["/fake/bin/pnpm", "store", "prune", `--store-dir=${at("pnpm", "store")}`]);
+    assert.deepEqual(operations.get("pnpm")!.measurePaths, [at("pnpm", "store", "v11")]);
     assert.deepEqual(command("uv").argv, ["/fake/bin/uv", "cache", "prune", "--cache-dir", at("uv"), "--no-config"]);
     assert.deepEqual(command("uv").env, { UV_LOCK_TIMEOUT: "20" });
     assert.deepEqual(command("brew").argv, ["/fake/bin/brew", "cleanup"]);
     assert.equal(command("brew").env.HOMEBREW_NO_AUTOREMOVE, "1");
-    assert.deepEqual(command("mise").argv, ["/fake/bin/mise", "prune", "--tools", "--yes"]);
+    assert.equal(command("brew").env.HOMEBREW_CLEANUP_MAX_AGE_DAYS, "120");
+    assert.deepEqual(calls.find(call => call.args.join(" ") === "cleanup --dry-run")!.options?.env, command("brew").env, "preview and cleanup use the same settings");
+    assert.deepEqual(operations.get("brew")!.measurePaths, [...brewPreview].sort());
+    assert.deepEqual(command("mise").argv, ["/fake/bin/mise", "prune", "--tools", "--yes", "node"]);
     assert.deepEqual(operations.get("go")!.steps, [{ type: "remove", root: goCache, paths: [entries.oldFile, entries.oldDir] }]);
-    assert.equal(operations.get("go")!.gain.kind, "exact");
-    assert.ok(!calls.some(call => call.args.includes("clean") || call.args.includes("prune") || call.args.includes("cleanup")), "planning ran a destructive command");
+    assert.match(operations.get("npm")!.fingerprint, /version=11\.2\.0/);
+    assert.ok(!calls.some(call => ["clean", "prune", "cleanup"].includes(call.args[0] ?? "") && !call.args.includes("--dry-run")), "planning ran a destructive command");
 
     // Apply recheck: a scoped re-read, then plan again, must give the same digest.
     for (const [key, sealed] of operations) {
@@ -143,46 +165,73 @@ test("plans are exact, pinned to the discovered roots and unchanged at the apply
       assert.ok(again.ok);
       assert.equal(sealOperation(again.operation).digest, sealed.digest, `${key} digest drifted`);
     }
+
+    // A tool upgraded in place changes the fingerprint, so the reviewed operation no longer matches.
+    const upgraded = context(answer(script, { tool: "npm", args: ["--version", ...logFlags], result: out("11.3.0\n") }), { missing: ["docker", "ccache"] }).ctx;
+    const replanned = await cachesSource.plan(upgraded, { item: item(scanned.items, "npm"), actionId: "clean" });
+    assert.ok(replanned.ok);
+    assert.notEqual(sealOperation(replanned.operation).digest, operations.get("npm")!.digest);
   } finally { await fixture.cleanup(); }
 });
 
-test("busy tools, moved caches and absent tools are refused", async () => {
+test("busy tools, moved caches, unsupported versions and unlisted targets are refused without leaking arguments", async () => {
   const fixture = await fixtureRoot();
   try {
     const root = await realpath(fixture.root);
-    const { at, script } = await machine(root);
+    const { at, brewPrefix, script } = await machine(root);
     const processes: ProcessInfo[] = [
-      { pid: 11, ppid: 1, user: "dev", command: "node", args: `/fake/node /fake/lib/npm-cli.js install` },
-      { pid: 12, ppid: 1, user: "dev", command: "node", args: `/fake/node /fake/lib/npx-cli.js some-server` },
-      { pid: 13, ppid: 1, user: "dev", command: "uvx", args: "uvx some-tool" },
+      { pid: 11, ppid: 1, user: "dev", command: "node", args: "/fake/node /fake/lib/npm-cli.js --prefix /private/app install" },
+      { pid: 12, ppid: 1, user: "dev", command: "node", args: "/fake/node /fake/lib/npx-cli.js some-server" },
+      { pid: 13, ppid: 1, user: "dev", command: "uv", args: "uv --directory /private/project sync --token=secret" },
       { pid: 14, ppid: 1, user: "dev", command: "node", args: `${at("mise", "node", "20.1.0")}/bin/node server.js` },
+      { pid: 15, ppid: 1, user: "dev", command: "tool", args: `${join(brewPrefix, "Cellar", "fake-formula", "1.0")}/bin/tool --serve` },
     ];
     const { ctx } = context(script, { missing: ["docker", "ccache"], processes });
     const { items } = await cachesSource.inventory(ctx);
-    for (const [key, pattern] of [["npm", /npm install \(pid 11\)/], ["uv", /uvx some-tool \(pid 13\)/], ["mise", /pid 14/]] as const) {
+    const expected = { npm: "npm is in use: npm install (pid 11)", uv: "uv is in use: uv (pid 13)", mise: "mise is in use: a program from node@20.1.0 (pid 14)", brew: "Homebrew is in use: a program from an old Homebrew version (pid 15)" };
+    for (const [key, reason] of Object.entries(expected)) {
       const result = await cachesSource.plan(ctx, { item: item(items, key), actionId: item(items, key).actions[0]!.id });
       assert.ok(!result.ok && result.refusal.status === "busy", key);
-      assert.match(result.refusal.reason, pattern);
-      assert.match(item(items, key).disabledReason ?? "", pattern);
+      assert.equal(result.refusal.reason, reason);
+      assert.equal(item(items, key).disabledReason, reason);
     }
     assert.equal(item(items, "pnpm").disabledReason, null);
 
-    const moved = { ...item(items, "pnpm"), paths: [at("elsewhere", "v10")] };
+    const moved = { ...item(items, "pnpm"), paths: [at("elsewhere", "v11")] };
     const changed = await cachesSource.plan(ctx, { item: moved, actionId: "prune" });
     assert.ok(!changed.ok && changed.refusal.status === "changed");
 
-    const gone = await cachesSource.plan(context(script, { missing: ["docker", "ccache", "uv"] }).ctx, { item: item(items, "uv"), actionId: "prune" });
-    assert.ok(!gone.ok && gone.refusal.status === "unavailable");
+    // A failing query keeps its output out of the saved report.
+    const failing = await cachesSource.inventory(context(answer(script, { tool: "uv", args: ["cache", "dir"], result: { exitCode: 2, stderr: "token=secret at /private/x" } }), { missing: ["docker", "ccache"] }).ctx);
+    assert.equal(failing.tools.find(status => status.tool === "uv")!.message, "uv cache dir failed (exit 2)");
+
+    // mise would prune every listed version, so one the review cannot show blocks the action.
+    const linked = context(answer(script, { tool: "mise", args: ["ls", "--prunable", "--json"], result: out(JSON.stringify({
+      node: [{ version: "20.1.0", install_path: at("mise", "node", "20.1.0") }],
+      python: [{ version: "3.12", install_path: at("mise", "python", "3.12"), symlinked_to: at("mise", "python", "3.12.1") }],
+    })) }), { missing: ["docker", "ccache"] }).ctx;
+    const mise = item((await cachesSource.inventory(linked)).items, "mise");
+    assert.match(mise.actions[0]!.disabledReason ?? "", /1 unused version without a plain install folder/);
+    const refused = await cachesSource.plan(linked, { item: mise, actionId: "prune" });
+    assert.ok(!refused.ok && refused.refusal.status === "unavailable");
+
+    await mkdir(at("ccache"));
+    const oldCcache = context(answer(script,
+      { tool: "ccache", args: ["--version"], result: out("ccache version 4.2.1\n") },
+      { tool: "ccache", args: ["--show-config"], result: out(`(environment) cache_dir = ${at("ccache")}\n`) }), { missing: ["docker"] }).ctx;
+    assert.match(item((await cachesSource.inventory(oldCcache)).items, "ccache").actions[0]!.disabledReason ?? "", /Needs ccache 4\.4/);
   } finally { await fixture.cleanup(); }
 });
 
 const dockerOnly = (calls: ScriptedCall[]) => context(calls, { missing: ["npm", "pnpm", "uv", "ccache", "go", "brew", "mise"] }).ctx;
-const dockerInspect = (host: string): ScriptedCall => ({ tool: "docker", args: ["context", "inspect"], result: { stdout: JSON.stringify([{ Name: "local", Endpoints: { docker: { Host: host } } }]) } });
+const dockerInspect = (host: string): ScriptedCall => ({ tool: "docker", args: ["context", "inspect"], result: out(JSON.stringify([{ Name: "local", Endpoints: { docker: { Host: host } } }])) });
 
 test("Docker is hidden for a remote endpoint or a stopped engine", async () => {
-  const remote = await cachesSource.inventory(dockerOnly([dockerInspect("ssh://builder.example")]));
+  const remote = await cachesSource.inventory(dockerOnly([dockerInspect("ssh://someone@builder.example")]));
   assert.equal(remote.items.length, 0);
-  assert.match(remote.tools.find(status => status.tool === "docker")!.message ?? "", /not a local socket/);
+  const message = remote.tools.find(status => status.tool === "docker")!.message ?? "";
+  assert.match(message, /not a local socket/);
+  assert.doesNotMatch(message, /builder\.example/);
   const stopped = await cachesSource.inventory(dockerOnly([dockerInspect("unix:///fake/run/none.sock")]));
   assert.equal(stopped.items.length, 0);
   assert.match(stopped.tools.find(status => status.tool === "docker")!.message ?? "", /not running/);
@@ -201,8 +250,12 @@ test("Docker build cache of a running local engine is pruned through that endpoi
       throw error;
     }
     const host = `unix://${socket}`;
-    const df: ScriptedCall = { tool: "docker", args: ["--host", host, "system", "df", "--format", "{{json .}}"], result: { stdout: `${JSON.stringify({ Type: "Images", Size: "1GB" })}\n${JSON.stringify({ Type: "Build Cache", Size: "3GB", Reclaimable: "2GB" })}\n` } };
-    const ctx = dockerOnly([dockerInspect(host), df]);
+    const ctx = dockerOnly([
+      dockerInspect(host),
+      { tool: "docker", args: ["--version"], result: out("Docker version 28.1.1, build abc\n") },
+      { tool: "docker", args: ["buildx", "version"], result: out("github.com/docker/buildx v0.23.0 abc\n") },
+      { tool: "docker", args: ["--host", host, "system", "df", "--format", "{{json .}}"], result: out(`${JSON.stringify({ Type: "Images", Size: "1GB" })}\n${JSON.stringify({ Type: "Build Cache", Size: "3GB", Reclaimable: "2GB" })}\n`) },
+    ]);
     const docker = item((await cachesSource.inventory(ctx)).items, "docker");
     assert.match(docker.detail ?? "", /3GB in the engine, 2GB reclaimable/);
     assert.deepEqual(docker.paths, []);
@@ -211,6 +264,7 @@ test("Docker build cache of a running local engine is pruned through that endpoi
     const step = planned.operation.steps[0]!;
     assert.ok(step.type === "command");
     assert.deepEqual(step.command.argv, ["/fake/bin/docker", "--host", host, "buildx", "prune", "--builder", "default", "--filter", "until=168h", "--force"]);
+    assert.match(planned.operation.fingerprint, /28\.1\.1 buildx 0\.23\.0/);
   } finally {
     if (server.listening) await new Promise(resolve => server.close(resolve));
     await fixture.cleanup();

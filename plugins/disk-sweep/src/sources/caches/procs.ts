@@ -1,6 +1,7 @@
 /**
  * Busy checks for cache tools: find running invocations of a tool in one process-table snapshot.
- * Read-only; processes are only described, never signalled.
+ * Read-only; processes are only described, never signalled. Reasons carry a PID and a recognized
+ * command name only, never other arguments (they can hold private paths or secrets).
  */
 import { basename } from "node:path";
 import type { ProcessInfo } from "../../shared/source.ts";
@@ -13,9 +14,11 @@ function programName(token: string) {
   return basename(token).replace(/\.(c?js|mjs|sh|rb)$/, "").replace(/-cli$/, "");
 }
 
-export type Invocation = { pid: number; program: string; subcommand: string | null; args: string[] };
+export type Invocation = { pid: number; program: string; args: string[] };
+/** What a busy reason may show: a PID and a name this module chose, such as `npm install`. */
+export type Holder = { pid: number; name: string };
 
-/** Running processes whose program is one of `names`, with the first non-flag argument after it. */
+/** Running processes whose program is one of `names` (directly or through an interpreter). */
 export function invocations(processes: readonly ProcessInfo[], names: readonly string[]): Invocation[] {
   const found: Invocation[] = [];
   for (const process of processes) {
@@ -24,25 +27,40 @@ export function invocations(processes: readonly ProcessInfo[], names: readonly s
       const token = tokens[index]!;
       const program = programName(token);
       if (names.includes(program)) {
-        const args = tokens.slice(index + 1);
-        found.push({ pid: process.pid, program, subcommand: args.find(arg => !arg.startsWith("-")) ?? null, args });
+        found.push({ pid: process.pid, program, args: tokens.slice(index + 1) });
         break;
       }
-      if (!token.startsWith("-") && !interpreters.test(programName(token))) break;
+      if (!token.startsWith("-") && !interpreters.test(program)) break;
     }
   }
   return found;
 }
 
-/** A busy reason naming the matching processes, or null. */
-export function busyReason(label: string, matches: readonly { pid: number; program: string; subcommand: string | null }[]): string | null {
-  if (!matches.length) return null;
-  const shown = matches.slice(0, 5).map(match => `${match.program}${match.subcommand ? ` ${match.subcommand}` : ""} (pid ${match.pid})`);
-  return `${label} is in use: ${shown.join(", ")}${matches.length > shown.length ? ` and ${matches.length - shown.length} more` : ""}`;
+/**
+ * Invocations that name one of `words` anywhere in their arguments. Conservative on purpose:
+ * `npm --prefix dir install` still counts as an install, and a stray match only blocks the row.
+ */
+export function naming(matches: readonly Invocation[], words: ReadonlySet<string>): Holder[] {
+  return matches.flatMap(match => {
+    const word = match.args.find(arg => words.has(arg));
+    return word ? [{ pid: match.pid, name: `${match.program} ${word}` }] : [];
+  });
 }
 
-/** Processes whose command line mentions a path inside one of `roots` (a program run from an install). */
-export function usingPaths(processes: readonly ProcessInfo[], roots: readonly string[]) {
-  return processes.filter(process => roots.some(root => `${process.args} `.includes(`${root}/`) || process.args.split(/\s+/).includes(root)))
-    .map(process => ({ pid: process.pid, program: programName(process.args.trim().split(/\s+/)[0] || process.command), subcommand: null }));
+export const anyOf = (matches: readonly Invocation[]): Holder[] => matches.map(match => ({ pid: match.pid, name: match.program }));
+
+/** Processes whose command line mentions a path inside one of the labelled roots, named by the label. */
+export function usingPaths(processes: readonly ProcessInfo[], roots: readonly { path: string; label: string }[]): Holder[] {
+  return processes.flatMap(process => {
+    const tokens = process.args.split(/\s+/);
+    const root = roots.find(({ path }) => tokens.some(token => token === path || token.includes(`${path}/`) || token.endsWith(`=${path}`)));
+    return root ? [{ pid: process.pid, name: `a program from ${root.label}` }] : [];
+  });
+}
+
+/** A busy reason naming the holders, or null. */
+export function busyReason(label: string, holders: readonly Holder[]): string | null {
+  if (!holders.length) return null;
+  const shown = holders.slice(0, 5).map(holder => `${holder.name} (pid ${holder.pid})`);
+  return `${label} is in use: ${shown.join(", ")}${holders.length > shown.length ? ` and ${holders.length - shown.length} more` : ""}`;
 }
