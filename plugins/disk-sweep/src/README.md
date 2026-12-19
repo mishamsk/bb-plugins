@@ -21,11 +21,16 @@ Each owner edits only their paths and adds their own `tests/<area>.test.ts`. Cha
 
 ## Flow
 
-1. **Scan** (server job): server sources inventory first; their item `paths` go to the host `scan` as `external`, so the host sizes them and counts them as inventoried. The host runs every host source, Trash, snapshots, volume and uncovered space.
-2. **Dry run** (`uiContract.dryRun`): for each selection the owning source's `plan` runs against a fresh read and returns one `DraftOperation`; lead seals it with a digest. The server holds the plan: one per machine, single use, five minutes, bound to the scan.
+1. **Scan** (server job): server sources inventory first; their item `paths` go to the host `scan` as `external`, with `bytes` when the source already measured a single-path item, so the host sizes only the rest and counts all of them as inventoried. The host runs every host source, Trash, snapshots, volume and uncovered space.
+2. **Dry run** (`uiContract.dryRun`): for each selection the owning source's `plan` runs against a fresh read (sizes carried over from the report item) and returns one `DraftOperation`; lead checks it stays within the item and seals it with a digest. The server holds the plan: one per machine, single use, five minutes, bound to the scan.
 3. **Apply** (`uiContract.apply`): the token is consumed before anything runs. For each operation lead re-reads the item (`inventory` with a scope of its key), calls `plan` again and compares digests. A refusal or mismatch skips it. Host operations run through `hostContract.apply`, which re-plans on the host and runs the freshly derived steps, never steps from its input. Server operations run `ServerSource.execute` for `server` steps, then `hostContract.runSteps` for `remove` steps.
 
 ## Rules for sources
+
+- **Sizes.** Leave `allocatedBytes` null to have lead measure the item's `paths` (host) or take the size from the host scan (server). Set `gain` to `{ kind: "exact" | "about", bytes: null }` to have lead fill bytes from `allocatedBytes`; `unknown` stays unknown. In `plan`, the item already carries the filled sizes.
+- **Digest.** It covers everything the user approves except `gain`, so a size that drifts or is missing at apply never counts as a change. Put what must not change in `fingerprint` and `steps`.
+- **Neutral folder.** `ctx.neutralCwd` is a stable private folder (`<plugin data>/neutral`), the same for the dry run and apply, so commands that use it digest identically.
+- **Host checks.** A host operation may only run resolved tools (argv starting with a resolved launcher), from the neutral folder or inside the item's paths, and remove paths inside the item's paths and strictly inside the step root. Server sources may not use command steps.
 
 - `inventory` and `plan` are read-only. Discovery may only call a tool in ways that do not write, update, start services or rotate logs.
 - Run tools only through `ctx.tools`: fixed argument lists, no shell, no caller input. Use `ctx.neutralCwd` as the working directory.

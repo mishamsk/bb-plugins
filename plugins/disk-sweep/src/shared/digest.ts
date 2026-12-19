@@ -11,9 +11,14 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
+/**
+ * Hash of everything the user approves: identity, title, effects, steps, measured paths, extra
+ * confirmation and fingerprint. `gain` is an estimate that drifts with cache growth or is missing
+ * when apply re-reads state without sizing, so it is left out.
+ */
 export function digestOperation(operation: DraftOperation | Operation): string {
-  const { digest: _digest, ...rest } = operation as Operation;
-  return createHash("sha256").update(canonicalJson(rest)).digest("hex");
+  const { digest: _digest, gain: _gain, ...reviewed } = operation as Operation;
+  return createHash("sha256").update(canonicalJson(reviewed)).digest("hex");
 }
 
 export function sealOperation(operation: DraftOperation): Operation {

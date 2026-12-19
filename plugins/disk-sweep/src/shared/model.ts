@@ -230,7 +230,7 @@ export const operationSchema = z.object({
   extraConfirm: z.string().nullable(),
   /** Module-chosen state that must be unchanged at apply (identities, versions, link sets). Not sizes that drift. */
   fingerprint: z.string(),
-  /** sha256 over everything above (src/shared/digest.ts). Apply re-plans and compares. */
+  /** sha256 over everything above except `gain` (src/shared/digest.ts). Apply re-plans and compares. */
   digest: z.string(),
 }).strict();
 export type Operation = z.infer<typeof operationSchema>;

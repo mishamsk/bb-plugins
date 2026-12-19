@@ -3,12 +3,12 @@
  * goes through `fakeTools`, which throws on any argv it was not scripted for, and every path lives
  * under a fresh temporary directory from `fixtureRoot`.
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SizeResult } from "../src/shared/contract.ts";
 import type { CommandSpec, ToolId, ToolStatus } from "../src/shared/model.ts";
-import type { HostContext, HostReads, ProcessInfo, RunOptions, RunResult, ServerContext, ToolEnv } from "../src/shared/source.ts";
+import type { HostContext, HostReads, ProcessInfo, RunOptions, RunResult, Runner, ServerContext, ToolEnv } from "../src/shared/source.ts";
 import type { ResolvedMachine } from "../src/shared/settings.ts";
 
 export const testMachine: ResolvedMachine = { machineId: "host-test", shell: "none", binaries: {}, disabled: [] };
@@ -92,4 +92,56 @@ export function fakeServerContext(overrides: Partial<Omit<ServerContext, "sdk">>
     log() {},
     ...rest,
   };
+}
+
+/**
+ * A `Runner` for host-service tests. It never starts a process: dust is answered by walking the
+ * fixture tree (apparent sizes), dysk and ps from the given values, and any other argv goes to
+ * `other` or throws. Every call is recorded.
+ */
+export function fixtureRunner(options: {
+  volume?: { mount: string; totalBytes: number; freeBytes: number };
+  processes?: string;
+  other?: (argv: readonly string[]) => Partial<{ exitCode: number; stdout: string; stderr: string }> | undefined;
+} = {}) {
+  const calls: string[][] = [];
+  async function tree(path: string, depth: number): Promise<{ size: string; name: string; children: unknown[] } & { bytes: number }> {
+    const info = await lstat(path);
+    if (!info.isDirectory()) return { size: `${info.size}B`, name: path, children: [], bytes: info.size };
+    let bytes = 0;
+    const children: { bytes: number }[] = [];
+    for (const name of (await readdir(path)).sort()) {
+      const child = await tree(join(path, name), depth - 1);
+      bytes += child.bytes;
+      children.push(child);
+    }
+    return { size: `${bytes}B`, name: path, children: depth > 0 ? children.map(({ bytes: _bytes, ...rest }) => rest as never) : [], bytes };
+  }
+  const runner: Runner = async argv => {
+    calls.push([...argv]);
+    const tool = argv[0]!.split("/").pop();
+    const done = (stdout: string) => ({ exitCode: 0, signal: null, timedOut: false, stdout, stderr: "" });
+    if (argv.includes("dust") || tool === "dust") {
+      const depth = Number(argv[argv.indexOf("-d") + 1] ?? 0);
+      const { bytes: _bytes, ...root } = await tree(argv.at(-1)!, depth);
+      return done(JSON.stringify(root));
+    }
+    if (argv.includes("dysk") || tool === "dysk") {
+      const volume = options.volume ?? { mount: "/fixture", totalBytes: 1_000_000_000, freeBytes: 400_000_000 };
+      return done(JSON.stringify([{ "mount-point": volume.mount, fs: "fixture", stats: { bsize: 1, blocks: volume.totalBytes, bfree: volume.freeBytes, bavail: volume.freeBytes } }]));
+    }
+    if (argv[0] === "/bin/ps") return done(options.processes ?? "");
+    const answer = options.other?.(argv);
+    if (answer) return { exitCode: 0, signal: null, timedOut: false, stdout: "", stderr: "", ...answer };
+    throw new Error(`Unexpected process in a test: ${argv.join(" ")}`);
+  };
+  return { runner, calls };
+}
+
+/** An executable placeholder file; tests never run it (the fixture runner answers instead). */
+export async function placeholderTool(dir: string, name: string) {
+  await mkdir(dir, { recursive: true });
+  const path = join(dir, name);
+  await writeFile(path, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  return path;
 }

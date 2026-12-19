@@ -5,7 +5,9 @@ description: Read a machine's disk report with the Disk Sweep plugin (bb disk-sw
 
 # Disk Sweep
 
-- `bb disk-sweep scan --machine <id-or-name>` scans one machine and prints its report: main volume, Trash and Time Machine snapshots (macOS), caches, old tool releases, bb worktrees and thread storage, and uncovered space. Add `--json` for the full report.
-- A scan is read-only, but it runs dust over caches and can take minutes; run it only when asked.
+- `bb disk-sweep scan --machine <id-or-name>` scans one machine and prints its report: main volume, Trash and purgeable local Time Machine snapshots (macOS), caches, old tool releases, bb worktrees and thread storage, and uncovered space. Add `--json` for the full report.
+- A scan is read-only, but it runs dust over caches and the home folder and can take minutes. Run it only when asked.
 - There is no cleanup command. Point the user to the Disk Sweep page to select items, review the dry run and confirm.
-- Per-machine settings (`bb plugin config disk-sweep`): `machines` JSON with `shell`, `binaries` (absolute path or fixed argv launcher) and `disabled` tools. Change them only when the user asks.
+- Snapshot size is a lower bound of space only those snapshots hold; never add it to free space.
+- If dust or dysk is missing, the scan stops and says so. Tools from mise may need a launcher in settings.
+- Per-machine settings (`bb plugin config disk-sweep`): `machines` JSON with `shell`, `binaries` (absolute path or fixed launcher list such as `["/path/to/mise","x","--","dust"]`) and `disabled` tools. Change them only when the user asks.

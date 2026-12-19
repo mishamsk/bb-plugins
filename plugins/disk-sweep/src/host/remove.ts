@@ -1,0 +1,69 @@
+/**
+ * The only deletion code in the plugin. Removes exact paths strictly inside a root, without
+ * following symlinks or crossing into another filesystem. A symlink is removed as a link.
+ */
+import { lstat, readdir, realpath, rm, unlink } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+
+const inside = (root: string, path: string) => {
+  const rel = relative(root, path);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel) && rel !== "..";
+};
+export const within = (root: string, path: string) => path === root || inside(root, path);
+
+/** True when `path` holds a different filesystem anywhere below it. */
+async function crossesDevice(path: string, device: number): Promise<boolean> {
+  const pending = [path];
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    let names: string[];
+    try { names = await readdir(current); } catch { continue; }
+    for (const name of names) {
+      const child = join(current, name);
+      let info;
+      try { info = await lstat(child); } catch { continue; }
+      if (info.isDirectory()) {
+        if (info.dev !== device) return true;
+        pending.push(child);
+      }
+    }
+  }
+  return false;
+}
+
+export type RemoveResult = { path: string; status: "removed" | "missing" | "refused" | "failed"; reason: string | null };
+
+export async function removeInside(root: string, paths: readonly string[]): Promise<RemoveResult[]> {
+  const refuseAll = (reason: string) => paths.map((path): RemoveResult => ({ path, status: "refused", reason }));
+  if (!isAbsolute(root) || resolve(root) !== root || root === sep) return refuseAll("The root is not a normalized absolute folder");
+  let realRoot: string, rootDevice: number;
+  try {
+    realRoot = await realpath(root);
+    const info = await lstat(realRoot);
+    if (!info.isDirectory()) return refuseAll("The root is not a folder");
+    rootDevice = info.dev;
+  } catch { return refuseAll("The root does not exist"); }
+  const results: RemoveResult[] = [];
+  for (const path of paths) {
+    if (!isAbsolute(path) || resolve(path) !== path || !inside(root, path)) { results.push({ path, status: "refused", reason: "Not strictly inside the root" }); continue; }
+    let target: string;
+    try { target = join(await realpath(dirname(path)), basename(path)); } catch { results.push({ path, status: "missing", reason: null }); continue; }
+    // A symlinked folder on the way must not lead outside the root.
+    if (!inside(realRoot, target)) { results.push({ path, status: "refused", reason: "Resolves outside the root" }); continue; }
+    try {
+      const info = await lstat(target);
+      if (info.dev !== rootDevice) { results.push({ path, status: "refused", reason: "On another filesystem" }); continue; }
+      if (info.isDirectory()) {
+        if (await crossesDevice(target, rootDevice)) { results.push({ path, status: "refused", reason: "Contains another mounted filesystem" }); continue; }
+        await rm(target, { recursive: true, force: false });
+      } else {
+        await unlink(target);
+      }
+      results.push({ path, status: "removed", reason: null });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      results.push(code === "ENOENT" ? { path, status: "missing", reason: null } : { path, status: "failed", reason: code ?? String(error) });
+    }
+  }
+  return results;
+}

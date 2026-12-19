@@ -46,12 +46,13 @@ export const hostContract = defineRpcContract({
   },
   /**
    * Read-only inventory of every host source plus volume, snapshots and uncovered space.
-   * `external` lists server-resolved paths (worktrees, thread storage) to size and count as inventoried.
+   * `external` lists server-resolved paths (worktrees, thread storage) to count as inventoried; the
+   * host sizes only entries without `bytes` (a server source that already measured sends them).
    */
   scan: {
     input: z.object({
       scanId: z.string(), machine,
-      external: z.array(z.object({ id: z.string(), path: z.string() }).strict()),
+      external: z.array(z.object({ id: z.string(), path: z.string(), bytes: z.number().int().nonnegative().nullable().optional() }).strict()),
     }).strict(),
     output: hostScanSchema,
     experimental_retryable: true,

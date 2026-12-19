@@ -1,0 +1,50 @@
+import type { Report } from "../shared/model.ts";
+
+/** Decimal GB with one decimal, the unit disk tools show. */
+export function gb(bytes: number | null): string {
+  return bytes === null ? "unknown" : `${(bytes / 1e9).toFixed(1)} GB`;
+}
+
+/** A bounded plain-text report for the CLI. */
+export function formatReport(report: Report, machineName: string): string {
+  const lines = [`Disk Sweep report for ${machineName} (${new Date(report.finishedAt).toISOString()})`];
+  if (report.volume) {
+    const volume = report.volume;
+    lines.push(`Volume ${volume.mount}: ${gb(volume.usedBytes)} used of ${gb(volume.totalBytes)}, ${gb(volume.availableBytes)} available`);
+  }
+  const snapshots = report.snapshots;
+  if (snapshots.state !== "not-applicable") {
+    lines.push(`Local Time Machine snapshots: ${snapshots.count ?? "unknown"}${snapshots.count ? `, holding at least ${gb(snapshots.privateBytes)}` : ""}`);
+  }
+  if (report.shell.message) lines.push(`Shell: ${report.shell.message}`);
+  const items = [...report.items].sort((left, right) => (right.allocatedBytes ?? -1) - (left.allocatedBytes ?? -1));
+  if (items.length > 0) {
+    lines.push("", "Largest items:");
+    for (const item of items.slice(0, 25)) lines.push(`  ${gb(item.allocatedBytes).padStart(10)}  ${item.label}${item.disabledReason ? ` (${item.disabledReason})` : ""}`);
+    if (items.length > 25) lines.push(`  … and ${items.length - 25} more`);
+  }
+  const uncovered = report.uncovered;
+  if (uncovered) {
+    lines.push("", `Uncovered: ${gb(uncovered.uncoveredBytes)} of ${gb(uncovered.usedBytes)} used is outside the items above`);
+    for (const entry of uncovered.largest) lines.push(`  ${gb(entry.bytes).padStart(10)}  ${entry.path}`);
+    for (const gap of uncovered.gaps) lines.push(`  not measured: ${gap.path} (${gap.reason})`);
+  }
+  const problems = [
+    ...report.sources.filter(source => source.state !== "ok" && source.state !== "disabled").map(source => `${source.source}: ${source.message ?? source.state}`),
+    ...report.errors,
+  ];
+  if (problems.length > 0) lines.push("", "Problems:", ...problems.map(problem => `  ${problem}`));
+  lines.push("", "Cleanup is available only from the Disk Sweep page.");
+  return lines.join("\n");
+}
+
+/** The report as JSON, dropping the smallest items when it would exceed the CLI output limit. */
+export function reportJson(report: Report, maxBytes: number): string {
+  const sorted = [...report.items].sort((left, right) => (right.allocatedBytes ?? -1) - (left.allocatedBytes ?? -1));
+  let count = sorted.length;
+  for (;;) {
+    const text = JSON.stringify({ ...report, items: sorted.slice(0, count), omittedItems: sorted.length - count }, null, 2);
+    if (Buffer.byteLength(text) <= maxBytes || count === 0) return text;
+    count = Math.floor(count * 0.8);
+  }
+}
