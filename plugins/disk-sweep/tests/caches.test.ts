@@ -4,7 +4,7 @@ import { mkdir, realpath, symlink, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { sealOperation } from "../src/shared/digest.ts";
-import type { FeatureId, Item, ToolId } from "../src/shared/model.ts";
+import { inInventory, type FeatureId, type Item, type ToolId } from "../src/shared/model.ts";
 import type { HostContext, ProcessInfo } from "../src/shared/source.ts";
 import { cachesSource } from "../src/sources/caches/index.ts";
 import { fakeHostContext, fakeTools, fixtureRoot, type ScriptedCall } from "./fakes.ts";
@@ -66,6 +66,7 @@ async function machine(root: string) {
       "==> This operation would free approximately 1MB of disk space.",
     ].join("\n")) },
     { tool: "mise", args: ["--version"], result: out("2026.1.2 macos-arm64 (2026-01-10)\n") },
+    { tool: "mise", args: ["prune", "--dry-run"], result: { stdout: "mise node@20.1.0 [dryrun] uninstall\n", stderr: "\x1b[1mmise\x1b[0m pruned configuration links /fake/stale/mise.toml\n" } },
     { tool: "mise", args: ["ls", "--prunable", "--json"], result: out(JSON.stringify({ node: [{ version: "20.1.0", install_path: at("mise", "node", "20.1.0") }] })) },
   ];
   return { at, goCache, brewPrefix, brewPreview, entries, script };
@@ -94,7 +95,7 @@ test("inventory resolves each cache through the tool environment and hides missi
   try {
     const root = await realpath(fixture.root);
     const { at, goCache, script } = await machine(root);
-    const { ctx, calls } = context(script, { disabled: ["brew"], missing: ["docker"], sizes: { [at("npm", "_cacache")]: 4096, [goCache]: 81920 } });
+    const { ctx, calls } = context(script, { disabled: ["brew"], missing: ["docker"], sizes: { [at("npm", "_cacache")]: 4096, [goCache]: 81920, [at("mise", "node", "20.1.0")]: 8192 } });
     const inventory = await cachesSource.inventory(ctx);
 
     assert.deepEqual(inventory.items.map(entry => entry.key), ["npm", "pnpm", "uv", "go", "mise"]);
@@ -117,7 +118,11 @@ test("inventory resolves each cache through the tool environment and hides missi
     assert.equal(go.allocatedBytes, 81920);
     assert.match(go.detail ?? "", /2 entries unused for 2\+ days/);
     assert.equal(go.gain.kind, "exact");
-    assert.deepEqual(item(inventory.items, "mise").paths, [at("mise", "node", "20.1.0")]);
+    const mise = item(inventory.items, "mise");
+    assert.deepEqual(mise.paths, [at("mise", "node", "20.1.0")]);
+    assert.deepEqual(mise.gain, { kind: "about", bytes: 8192 });
+    assert.equal(mise.actions[0]!.disabledReason, null);
+    assert.doesNotMatch(JSON.stringify(inventory), /dryrun|configuration links|stale/, "the saved report keeps no preview text");
   } finally { await fixture.cleanup(); }
 });
 
@@ -152,10 +157,13 @@ test("plans are exact, pinned to the discovered roots and versions, and unchange
     assert.equal(command("brew").env.HOMEBREW_CLEANUP_MAX_AGE_DAYS, "120");
     assert.deepEqual(calls.find(call => call.args.join(" ") === "cleanup --dry-run")!.options?.env, command("brew").env, "preview and cleanup use the same settings");
     assert.deepEqual(operations.get("brew")!.measurePaths, [...brewPreview].sort());
-    assert.deepEqual(command("mise").argv, ["/fake/bin/mise", "prune", "--tools", "--yes", "node"]);
+    assert.deepEqual(command("mise").argv, ["/fake/bin/mise", "prune", "--yes"]);
+    assert.match(operations.get("mise")!.effects, /mise prune --dry-run printed: mise node@20\.1\.0 \[dryrun\] uninstall · mise pruned configuration links \/fake\/stale\/mise\.toml\./);
+    assert.deepEqual(operations.get("mise")!.measurePaths, []);
     assert.deepEqual(operations.get("go")!.steps, [{ type: "remove", root: goCache, paths: [entries.oldFile, entries.oldDir] }]);
     assert.match(operations.get("npm")!.fingerprint, /version=11\.2\.0/);
     assert.ok(!calls.some(call => ["clean", "prune", "cleanup"].includes(call.args[0] ?? "") && !call.args.includes("--dry-run")), "planning ran a destructive command");
+    assert.ok(!calls.some(call => call.tool === "mise" && call.args.includes("--yes")), "planning ran mise prune");
 
     // Apply recheck: a scoped re-read, then plan again, must give the same digest.
     for (const [key, sealed] of operations) {
@@ -188,7 +196,7 @@ test("busy tools, moved caches, unsupported versions and unlisted targets are re
     ];
     const { ctx } = context(script, { missing: ["docker", "ccache"], processes });
     const { items } = await cachesSource.inventory(ctx);
-    const expected = { npm: "npm is in use: npm install (pid 11)", uv: "uv is in use: uv (pid 13)", mise: "mise is in use: a program from node@20.1.0 (pid 14)", brew: "Homebrew is in use: a program from an old Homebrew version (pid 15)" };
+    const expected = { npm: "npm is in use: npm install (pid 11)", uv: "uv is in use: uv (pid 13)", brew: "Homebrew is in use: a program from an old Homebrew version (pid 15)" };
     for (const [key, reason] of Object.entries(expected)) {
       const result = await cachesSource.plan(ctx, { item: item(items, key), actionId: item(items, key).actions[0]!.id });
       assert.ok(!result.ok && result.refusal.status === "busy", key);
@@ -196,6 +204,7 @@ test("busy tools, moved caches, unsupported versions and unlisted targets are re
       assert.equal(item(items, key).disabledReason, reason);
     }
     assert.equal(item(items, "pnpm").disabledReason, null);
+    assert.equal(item(items, "mise").disabledReason, null, "mise keeps versions in use by its own rules");
 
     const moved = { ...item(items, "pnpm"), paths: [at("elsewhere", "v11")] };
     const changed = await cachesSource.plan(ctx, { item: moved, actionId: "prune" });
@@ -204,16 +213,6 @@ test("busy tools, moved caches, unsupported versions and unlisted targets are re
     // A failing query keeps its output out of the saved report.
     const failing = await cachesSource.inventory(context(answer(script, { tool: "uv", args: ["cache", "dir"], result: { exitCode: 2, stderr: "token=secret at /private/x" } }), { missing: ["docker", "ccache"] }).ctx);
     assert.equal(failing.tools.find(status => status.tool === "uv")!.message, "uv cache dir failed (exit 2)");
-
-    // mise would prune every listed version, so one the review cannot show blocks the action.
-    const linked = context(answer(script, { tool: "mise", args: ["ls", "--prunable", "--json"], result: out(JSON.stringify({
-      node: [{ version: "20.1.0", install_path: at("mise", "node", "20.1.0") }],
-      python: [{ version: "3.12", install_path: at("mise", "python", "3.12"), symlinked_to: at("mise", "python", "3.12.1") }],
-    })) }), { missing: ["docker", "ccache"] }).ctx;
-    const mise = item((await cachesSource.inventory(linked)).items, "mise");
-    assert.match(mise.actions[0]!.disabledReason ?? "", /1 unused version without a plain install folder/);
-    const refused = await cachesSource.plan(linked, { item: mise, actionId: "prune" });
-    assert.ok(!refused.ok && refused.refusal.status === "unavailable");
 
     await mkdir(at("ccache"));
     const oldCcache = context(answer(script,
@@ -281,8 +280,7 @@ test("brew's pruned folders are reviewed, unlisted downloads are disclosed, and 
     const withPrune = answer(script, { tool: "brew", args: ["cleanup", "--dry-run"], result: out([
       `Would remove: ${brewPreview[0]} (3 files, 12KB)`, `Would prune 12 files from: ${pruned}`,
     ].join("\n")) });
-    const processes: ProcessInfo[] = [{ pid: 21, ppid: 1, user: "dev", command: "node", args: `${at("mise", "node", "20.1.0")}/bin/node server.js` }];
-    const { ctx } = context(withPrune, { missing: ["docker", "ccache"], processes });
+    const { ctx } = context(withPrune, { missing: ["docker", "ccache"] });
     const { items } = await cachesSource.inventory(ctx);
     const brew = item(items, "brew");
     assert.deepEqual(brew.paths, [brewPreview[0], pruned].sort());
@@ -293,7 +291,86 @@ test("brew's pruned folders are reviewed, unlisted downloads are disclosed, and 
     assert.equal(planned.operation.gain.kind, "upTo");
     const plain = await cachesSource.plan(context(script, { missing: ["docker", "ccache"] }).ctx, { item: item((await cachesSource.inventory(context(script, { missing: ["docker", "ccache"] }).ctx)).items, "brew"), actionId: "cleanup" });
     assert.ok(plain.ok && plain.operation.fingerprint !== planned.operation.fingerprint, "a pruned folder changes what was reviewed");
-    // A Node from an install folder whose path has a space still keeps mise busy.
-    assert.equal(item(items, "mise").disabledReason, "mise is in use: a program from node@20.1.0 (pid 21)");
+    // A program from an old keg whose path has a space still keeps Homebrew busy.
+    const processes: ProcessInfo[] = [{ pid: 21, ppid: 1, user: "dev", command: "tool", args: `${brewPreview[0]}/bin/tool --serve` }];
+    const busy = item((await cachesSource.inventory(context(withPrune, { missing: ["docker", "ccache"], processes }).ctx)).items, "brew");
+    assert.equal(busy.disabledReason, "Homebrew is in use: a program from an old Homebrew version (pid 21)");
   } finally { await fixture.cleanup(); }
+});
+
+const miseOnly = (calls: ScriptedCall[], sizes?: Record<string, number>) => context(calls, { missing: ["npm", "pnpm", "uv", "ccache", "go", "docker", "brew"], sizes });
+const miseCalls = (dryRun: ScriptedCall["result"], prunable?: ScriptedCall["result"]): ScriptedCall[] => [
+  { tool: "mise", args: ["--version"], result: out("2026.1.2 macos-arm64 (2026-01-10)\n") },
+  { tool: "mise", args: ["prune", "--dry-run"], result: dryRun },
+  ...(prunable ? [{ tool: "mise" as const, args: ["ls", "--prunable", "--json"], result: prunable }] : []),
+];
+
+test("mise prune is offered whenever mise previews something, sized only from ordinary install folders", async () => {
+  const fixture = await fixtureRoot();
+  try {
+    const root = await realpath(fixture.root);
+    const versions = Array.from({ length: 20 }, (_, index) => `22.${index}.0`);
+    for (const version of versions.slice(1)) await mkdir(join(root, "node", version), { recursive: true });
+    await mkdir(join(root, "node", "22.0.0-target"));
+    await symlink(join(root, "node", "22.0.0-target"), join(root, "node", "22.0.0"));
+    const listing = out(JSON.stringify({ node: versions.map((version, index) => ({
+      version, install_path: join(root, "node", version), ...(index === 0 ? { symlinked_to: join(root, "node", "22.0.0-target") } : {}),
+    })) }));
+    const preview = { stdout: "mise node@22.1.0 [dryrun] uninstall\nmise node@22.0.0 [dryrun] uninstall\n", stderr: "\r⠋\r\x1b[2Kmise pruned configuration links /fake/stale\n\n" };
+    const reordered = { stdout: "mise node@22.0.0 [dryrun] uninstall\n", stderr: "mise pruned configuration links /fake/stale\nmise node@22.1.0 [dryrun] uninstall\n" };
+
+    // 1 linked version of 20: still offered; the 19 ordinary folders size the row, the link and its target are not measured.
+    const { ctx, calls } = miseOnly(miseCalls(preview, listing), Object.fromEntries(versions.map(version => [join(root, "node", version), 4096])));
+    const [mise] = (await cachesSource.inventory(ctx)).items;
+    assert.ok(mise);
+    assert.equal(mise.paths.length, 19);
+    assert.deepEqual(mise.gain, { kind: "about", bytes: 19 * 4096 });
+    assert.ok(!mise.paths.some(path => path.endsWith("22.0.0") || path.endsWith("-target")));
+    assert.equal(mise.actions[0]!.disabledReason, null);
+    assert.match(mise.notes.join(" "), /forgets tracked, trusted and ignored config records/);
+    const planned = await cachesSource.plan(ctx, { item: mise, actionId: "prune" });
+    assert.ok(planned.ok);
+    const sealed = sealOperation(planned.operation);
+    assert.match(sealed.effects, /printed: mise node@22\.0\.0 \[dryrun\] uninstall · mise node@22\.1\.0 \[dryrun\] uninstall · mise pruned configuration links \/fake\/stale\./);
+    assert.ok(calls.every(call => call.args.join(" ") !== "prune --yes"), "no prune ran");
+
+    // The recheck sees the same preview in another order, and no listing at all: same digest, nothing blocks.
+    const recheck = miseOnly(miseCalls(reordered, { exitCode: 1, stderr: "boom" })).ctx;
+    const fresh = (await cachesSource.inventory(recheck, { keys: ["mise"] })).items[0]!;
+    assert.deepEqual(fresh.paths, []);
+    assert.equal(fresh.gain.kind, "unknown");
+    const again = await cachesSource.plan(recheck, { item: fresh, actionId: "prune" });
+    assert.ok(again.ok);
+    assert.equal(sealOperation(again.operation).digest, sealed.digest);
+
+    // No ordinary install folders (linked, missing or zero-size): offered with no estimate, or a zero one.
+    const linkedOnly = out(JSON.stringify({ node: [{ version: "22.0.0", install_path: join(root, "node", "22.0.0"), symlinked_to: join(root, "node", "22.0.0-target") }, { version: "9", install_path: join(root, "gone") }] }));
+    const noPlain = (await cachesSource.inventory(miseOnly(miseCalls(preview, linkedOnly)).ctx)).items[0]!;
+    assert.deepEqual(noPlain.paths, []);
+    assert.equal(noPlain.actions[0]!.disabledReason, null);
+    const zero = (await cachesSource.inventory(miseOnly(miseCalls(preview, listing), Object.fromEntries(versions.map(version => [join(root, "node", version), 0]))).ctx)).items[0]!;
+    assert.ok(inInventory(zero), "a zero-byte estimate does not hide the row");
+    assert.deepEqual([zero.paths, zero.allocatedBytes, zero.gain.kind], [[], null, "unknown"]);
+    assert.equal(zero.actions[0]!.disabledReason, null);
+  } finally { await fixture.cleanup(); }
+});
+
+test("mise is hidden when it previews nothing, and a failing preview keeps its output out of the report", async () => {
+  const empty = await cachesSource.inventory(miseOnly(miseCalls({ stdout: "", stderr: "\n" }, out("{}"))).ctx);
+  assert.equal(empty.items.length, 0);
+  assert.match(empty.tools.find(status => status.tool === "mise")!.message ?? "", /lists nothing to prune/);
+
+  const failing = miseOnly(miseCalls({ exitCode: 1, stderr: "token=secret at /private/x" }));
+  const report = await cachesSource.inventory(failing.ctx);
+  assert.equal(report.items.length, 0);
+  assert.equal(report.tools.find(status => status.tool === "mise")!.message, "mise prune --dry-run failed (exit 1)");
+  assert.doesNotMatch(JSON.stringify(report), /secret|private/);
+  const item: Item = { id: "caches:mise", source: "caches", key: "mise", group: "mise", label: "mise prune", detail: null, paths: [], allocatedBytes: null,
+    gain: { kind: "unknown", bytes: null }, provenance: [], actions: [], disabledReason: null, threads: [], notes: [] };
+  const refused = await cachesSource.plan(failing.ctx, { item, actionId: "prune" });
+  assert.ok(!refused.ok && refused.refusal.status === "unavailable");
+  assert.doesNotMatch(refused.refusal.reason, /secret/);
+
+  const timedOut = await cachesSource.inventory(miseOnly(miseCalls({ timedOut: true, exitCode: null, signal: "SIGTERM" })).ctx);
+  assert.equal(timedOut.tools.find(status => status.tool === "mise")!.message, "mise prune --dry-run timed out");
 });

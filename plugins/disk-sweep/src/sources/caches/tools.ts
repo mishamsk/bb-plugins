@@ -5,7 +5,7 @@
  * discovered location, and each fingerprint binds the tool version that answered.
  */
 import { createHash } from "node:crypto";
-import { readdir, stat } from "node:fs/promises";
+import { lstat, readdir, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { Estimate, ToolId, ToolStatus } from "../../shared/model.ts";
 import type { HostContext, ProcessInfo } from "../../shared/source.ts";
@@ -22,6 +22,8 @@ export type Found = {
   detail: string | null;
   /** Paths the row covers; sized for the row and compared at plan time to catch a moved cache. */
   paths: string[];
+  /** `paths` only size the row (mise): a different list at plan time is not a change. */
+  sizeOnly?: boolean;
   provenance: string[];
   notes: string[];
   /** Row estimate from the measured allocated bytes of `paths` (null when not measured). */
@@ -442,50 +444,100 @@ const brew: Adapter = {
 
 // ── mise ──────────────────────────────────────────────────────────────────────────────────────
 
+/*
+ * mise decides everything: the review is `mise prune --dry-run`, the apply is `mise prune --yes`,
+ * both with no tool or config filter, from the neutral folder and the same environment. Disk Sweep
+ * does not turn the preview into targets, filter candidates, or add process or symlink rules of its
+ * own. `mise ls --prunable --json` only sizes the row from ordinary install folders; when it fails
+ * or lists nothing measurable the row has no estimate, and the action is still offered.
+ */
+
 type MiseVersion = { version?: string; install_path?: string; symlinked_to?: string | null };
-const miseWrites = new Set(["install", "i", "upgrade", "up", "use", "u", "uninstall", "rm", "remove", "prune", "self-update", "sync", "reshim"]);
+const miseEnv = { NO_COLOR: "1" };
+/** Preview lines shown in the review; the fingerprint covers all of them. */
+const misePreviewShown = 200;
+
+const ansi = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+
+/**
+ * mise's preview as a stable set of lines: color codes and redrawn progress dropped, blank and
+ * glyph-only lines removed, duplicates folded and sorted, so a reordered but otherwise equal
+ * preview reviews and rechecks the same. Kept only in the operation, never on the saved item.
+ */
+function misePreview(stdout: string, stderr: string) {
+  const lines = `${stdout}\n${stderr}`.replace(ansi, "").split("\n")
+    .map(line => (line.split("\r").at(-1) ?? "").replace(/\s+/g, " ").trim())
+    .filter(line => /[\p{L}\p{N}]/u.test(line));
+  return [...new Set(lines)].sort();
+}
+
+/** Ordinary install folders from `mise ls --prunable`, for the size estimate only. Never throws. */
+async function misePrunable(ctx: HostContext) {
+  try {
+    const listed = parseJson<Record<string, MiseVersion[]>>(await query(ctx, "mise", ["ls", "--prunable", "--json"], miseEnv), "mise ls --prunable");
+    const all = Object.entries(listed ?? {}).flatMap(([tool, entries]) => (Array.isArray(entries) ? entries : []).map(entry => ({ tool, entry })));
+    const names = all.map(({ tool, entry }) => `${tool}@${entry.version ?? "?"}`).sort();
+    const paths: string[] = [];
+    for (const { entry } of all) {
+      const path = entry.install_path;
+      if (entry.symlinked_to || !path?.startsWith("/")) continue;
+      const stats = await lstat(path).catch(() => null);
+      if (stats?.isDirectory()) paths.push(path);
+    }
+    return { names, paths: [...new Set(paths)].sort() };
+  } catch {
+    return null;
+  }
+}
 
 const mise: Adapter = {
   tool: "mise",
   async discover(ctx, status) {
     // `mise --version` with no other argument prints and exits, without the update check `mise version` does.
     const toolVersion = await versionOf(ctx, "mise", ["--version"], /^(\d{4}\.\d+\.\d+)/m);
-    // The same list `mise prune` uses (both call mise's prunable_tools).
-    const listed = parseJson<Record<string, MiseVersion[]>>(await query(ctx, "mise", ["ls", "--prunable", "--json"]), "mise ls --prunable");
-    const all = Object.entries(listed).flatMap(([tool, entries]) => (Array.isArray(entries) ? entries : []).map(entry => ({ tool, entry })));
-    if (!all.length) return { absent: "No unused mise tool versions" };
-    const shown = all.filter(({ entry }) => entry.version && entry.install_path?.startsWith("/") && !entry.symlinked_to)
-      .map(({ tool, entry }) => ({ tool, name: `${tool}@${entry.version}`, path: entry.install_path! }))
-      .sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
-    // Fail closed: mise would prune every listed version, so the review must show every one.
-    const unrepresentable = all.length - shown.length;
-    const names = shown.map(version => version.name);
-    const paths = shown.map(version => version.path);
-    const tools = [...new Set(all.map(({ tool }) => tool))].sort();
+    const run = await ctx.tools.run("mise", ["prune", "--dry-run"], { cwd: ctx.neutralCwd, env: miseEnv, timeoutMs: minutes(1), maxOutputBytes: 4 << 20 });
+    // The preview's own text can name private paths: only the exit status reaches the saved report.
+    if (run.timedOut) throw new ToolError("mise prune --dry-run timed out");
+    if (run.exitCode !== 0) throw new ToolError(`mise prune --dry-run failed (exit ${run.exitCode ?? run.signal})`);
+    const preview = misePreview(run.stdout, run.stderr);
+    const listed = await misePrunable(ctx);
+    if (!preview.length && !listed?.names.length) return { absent: "mise prune --dry-run lists nothing to prune" };
+    const names = listed?.names ?? [];
+    const shown = preview.slice(0, misePreviewShown);
+    const more = preview.length - shown.length;
     return {
-      label: "mise unused tool versions",
-      detail: names.join(", ") || `${all.length} versions`,
-      paths,
-      provenance: [via(ctx, status, toolVersion, "mise ls --prunable", `${all.length} versions`)],
-      notes: ["Versions any tracked config requests, and versions a running process uses, stay."],
+      label: "mise prune",
+      detail: names.length
+        ? `${names.length} unused version${names.length === 1 ? "" : "s"}: ${names.slice(0, 8).join(", ")}${names.length > 8 ? ` and ${names.length - 8} more` : ""}`
+        : "Unused tool versions and stale config records, as mise prune decides",
+      paths: listed?.paths ?? [],
+      sizeOnly: true,
+      provenance: [
+        via(ctx, status, toolVersion, "mise prune --dry-run", `${preview.length} preview line${preview.length === 1 ? "" : "s"}`),
+        listed ? `mise ls --prunable → ${names.length} versions, ${listed.paths.length} ordinary install folders sized` : "mise ls --prunable did not answer: no size estimate",
+      ],
+      notes: [
+        "mise prune also forgets tracked, trusted and ignored config records whose files no longer exist.",
+        "The estimate counts only ordinary install folders; linked versions and caches mise removes too are not measured.",
+      ],
       gain: sized("about"),
-      action: { id: "prune", label: "Prune unused versions" },
-      blocked: unrepresentable
-        ? `mise lists ${unrepresentable} unused version${unrepresentable === 1 ? "" : "s"} without a plain install folder (a symlink or missing path); prune it with mise directly`
-        : null,
-      busy: processes => busyReason("mise", [
-        ...naming(invocations(processes, ["mise"]), miseWrites),
-        ...usingPaths(processes, shown.map(version => ({ path: version.path, label: version.name }))),
-      ]),
+      action: { id: "prune", label: "Run mise prune" },
+      blocked: null,
+      busy: () => null,
       operation: {
-        title: "Prune unused mise tool versions",
-        effects: `Runs mise prune --tools for ${tools.join(", ")}, which uninstalls ${names.join(", ")}: versions no tracked config file requests. `
-          + "mise also removes each version's cache folder, may run a tool plugin's uninstall hooks, and keeps any version a running process uses. "
-          + "A project that needs a removed version installs it again with mise install. Config tracking is unchanged.",
-        step: { type: "command", args: ["prune", "--tools", "--yes", ...tools], env: {}, timeoutMs: minutes(10) },
+        title: "Run mise prune",
+        effects: "Runs mise prune --yes with no filters, from an empty folder. mise alone decides what goes: "
+          + "it uninstalls every tool version no tracked config requests (linked versions included, with their caches; a tool plugin may run uninstall hooks), "
+          + "and it forgets tracked, trusted and ignored config records whose files no longer exist. "
+          + "A project that needs a removed version installs it again with mise install. "
+          + (preview.length
+            ? `mise prune --dry-run printed: ${shown.join(" · ")}${more ? ` · and ${more} more lines` : ""}.`
+            : "mise prune --dry-run printed nothing."),
+        step: { type: "command", args: ["prune", "--yes"], env: miseEnv, timeoutMs: minutes(10) },
         gain: { kind: "about", bytes: null },
-        measurePaths: paths,
-        fingerprint: { version: toolVersion, versions: names.join(" "), paths: hash(paths) },
+        // Not the sized folders: a size-only listing must not change what was reviewed.
+        measurePaths: [],
+        fingerprint: { version: toolVersion, preview: hash(preview) },
       },
     };
   },

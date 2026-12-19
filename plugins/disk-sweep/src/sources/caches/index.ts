@@ -55,7 +55,10 @@ export const cachesSource: HostSource = {
     const sizes = scope || !present.length ? new Map() : await ctx.size([...new Set(present.flatMap(result => result.found.paths))]);
     const items = present.map(({ adapter, found }): Item => {
       const measured = found.paths.map(path => sizes.get(path)?.bytes ?? null);
-      const allocated = found.paths.length && measured.every(bytes => bytes !== null) ? measured.reduce((sum: number, bytes) => sum + (bytes ?? 0), 0) : null;
+      let allocated = found.paths.length && measured.every(bytes => bytes !== null) ? measured.reduce((sum: number, bytes) => sum + (bytes ?? 0), 0) : null;
+      let paths = found.paths;
+      // Size-only paths that measure to nothing must not hide the row (a zero-byte row is dropped) or be measured again.
+      if (found.sizeOnly && !scope && !(allocated && allocated > 0)) [paths, allocated] = [[], null];
       return {
         id: itemId("caches", adapter.tool),
         source: "caches",
@@ -63,7 +66,7 @@ export const cachesSource: HostSource = {
         group: adapter.tool,
         label: found.label,
         detail: found.detail,
-        paths: found.paths,
+        paths,
         allocatedBytes: allocated,
         gain: found.gain(allocated),
         provenance: found.provenance,
@@ -94,7 +97,7 @@ export const cachesSource: HostSource = {
     const { status, found, error } = await discover(ctx, adapter);
     if (!found) return refuse("unavailable", error ?? status.message ?? `${adapter.tool} is ${status.state}`);
     if (found.action.id !== actionId) return refuse("unsupported", `Unknown action ${actionId}`);
-    if (item.paths.length && [...item.paths].sort().join("\n") !== [...found.paths].sort().join("\n")) {
+    if (!found.sizeOnly && item.paths.length && [...item.paths].sort().join("\n") !== [...found.paths].sort().join("\n")) {
       return refuse("changed", `${found.label} changed since the scan: now ${found.paths.join(", ") || "no paths"}`);
     }
     if (found.blocked) return refuse("unavailable", found.blocked);
