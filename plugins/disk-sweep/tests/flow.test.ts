@@ -102,7 +102,7 @@ function storageSource(root: string, executed: string[]): ServerSource {
   };
 }
 
-type SetupOptions = { beforeDust?: (path: string) => void | Promise<void>; deny?: string[]; withoutDust?: boolean; beforePlan?: () => Promise<void> };
+type SetupOptions = { mise?: (args: string) => string; beforeDust?: (path: string) => void | Promise<void>; deny?: string[]; withoutDust?: boolean; beforePlan?: () => Promise<void> };
 
 async function setup(t: TestContext, options: SetupOptions = {}) {
   const { root: raw, cleanup } = await fixtureRoot();
@@ -123,17 +123,18 @@ async function setup(t: TestContext, options: SetupOptions = {}) {
   await writeFile(join(home, "media/video"), "m".repeat(5000));
   const tools = join(root, "tools");
   const binaries = { dust: [await placeholderTool(tools, "dust")], dysk: [await placeholderTool(tools, "dysk")], npm: [await placeholderTool(tools, "npm")] };
+  const mise = options.mise ? await placeholderTool(tools, "mise") : null;
   const fixture = fixtureRunner({
     volume: { mount: "/fixture", totalBytes: 100_000, freeBytes: 40_000 }, beforeDust: path => options.beforeDust?.(path), deny: options.deny,
-    other: argv => argv[0] === binaries.npm[0] ? { stdout: "cleaned" } : undefined,
+    other: argv => argv[0] === mise ? { stdout: options.mise!(argv.slice(1).join(" ")) } : argv[0] === binaries.npm[0] ? { stdout: "cleaned" } : undefined,
   });
   const hostDeps = {
-    runner: fixture.runner, sources: [releasesSource(releases), cacheSource], dataDir: join(root, "plugin-data"), home, platform: "linux" as const,
+    runner: fixture.runner, sources: [releasesSource(releases), mise ? cachesSource : cacheSource], dataDir: join(root, "plugin-data"), home, platform: "linux" as const,
     workerEnv: { PATH: "" }, loginShell: null, now: () => clock.now,
   };
   const clock = { now: Date.UTC(2026, 0, 15) };
   const hosts = { current: new HostService(hostDeps) };
-  const machines = JSON.stringify({ "*": { shell: "none", binaries: options.withoutDust ? { dysk: binaries.dysk, npm: binaries.npm } : binaries } });
+  const machines = JSON.stringify({ "*": { shell: "none", binaries: mise ? { dust: binaries.dust, dysk: binaries.dysk, mise: [mise] } : options.withoutDust ? { dysk: binaries.dysk, npm: binaries.npm } : binaries } });
   const callHost = async ({ method, input, signal }: { method: string; input: unknown; signal?: AbortSignal }) => {
     if (method === "plan") await options.beforePlan?.();
     const spec = hostContract[method as keyof typeof hostContract];
@@ -551,6 +552,41 @@ test("an empty release in a saved report cannot be reviewed or listed by the CLI
   assert.ok(!JSON.parse(reportJson(report, 100_000)).items.some((row: Item) => row.id === empty.id));
   await assert.rejects(restored.dryRun("host-fixture", report.scanId, [{ itemId: empty.id, actionId: "remove" }], me), /empty item/);
   assert.equal((await restored.state("host-fixture")).plan, null);
+});
+
+test("a held mise review runs native prune once even when linked tools, sizes and preview change", async t => {
+  let listing = {};
+  let preview = "mise node@18 [dryrun] uninstall\r\n  stale /fixture/two  spaces\r\n";
+  const { home, clock, service, fixture } = await setup(t, { mise: args => {
+    switch (args) {
+      case "--version": return "2026.1.0";
+      case "ls --prunable --json": return JSON.stringify(listing);
+      case "prune --dry-run": return preview;
+      case "prune --yes": return "pruned";
+      default: throw new Error("Unexpected mise arguments " + args);
+    }
+  } });
+  const install = join(home, "node");
+  const link = join(home, "linked");
+  await mkdir(install);
+  await writeFile(join(install, "binary"), "old");
+  await symlink(install, link);
+  listing = { node: [{ version: "18", install_path: install }] };
+  const report = await service.scanNow("fixture-box");
+  const item = report.items.find(row => row.id === "caches:mise")!;
+  assert.equal(item.allocatedBytes, 3);
+  const plan = await service.dryRun(report.machineId, report.scanId, [{ itemId: item.id, actionId: "prune" }], me);
+  assert.deepEqual(plan.refused, []);
+  assert.ok(plan.operations[0]!.effects.includes("  stale /fixture/two  spaces\nmise node@18 [dryrun] uninstall"));
+  clock.now += 7 * day;
+  await writeFile(join(install, "binary"), "different size");
+  listing = { node: [{ version: "22", install_path: link, symlinked_to: install }] };
+  preview = "mise node@22 [dryrun] uninstall";
+  const held = (await service.state(report.machineId)).plan!;
+  assert.deepEqual(held, plan);
+  const run = await (await service.beginApply({ machineId: report.machineId, token: held.token, confirmCount: 1, acknowledged: [] }, me)).done;
+  assert.deepEqual(run.outcomes.map(result => result.status), ["done"]);
+  assert.deepEqual(fixture.calls.filter(argv => argv.includes("--yes")).map(argv => argv.slice(1)), [["prune", "--yes"]]);
 });
 
 test("delayed Go trim removes only unchanged reviewed entries, even after reused entries age again", async t => {

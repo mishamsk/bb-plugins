@@ -2,8 +2,9 @@
 
 ## 0.2.0
 
+- Scan again after upgrading to refresh the actions in older reports.
 - Review and apply on a dedicated screen, then follow progress and results. Back keeps your selections. Long paths, warnings and commands wrap on narrow screens.
-- Resume a held dry run without a countdown. Confirmation still applies once and changed or busy targets are skipped.
+- Resume a held dry run without a countdown. Confirmation still applies once and changed commands and targets are skipped. Go trim skips missing, replaced or reused entries.
 - Mark unverified VS Code releases as risky and require individual selection and extra confirmation.
 - Show native mise prune output on separate lines and apply with `mise prune --yes`.
 

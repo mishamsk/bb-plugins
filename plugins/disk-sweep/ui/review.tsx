@@ -96,7 +96,7 @@ export function PlanReview({ view, report, machineId, machine, busy, error, onAp
       <div className="space-y-1">
         <Eyebrow>Dry run · nothing has changed yet</Eyebrow>
         <h2 tabIndex={-1} id="disk-sweep-plan" className="text-lg font-semibold text-foreground">Review and apply · {plan.operations.length} operation{plan.operations.length === 1 ? "" : "s"}</h2>
-        <p className="text-xs text-muted-foreground">On <span className="font-medium text-foreground">{target}</span>. The steps Apply runs after rechecking each item; changed or busy items are skipped. Tool commands and bb actions decide their own details, as each operation describes.</p>
+        <p className="text-xs text-muted-foreground">On <span className="font-medium text-foreground">{target}</span>. Apply rechecks each item and skips changed commands or targets. Native cache tools choose candidates when they run.</p>
       </div>
       <div className="space-y-1">
         <Button variant="outline" disabled={busy} onClick={onDiscard}>Back to selection</Button>
@@ -217,7 +217,7 @@ export function ConfirmDialog({ confirmation, target, busy, onCancel, onConfirm 
     <DialogContent className={cn("max-h-[85vh] min-w-0 grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-lg", wrapAnywhere)}>
       <DialogHeader>
         <DialogTitle>Apply {count} on {target}?</DialogTitle>
-        <DialogDescription>Each one is checked again first; changed or busy items are skipped. Removed files do not go to the Trash.</DialogDescription>
+        <DialogDescription>Each operation is checked again. Native cache tools may prune different candidates than shown. Removed files do not go to the Trash.</DialogDescription>
       </DialogHeader>
       <p className="text-xs text-muted-foreground">Machine <span className="font-mono text-foreground">{confirmation.machineId}</span> · dry run <span className="font-mono text-foreground">{confirmation.token.slice(0, 12)}</span></p>
       <ol className="space-y-1 text-sm">

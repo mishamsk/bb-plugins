@@ -37,7 +37,8 @@ export function DiskSweepPage() {
   const [busy, setBusy] = useState<null | "scan" | "dryRun" | "apply" | "discard">(null);
   const [actionError, setActionError] = useState<{ kind: "scan" | "dryRun" | "apply" | "discard"; text: string } | null>(null);
   const [choices, setSelection] = useState<SelectionMap>(new Map());
-  const selection = useMemo(() => reconcileSelection(choices, state?.report ?? null), [choices, state?.report]);
+  // Refusals can refer to rows no longer in inventory. Reconcile only when editing again.
+  const selection = useMemo(() => state?.plan ? choices : reconcileSelection(choices, state?.report ?? null), [choices, state?.plan, state?.report]);
   // Titles of the operations sent to Apply, for the outcome once the server drops the plan.
   const [applied, setApplied] = useState<Map<string, Operation>>(new Map());
   const [hiddenRun, setHiddenRun] = useState<string | null>(null);
@@ -79,6 +80,7 @@ export function DiskSweepPage() {
   useLayoutEffect(() => { setSelection(new Map()); }, [scanId]);
   useLayoutEffect(() => {
     if (state?.plan) setSelection(current => adoptPlanSelection(current, state.plan, state.report, machineId));
+    else setSelection(current => reconcileSelection(current, state?.report ?? null));
   }, [machineId, scanId, token]);
 
   const now = useNow(active);

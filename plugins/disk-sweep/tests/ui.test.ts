@@ -106,7 +106,7 @@ test("a held plan restores operations and refusals on return and still requires 
   const cache = item("caches", "npm");
   const scan = report([cache, item("versions", "zed-1")]);
   const plan: ReviewedPlan = {
-    token: "token-1", machineId: "machine-a", scanId: "scan-1", createdAt: 0, expiresAt: 300_000,
+    token: "token-1", machineId: "machine-a", scanId: "scan-1", createdAt: 0,
     operations: [{ id: "caches:npm#remove", itemId: "caches:npm", source: "caches", actionId: "remove", title: "Clean npm", effects: "Removes the cache.",
       steps: [{ type: "remove", root: "/fixture/caches", paths: ["/fixture/caches/npm"] }], gain: { kind: "exact", bytes: 1000 },
       measurePaths: ["/fixture/caches/npm"], extraConfirm: "Sure?", fingerprint: "f", digest: "d" }],

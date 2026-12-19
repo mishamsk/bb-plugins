@@ -258,15 +258,13 @@ export const totalsSchema = z.object({
 
 /**
  * A dry run the server holds in memory: single use, bound to one machine, scan and user, kept until
- * applied, discarded, replaced or a new scan starts. `expiresAt` is always `Number.MAX_SAFE_INTEGER`
- * (no time limit) and kept only for pages that still read it.
+ * applied, discarded, replaced or a new scan starts.
  */
 export const reviewedPlanSchema = z.object({
   token: z.string(),
   machineId: z.string(),
   scanId: z.string(),
   createdAt: z.number(),
-  expiresAt: z.number(),
   operations: z.array(operationSchema),
   refused: z.array(refusalSchema),
   totals: totalsSchema,

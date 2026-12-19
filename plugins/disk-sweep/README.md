@@ -4,13 +4,15 @@ Manual disk review for one bb machine (persistent machines only). Pick a machine
 
 Fold sections or individual groups to keep their counts and controls in view. Select all eligible items across the inventory, within a section, or for one tool. Measured empty items are hidden. Unknown sizes and items with zero estimated gain stay visible.
 
+**Upgrading to 0.2.0** — Run a fresh scan before choosing actions. Saved reports retain the actions offered by the older version and may omit native mise prune or unverified VS Code releases.
+
 ## What it shows
 
 - **Main volume:** capacity, used and available bytes of the filesystem holding your home folder, from dysk.
 - **Trash:** its size, report only. On macOS, reading it needs Full Disk Access for bb; without it the row says so.
 - **Local Time Machine snapshots (macOS):** how many snapshots macOS can purge, and the space only they hold. See [Snapshots](#snapshots).
 - **Caches:** npm, pnpm, uv, ccache, Go build cache, local Docker build cache, Homebrew and mise, each through the tool's own cleanup where one exists. Tools missing on the machine, or turned off in settings, are not shown.
-- **Old tool releases:** Codex, VS Code server and Zed server releases that are not current.
+- **Old tool releases:** Codex, VS Code CLI and server, and Zed server releases. Unverified VS Code builds carry a risk warning.
 - **bb worktrees and thread storage:** with every linked thread and its archive state, and worktrees gt Worktrees kept for a manual decision.
 - **Uncovered space:** used space no row accounts for, with the largest folders in your home folder that no row covers.
 
@@ -18,8 +20,8 @@ Fold sections or individual groups to keep their counts and controls in view. Se
 
 1. **Scan** (read-only). Disk Sweep asks each tool on the chosen machine where its data lives, using that machine's shell environment, and measures the paths with dust.
 2. **Dry run** opens **Review and apply** for the selected machine. Check each operation, including the full command line, working folder and environment changes, or the exact paths to remove. Sizes are labelled exact, about, up to or unknown.
-   **Back to selection** discards the dry run and keeps your choices. If you leave the page instead, choose the same machine to resume a held review, even days later. Starting a scan or replacing the plan invalidates the previous review.
-3. **Apply** opens a confirmation for the reviewed operations. Only the person who requested the dry run can apply it, once. Operations with a warning (such as saved thread files) need their own tick. Before each operation Disk Sweep reads the machine again and derives the operation anew, measures it, and checks once more right before the change; if anything it approved changed, the machine is gone, or the target is in use, it skips it and says why. Disk Sweep itself never stops processes or asks for elevated privileges; bb's own worktree removal and storage clearing stop processes working inside the folder they remove, as they do anywhere in bb.
+   **Back to selection** discards the dry run and keeps your choices. If you leave the page instead, choose the same machine to resume a held review, even days later. The server holds the review in memory. A new scan, a replacement review or a server restart invalidates it.
+3. **Apply** opens a confirmation for the reviewed operations. Only the person who requested the dry run can apply it, once. Operations with a warning (such as saved thread files) need their own tick. Before each operation Disk Sweep reads the machine again and derives the operation anew, measures it, and checks once more right before the change; it skips changed commands or targets and reports why. Native cache tools choose candidates at execution time, so the list may differ from the preview. Disk Sweep itself never stops processes or asks for elevated privileges; bb's own worktree removal and storage clearing stop processes working inside the folder they remove, as they do anywhere in bb.
 
 The outcome shows progress, skipped items and measured changes. Return to selection and scan again before the next review.
 
@@ -33,10 +35,10 @@ Each row shows the actions it offers; the dry run shows the exact command or cal
 | pnpm | `pnpm store prune` | Removes packages no project references. Size is an upper bound. |
 | uv | `uv cache prune --no-config` | Removes unused entries. Waits up to 20 s for uv's cache lock (uv 0.9.4 or later; older uv waits until the 5-minute limit). Size is an upper bound. |
 | ccache | `ccache --evict-older-than 7d` | Keeps entries used in the last 7 days. |
-| Go build cache | Removes listed build entries unused for 2 days | The exact entries are listed, up to 20,000 per run. Never touches the module cache. |
+| Go build cache | Removes listed build entries unused for 2 days | Only reviewed entries still eligible and unchanged can be removed, up to 20,000 per run. Missing entries are skipped. Never touches the module cache. |
 | Docker build cache | `docker buildx prune --filter until=168h` on the local engine's default builder | Only for a running engine on a local socket. Images, containers and volumes stay. |
 | Homebrew | `brew cleanup` | The review lists the paths `brew cleanup --dry-run` reports with the same settings: old versions, old downloads, logs, staging, and folders whose old files it prunes. It also removes, without listing them, downloads no cached file refers to, stale lock files and similar leftovers. Auto-update and autoremove are off; offered only when Homebrew belongs to you and the preview uninstalls nothing. |
-| mise | `mise prune --yes` | Review the output of `mise prune --dry-run`. mise decides which versions to uninstall and may run plugin uninstall hooks. No tool filters or manual steps are needed. |
+| mise | `mise prune --yes` | Review up to 200 lines from `mise prune --dry-run`. At Apply, mise chooses unused versions again, including linked tools, with no filters. It may run uninstall hooks and forget stale config records. Only ordinary install folders count toward the estimate. |
 | Old releases | Removes the listed release folders | Codex, VS Code server and Zed server. Known current, newest and running releases stay protected. An unverified VS Code build marked **Risky** may still be needed. Select its checkbox individually and acknowledge the warning to remove it. |
 | Worktrees | bb removes the environment, as `bb environment delete` does | bb runs the project's teardown hook and stops processes working inside it. The provider settles the branch: bb's built-in worktrees delete a branch bb created only when its commits are elsewhere; gt Worktrees deletes branches that are merged or match their remote, and keeps the rest as decisions. Blocked while another bb environment uses a folder inside it, or while the checkout is detached or on another branch than the one it was created for. A gt worktree created without a named branch is not offered: gt keeps that branch in its own records, so Disk Sweep cannot confirm it. A worktree whose removal failed offers Recover, which you choose by name. |
 | gt Worktrees decisions | The keep or delete choice gt Worktrees offers | Never selected in bulk. |
@@ -49,7 +51,7 @@ Select all and the archived shortcuts (worktrees, storage, both) pick only routi
 A scan is read-only for your data, but it does start programs on that machine:
 
 - **Your login shell**, once per scan, to read its environment. It runs your login files, as opening a terminal does.
-- **Read-only tool queries**, from a private empty folder: each tool's `--version`, `npm config get cache` (npm with logging and the update check off), `pnpm store path`, `uv cache dir`, `ccache --show-config`, `go env` (with `GOTOOLCHAIN=local`, so no toolchain download), `docker context inspect`, `docker buildx version` and `docker system df` (only for a local engine that is already running; it is never started), `brew --prefix`, `brew --cache` and `brew cleanup --dry-run` (without auto-update; skipped until Homebrew has its package data), and `mise ls --prunable` for size estimates only.
+- **Read-only tool queries**, from a private empty folder: each tool's `--version`, `npm config get cache` (npm with logging and the update check off), `pnpm store path`, `uv cache dir`, `ccache --show-config`, `go env` (with `GOTOOLCHAIN=local`, so no toolchain download), `docker context inspect`, `docker buildx version` and `docker system df` (only for a local engine that is already running; it is never started), `brew --prefix`, `brew --cache` and `brew cleanup --dry-run` (without auto-update; skipped until Homebrew has its package data), `mise prune --dry-run` and `mise ls --prunable --json` (for sizing only).
 - **dust** over each measured folder and your home folder, **dysk** for the volume, and **ps** to see which tools are running.
 - **On macOS**, `diskutil apfs listSnapshots`, and the snapshot helper, which is compiled into the plugin's own data folder the first time.
 
@@ -60,7 +62,7 @@ Tools keep their own state: for example, a query can refresh a tool's own metada
 - Sizes come from dust and are allocated bytes on one filesystem. A dust configuration file in your home folder can change its output.
 - The uncovered breakdown covers your home folder, four levels deep, up to its 80 largest entries.
 - Tool caches set only in one project's configuration are not found.
-- A release or cache that a running program uses is skipped, not stopped. Disk Sweep never asks for elevated privileges.
+- Disk Sweep checks running releases and skips busy targets it detects. Native cache tools such as mise decide which entries to prune. Disk Sweep never asks for elevated privileges.
 - A size is shown only when every path was measured completely. A path that no longer exists measures 0; a folder that could not be read fully has no estimate, and the row says which path.
 - Tested with dust 1.2 and dysk 3.8. dust needs JSON (`-j`) and byte (`-o b`) output.
 - Freed space can lag: some removals finish in the background, and macOS may take time to report space from snapshots and purged files.

@@ -158,7 +158,7 @@ test("plans are exact, pinned to the discovered roots and versions, and unchange
     assert.deepEqual(calls.find(call => call.args.join(" ") === "cleanup --dry-run")!.options?.env, command("brew").env, "preview and cleanup use the same settings");
     assert.deepEqual(operations.get("brew")!.measurePaths, [...brewPreview].sort());
     assert.deepEqual(command("mise").argv, ["/fake/bin/mise", "prune", "--yes"]);
-    assert.match(operations.get("mise")!.effects, /mise prune --dry-run printed: mise node@20\.1\.0 \[dryrun\] uninstall · mise pruned configuration links \/fake\/stale\/mise\.toml\./);
+    assert.match(operations.get("mise")!.effects, /mise prune --dry-run preview\nmise node@20\.1\.0 \[dryrun\] uninstall\nmise pruned configuration links \/fake\/stale\/mise\.toml$/);
     assert.deepEqual(operations.get("mise")!.measurePaths, []);
     assert.deepEqual(operations.get("go")!.steps, [{ type: "remove", root: goCache, paths: [entries.oldFile, entries.oldDir] }]);
     assert.match(operations.get("npm")!.fingerprint, /version=11\.2\.0/);
@@ -331,7 +331,7 @@ test("mise prune is offered whenever mise previews something, sized only from or
     const planned = await cachesSource.plan(ctx, { item: mise, actionId: "prune" });
     assert.ok(planned.ok);
     const sealed = sealOperation(planned.operation);
-    assert.match(sealed.effects, /printed: mise node@22\.0\.0 \[dryrun\] uninstall · mise node@22\.1\.0 \[dryrun\] uninstall · mise pruned configuration links \/fake\/stale\./);
+    assert.match(sealed.effects, /preview\nmise node@22\.0\.0 \[dryrun\] uninstall\nmise node@22\.1\.0 \[dryrun\] uninstall\nmise pruned configuration links \/fake\/stale$/);
     assert.ok(calls.every(call => call.args.join(" ") !== "prune --yes"), "no prune ran");
 
     // The recheck sees the same preview in another order, and no listing at all: same digest, nothing blocks.

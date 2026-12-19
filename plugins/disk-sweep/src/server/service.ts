@@ -325,9 +325,9 @@ export class ServerService {
     // A scan, apply, discard or other review that started meanwhile wins: never publish over it.
     if (entry.epoch !== epoch || entry.busy || entry.report?.scanId !== scanId) throw new UserError("The machine's state changed during the dry run. Run it again.");
     // Held in server memory until it is applied, discarded, replaced by another dry run or a scan;
-    // never saved to disk and never timed out. `expiresAt` stays only for older pages.
+    // never saved to disk and never timed out.
     const plan: ReviewedPlan = {
-      token: randomUUID(), machineId: machine.id, scanId, createdAt: this.deps.now(), expiresAt: Number.MAX_SAFE_INTEGER, operations, refused,
+      token: randomUUID(), machineId: machine.id, scanId, createdAt: this.deps.now(), operations, refused,
       // Nested paths count once, so a worktree inside a cleared storage folder is not counted twice.
       totals: totals(operations.map(operation => ({ id: operation.id, paths: operation.measurePaths, gain: operation.gain }))),
     };

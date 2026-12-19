@@ -465,8 +465,8 @@ const ansi = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
  * preview reviews and rechecks the same. Kept only in the operation, never on the saved item.
  */
 function misePreview(stdout: string, stderr: string) {
-  const lines = `${stdout}\n${stderr}`.replace(ansi, "").split("\n")
-    .map(line => (line.split("\r").at(-1) ?? "").replace(/\s+/g, " ").trim())
+  const lines = `${stdout}\n${stderr}`.replace(ansi, "").split(/\r?\n/)
+    .map(line => line.split("\r").at(-1) ?? "")
     .filter(line => /[\p{L}\p{N}]/u.test(line));
   return [...new Set(lines)].sort();
 }
@@ -529,9 +529,9 @@ const mise: Adapter = {
         effects: "Runs mise prune --yes with no filters, from an empty folder. mise alone decides what goes: "
           + "it uninstalls every tool version no tracked config requests (linked versions included, with their caches; a tool plugin may run uninstall hooks), "
           + "and it forgets tracked, trusted and ignored config records whose files no longer exist. "
-          + "A project that needs a removed version installs it again with mise install. "
+          + "The versions may change before Apply. A project that needs a removed version installs it again with mise install.\n\n"
           + (preview.length
-            ? `mise prune --dry-run printed: ${shown.join(" · ")}${more ? ` · and ${more} more lines` : ""}.`
+            ? `mise prune --dry-run preview\n${shown.join("\n")}${more ? `\n… and ${more} more lines` : ""}`
             : "mise prune --dry-run printed nothing."),
         step: { type: "command", args: ["prune", "--yes"], env: miseEnv, timeoutMs: minutes(10) },
         gain: { kind: "about", bytes: null },
