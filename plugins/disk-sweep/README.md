@@ -2,6 +2,8 @@
 
 Manual disk review for one bb machine (persistent machines only). Pick a machine, scan it, select what to remove, review the exact dry run, and confirm. Nothing runs on its own: no schedules, free-space triggers or automatic cleanup.
 
+Fold sections or individual groups to keep their counts and controls in view. Select all eligible items across the inventory, within a section, or for one tool. Measured empty items are hidden. Unknown sizes and items with zero estimated gain stay visible.
+
 ## What it shows
 
 - **Main volume:** capacity, used and available bytes of the filesystem holding your home folder, from dysk.

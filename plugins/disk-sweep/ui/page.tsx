@@ -8,7 +8,7 @@ import type { Item, Machine, MachineState, Operation } from "../src/shared/model
 import { limits } from "../src/shared/settings.ts";
 import { ItemSections } from "./items.tsx";
 import {
-  applyArchivedShortcut, chooseAction, clearItems, overlaps, planView, scanView, selectAll, selectionTotals, toggleItem, toSelections,
+  applyArchivedShortcut, chooseAction, clearItems, overlaps, planView, reconcileSelection, scanView, selectAll, selectionTotals, toggleItem, toSelections,
   type ApplyRequest, type ArchivedShortcut, type SelectionMap,
 } from "./logic.ts";
 import { MachinePicker, ScanControl } from "./machines.tsx";
@@ -36,7 +36,8 @@ export function DiskSweepPage() {
   const [stateError, setStateError] = useState<string | null>(null);
   const [busy, setBusy] = useState<null | "scan" | "dryRun" | "apply" | "discard">(null);
   const [actionError, setActionError] = useState<{ kind: "scan" | "dryRun" | "apply"; text: string } | null>(null);
-  const [selection, setSelection] = useState<SelectionMap>(new Map());
+  const [choices, setSelection] = useState<SelectionMap>(new Map());
+  const selection = useMemo(() => reconcileSelection(choices, state?.report ?? null), [choices, state?.report]);
   // Titles of the operations sent to Apply, for the outcome once the server drops the plan.
   const [applied, setApplied] = useState<Map<string, Operation>>(new Map());
   const [hiddenRun, setHiddenRun] = useState<string | null>(null);

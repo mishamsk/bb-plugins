@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-disk-sweep",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "keywords": [
     "bb-plugin",
@@ -15,7 +15,10 @@
     "name": "Disk Sweep",
     "description": "Manual disk review for one machine: main volume, caches, old tool versions, bb worktrees and thread storage, with an exact dry run before any cleanup.",
     "branding": {
-      "icon": "HardDrive"
+      "icon": "./assets/disk.svg",
+      "experimental_icons": {
+        "disk": "./assets/disk.svg"
+      }
     },
     "server": "./server.ts",
     "host": "./host.ts",

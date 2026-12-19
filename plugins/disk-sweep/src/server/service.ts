@@ -11,7 +11,7 @@ import { z } from "zod";
 import { hostContract, hostSignals } from "../shared/contract.ts";
 import { digestOperation, sealOperation } from "../shared/digest.ts";
 import {
-  fillGain, itemSchema, operationId, reportSchema, type Item, type Machine, type MachineState, type Operation, type Outcome, type Refusal,
+  fillGain, inInventory, itemSchema, operationId, reportSchema, type Item, type Machine, type MachineState, type Operation, type Outcome, type Refusal,
   type Report, type ReviewedPlan, type Run, type Selection, type SourceStatus,
 } from "../shared/model.ts";
 import { limits, resolveMachine, type ResolvedMachine } from "../shared/settings.ts";
@@ -311,6 +311,7 @@ export class ServerService {
     for (const selection of unique) {
       const item = report.items.find(candidate => candidate.id === selection.itemId);
       if (!item) { refused.push({ ...selection, status: "changed", reason: "Not in the latest scan" }); continue; }
+      if (!inInventory(item)) throw new UserError("The selection includes an empty item. Refresh the selection.");
       const source = this.deps.sources.find(candidate => candidate.id === item.source);
       if (!source) { hostSelections.push({ item, actionId: selection.actionId }); continue; }
       const result = await this.planServer(ctx, source, { id: item.id, actionId: selection.actionId }, item);

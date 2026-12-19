@@ -4,5 +4,5 @@ import { definePluginApp } from "@get-bb/plugin-sdk/app";
 import { DiskSweepPage } from "./ui/page.tsx";
 
 export default definePluginApp((app) => {
-  app.slots.navPanel({ id: "disk-sweep", title: "Disk Sweep", icon: "HardDrive", path: "disk-sweep", component: DiskSweepPage });
+  app.slots.navPanel({ id: "disk-sweep", title: "Disk Sweep", icon: "disk-sweep/disk", path: "disk-sweep", component: DiskSweepPage });
 });

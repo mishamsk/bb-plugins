@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { Item, Report, ReviewedPlan, ThreadLink } from "../src/shared/model.ts";
 import {
   activeShortcut, applyArchivedShortcut, applyRequest, archivedCounts, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes,
-  gainText, platformName, planView, runSummary, sections, selectAll, selectionTotals, threadState, toggleItem,
+  clearItems, gainText, reconcileSelection, platformName, planView, runSummary, sections, selectAll, selectionTotals, threadState, toggleItem,
 } from "../ui/logic.ts";
 
 const thread = (threadId: string, archived: boolean, status: string | null = "idle"): ThreadLink =>
@@ -133,4 +133,32 @@ test("a dry run is applicable only for the same selection before it expires, and
       { operationId: "a", status: "done", reason: null, beforeBytes: 1000, afterBytes: 100, output: "" },
       { operationId: "b", status: "skipped", reason: "Busy", beforeBytes: null, afterBytes: null, output: "" },
     ] }), { done: 1, skipped: 1, failed: 0, measured: 900, unmeasured: 1, freeChange: 900 });
+});
+
+test("group selection and clear stay scoped and skip protected releases", () => {
+  const versions = report([
+    item("versions", "codex", { group: "codex" }), item("versions", "zed", { group: "zed" }),
+    item("versions", "old-a", { group: "vscode-server" }),
+    item("versions", "old-b", { group: "vscode-server" }),
+    item("versions", "current", { group: "vscode-server", disabledReason: "Current" }),
+  ]);
+  const group = sections(versions)[0]!.groups.find(group => group.label === "VS Code Server")!;
+  const other = new Map([["caches:npm", "clean"]]);
+  const chosen = selectAll(other, group.items);
+  assert.deepEqual([...chosen.keys()], ["caches:npm", "versions:old-a", "versions:old-b"]);
+  assert.deepEqual(clearItems(chosen, group.items), other);
+});
+
+test("empty rows disappear from inventory, shortcuts and stale selections, independent of gain", () => {
+  const empty = item("worktrees", "empty", { allocatedBytes: 0, threads: [thread("a", true)] });
+  const unknown = item("caches", "npm", { allocatedBytes: null });
+  const kept = item("caches", "go", { gain: { kind: "exact", bytes: 0 } });
+  const scan = report([empty, unknown, kept, item("caches", "uv", { allocatedBytes: 0 })]);
+  assert.deepEqual(sections(scan).map(section => section.groups.map(group => group.group)), [["npm", "go"]]);
+  assert.deepEqual([...selectAll(new Map(), scan.items).keys()], [unknown.id, kept.id]);
+  assert.deepEqual(archivedCounts(scan).worktree, { eligible: 0, blocked: 0 });
+  const stale = new Map([[empty.id, "remove"]]);
+  assert.equal(reconcileSelection(stale, scan).size, 0);
+  assert.equal(applyArchivedShortcut(stale, scan, "both").size, 0);
+  assert.equal(selectionTotals(scan, stale).apply.count, 0);
 });

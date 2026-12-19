@@ -1,4 +1,4 @@
-import type { Report } from "../shared/model.ts";
+import { inInventory, type Report } from "../shared/model.ts";
 
 /** Decimal GB with one decimal, the unit disk tools show. */
 export function gb(bytes: number | null): string {
@@ -17,7 +17,7 @@ export function formatReport(report: Report, machineName: string): string {
     lines.push(`Local Time Machine snapshots: ${snapshots.count ?? "unknown"}${snapshots.count ? `, holding at least ${gb(snapshots.privateBytes)}` : ""}`);
   }
   if (report.shell.message) lines.push(`Shell: ${report.shell.message}`);
-  const items = [...report.items].sort((left, right) => (right.allocatedBytes ?? -1) - (left.allocatedBytes ?? -1));
+  const items = report.items.filter(inInventory).sort((left, right) => (right.allocatedBytes ?? -1) - (left.allocatedBytes ?? -1));
   if (items.length > 0) {
     lines.push("", "Largest items:");
     for (const item of items.slice(0, 25)) lines.push(`  ${gb(item.allocatedBytes).padStart(10)}  ${item.label}${item.disabledReason ? ` (${item.disabledReason})` : ""}`);
@@ -40,7 +40,7 @@ export function formatReport(report: Report, machineName: string): string {
 
 /** The report as JSON, dropping the smallest items when it would exceed the CLI output limit. */
 export function reportJson(report: Report, maxBytes: number): string {
-  const sorted = [...report.items].sort((left, right) => (right.allocatedBytes ?? -1) - (left.allocatedBytes ?? -1));
+  const sorted = report.items.filter(inInventory).sort((left, right) => (right.allocatedBytes ?? -1) - (left.allocatedBytes ?? -1));
   let count = sorted.length;
   for (;;) {
     const text = JSON.stringify({ ...report, items: sorted.slice(0, count), omittedItems: sorted.length - count }, null, 2);

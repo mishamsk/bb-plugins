@@ -98,6 +98,9 @@ export const itemSchema = z.object({
 }).strict();
 export type Item = z.infer<typeof itemSchema>;
 
+/** Keep unmeasured rows and zero-gain actions. Only measured empty items disappear. */
+export const inInventory = (item: Item) => item.allocatedBytes !== 0;
+
 export const toolStatusSchema = z.object({
   tool: toolIdSchema,
   state: z.enum(["found", "missing", "disabled", "error"]),

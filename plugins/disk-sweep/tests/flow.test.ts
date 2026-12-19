@@ -15,6 +15,7 @@ import { hostContract } from "../src/shared/contract.ts";
 import { sealOperation } from "../src/shared/digest.ts";
 import { itemId, operationId, type Item } from "../src/shared/model.ts";
 import type { HostSource, ServerSource } from "../src/shared/source.ts";
+import { formatReport, reportJson } from "../src/server/format.ts";
 import { createHostClient, ServerService, userCaller } from "../src/server/service.ts";
 import { fixtureRoot, fixtureRunner, placeholderTool } from "./fakes.ts";
 
@@ -147,12 +148,12 @@ async function setup(t: TestContext, options: SetupOptions = {}) {
   });
   t.after(() => fake.harness.lifecycle.dispose());
   const executed: string[] = [];
-  const service = new ServerService({
+  const restart = () => new ServerService({
     host: createHostClient(fake.bb), sources: [storageSource(storage, executed)], sdk: fake.bb.sdk,
     settings: async () => ({ machines, scanTimeoutMinutes: 5 }), storeDir: () => join(root, "store"),
     publish: () => {}, log: () => {}, now: () => clock.now,
   });
-  return { root, home, releases, storage, binaries, fixture, hostDeps, hosts, clock, service, executed, fake };
+  return { root, home, releases, storage, binaries, fixture, hostDeps, hosts, clock, service: restart(), restart, executed, fake };
 }
 
 test("scan, dry run and apply run only re-derived operations, once", async t => {
@@ -498,4 +499,18 @@ test("bb worktrees and thread storage go through the server per machine, and a l
   assert.equal(outcome("thread-storage:thr-a#clear").afterBytes, 0);
   assert.equal(outcome("worktrees:env-b#remove").status, "skipped");
   assert.deepEqual(calls, ["clear thr-a"]);
+});
+
+test("an empty release in a saved report cannot be reviewed or listed by the CLI", async t => {
+  const { service, restart, releases } = await setup(t);
+  await writeFile(join(releases, "1.0.0", "binary"), "");
+  await service.scanNow("fixture-box");
+  const restored = restart();
+  const report = (await restored.state("host-fixture")).report!;
+  const empty = report.items.find(item => item.id === "versions:1.0.0")!;
+  assert.equal(empty.allocatedBytes, 0);
+  assert.ok(!formatReport(report, "fixture").includes(empty.label));
+  assert.ok(!JSON.parse(reportJson(report, 100_000)).items.some((row: Item) => row.id === empty.id));
+  await assert.rejects(restored.dryRun("host-fixture", report.scanId, [{ itemId: empty.id, actionId: "remove" }], me), /empty item/);
+  assert.equal((await restored.state("host-fixture")).plan, null);
 });

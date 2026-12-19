@@ -1,5 +1,5 @@
 // Owner: C. Selectable rows by section and group, bulk selection and the archived-thread shortcuts.
-import { useId } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { Button } from "../components/ui/button.tsx";
 import { Checkbox } from "../components/ui/checkbox.tsx";
 import { Icon } from "../components/ui/icon.tsx";
@@ -7,9 +7,9 @@ import { cn } from "../lib/utils.ts";
 import type { Item, Report, ThreadLink } from "../src/shared/model.ts";
 import {
   activeShortcut, allocatedTotal, archivedCounts, blockedReason, enabledActions, estimateKindLabel, formatBytes, gainText,
-  bulkExcluded, isGtPending, isSelectable, isUserHeld, relationLabel, sections, threadName, threadState, type ArchivedShortcut, type Overlap, type Section, type SelectionMap,
+  bulkAction, isGtPending, isUserHeld, relationLabel, sections, threadName, threadState, type ArchivedShortcut, type Overlap, type Section, type SelectionMap,
 } from "./logic.ts";
-import { Eyebrow, Mono, Panel, Tag } from "./primitives.tsx";
+import { Mono, Panel, Tag } from "./primitives.tsx";
 
 export type ItemHandlers = {
   onToggle: (item: Item, on: boolean) => void;
@@ -27,6 +27,7 @@ export function ItemSections({ report, selection, overlap, disabled, handlers }:
   if (list.length === 0) return <Panel className="p-6 text-center text-sm text-muted-foreground">Nothing to review was found on this machine.</Panel>;
   const hasArchived = list.some(section => section.id === "worktrees" || section.id === "thread-storage");
   return <div className="space-y-4">
+    <BulkControls label="All items" items={list.flatMap(section => section.items)} selection={selection} disabled={disabled} handlers={handlers} />
     {list.map(section => <div key={section.id} className="space-y-4">
       {section.id === (list.find(entry => entry.id === "worktrees" || entry.id === "thread-storage")?.id) && hasArchived
         ? <ArchivedShortcuts report={report} selection={selection} disabled={disabled} onShortcut={handlers.onShortcut} /> : null}
@@ -64,37 +65,64 @@ function ArchivedShortcuts({ report, selection, disabled, onShortcut }: { report
 function SectionPanel({ section, selection, overlap, disabled, handlers }: {
   section: Section; selection: SelectionMap; overlap: Map<string, Overlap>; disabled: boolean; handlers: ItemHandlers;
 }) {
-  const headingId = `disk-sweep-section-${section.id}`;
-  const total = allocatedTotal(section.items);
-  const selectable = section.items.filter(item => isSelectable(item) && !bulkExcluded(item));
-  const chosen = section.items.filter(item => selection.has(item.id)).length;
+  const headingId = useId();
+  const single = section.groups.length === 1 ? section.groups[0] : null;
+  const title = single && single.label !== section.title ? section.title + " · " + single.label : section.title;
+  const controls = { selection, disabled, handlers };
   return <Panel labelledBy={headingId}>
-    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border p-4 @min-[40rem]:px-5">
-      <div className="min-w-0 flex-1 space-y-1">
-        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h2 id={headingId} className="text-base font-semibold text-foreground">{section.title}</h2>
-          <span className="font-mono text-xs tabular-nums text-muted-foreground">
-            {formatBytes(total.bytes)} allocated{total.unmeasured > 0 ? ` · ${total.unmeasured} unmeasured` : ""}{total.contested > 0 ? ` · ${total.contested} overlapping` : ""}
-          </span>
-        </div>
-        <p className="text-xs text-muted-foreground">{section.blurb}</p>
-      </div>
-      <div className="flex shrink-0 gap-2">
-        <Button variant="outline" size="sm" disabled={disabled || selectable.length === 0} onClick={() => handlers.onSelectAll(section.items)}>Select eligible</Button>
-        <Button variant="ghost" size="sm" disabled={disabled || chosen === 0} onClick={() => handlers.onClear(section.items)}>Clear{chosen ? ` ${chosen}` : ""}</Button>
-      </div>
-    </div>
-    {section.groups.map(group => <div key={group.group}>
-      {section.groups.length > 1 || group.group.startsWith("gt") ? <div className={cn("flex items-center gap-2 border-b border-border px-4 py-2 @min-[40rem]:px-5", group.group.startsWith("gt") ? "bg-warning/5" : "bg-surface-recessed/50")}>
-        {group.group.startsWith("gt") ? <Icon name="MessageCircleQuestion" className="size-3.5 text-warning-text" /> : null}
-        <Eyebrow className={group.group.startsWith("gt") ? "text-warning-text" : undefined}>{group.label}</Eyebrow>
-        <span className="font-mono text-[11px] text-muted-foreground">{group.items.length}</span>
-      </div> : null}
-      <ul className="divide-y divide-border">
-        {group.items.map(item => <ItemRow key={item.id} item={item} actionId={selection.get(item.id) ?? null} overlap={overlap.get(item.id) ?? "none"} disabled={disabled} handlers={handlers} />)}
-      </ul>
-    </div>)}
+    <InventoryBlock headingId={headingId} title={title} items={section.items} blurb={section.blurb} {...controls}>
+      {section.groups.map(group => {
+        const rows = <ul key={group.group} className="divide-y divide-border">
+          {group.items.map(item => <ItemRow key={item.id} item={item} actionId={selection.get(item.id) ?? null} overlap={overlap.get(item.id) ?? "none"} disabled={disabled} handlers={handlers} />)}
+        </ul>;
+        return single ? rows : <InventoryBlock key={group.group} title={group.label} items={group.items} {...controls}>
+          {rows}
+        </InventoryBlock>;
+      })}
+    </InventoryBlock>
   </Panel>;
+}
+
+type ScopeProps = { items: Item[]; selection: SelectionMap; disabled: boolean; handlers: ItemHandlers };
+
+function BulkControls({ label, items, selection, disabled, handlers }: ScopeProps & { label: string }) {
+  const chosen = items.filter(item => selection.has(item.id)).length;
+  const canAdd = items.some(item => !selection.has(item.id) && bulkAction(item));
+  return <div role="group" aria-label={label} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+    <span className="font-mono text-xs tabular-nums text-muted-foreground">{chosen}/{items.length} selected</span>
+    <Button variant="outline" size="sm" disabled={disabled || !canAdd} onClick={() => handlers.onSelectAll(items)}>Select all eligible</Button>
+    <Button variant="ghost" size="sm" disabled={disabled || !chosen} onClick={() => handlers.onClear(items)}>Clear</Button>
+  </div>;
+}
+
+function InventoryBlock({ headingId, title, blurb, children, ...scope }: ScopeProps & {
+  headingId?: string; title: string; blurb?: string; children: ReactNode;
+}) {
+  const [open, setOpen] = useState(true);
+  const bodyId = useId();
+  const Heading = headingId ? "h2" : "h3";
+  const total = headingId ? allocatedTotal(scope.items) : null;
+  const pending = scope.items.every(isGtPending);
+  return <>
+    <div className={cn("flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border px-4 @min-[40rem]:px-5",
+      headingId ? "py-3" : "bg-surface-recessed/50 py-1.5", pending && "bg-warning/5")}>
+      <Heading id={headingId} className={cn("min-w-0 font-semibold", headingId ? "text-base" : "text-sm", pending && "text-warning-text")}>
+        <button type="button" className="flex items-center gap-2 rounded py-1 text-left hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+          aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(!open)}>
+          <span aria-hidden="true" className={cn("size-2 shrink-0 rotate-45 border-r-2 border-t-2", open && "rotate-135")}/>
+          {title}
+        </button>
+      </Heading>
+      <BulkControls label={title} {...scope} />
+      {total ? <span className="w-full font-mono text-xs tabular-nums text-muted-foreground">
+        {formatBytes(total.bytes)} allocated{total.unmeasured > 0 ? " · " + total.unmeasured + " unmeasured" : ""}{total.contested > 0 ? " · " + total.contested + " overlapping" : ""}
+      </span> : null}
+    </div>
+    <div id={bodyId} hidden={!open}>
+      {blurb ? <p className="border-b border-border px-4 py-2 text-xs text-muted-foreground @min-[40rem]:px-5">{blurb}</p> : null}
+      {children}
+    </div>
+  </>;
 }
 
 function ItemRow({ item, actionId, overlap, disabled, handlers }: {

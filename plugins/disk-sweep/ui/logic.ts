@@ -1,5 +1,6 @@
 // Owner: C. Pure page logic: selection, archived shortcuts, totals and formatting. No React, so
 // tests/ui.test.ts covers it directly.
+import { inInventory } from "../src/shared/model.ts";
 import type { ActionOffer, Estimate, Item, Machine, MachineState, Operation, Outcome, Report, ReviewedPlan, Run, Selection, SourceId, ThreadLink } from "../src/shared/model.ts";
 import { limits } from "../src/shared/settings.ts";
 
@@ -105,7 +106,7 @@ export type Section = { id: SectionId; title: string; blurb: string; groups: Ite
 /** Report items by section then group, in report order; empty sections are left out. */
 export function sections(report: Report): Section[] {
   return sectionOrder.map(({ id, title, blurb }) => {
-    const items = report.items.filter(item => item.source === id);
+    const items = report.items.filter(item => item.source === id && inInventory(item));
     const groups: ItemGroup[] = [];
     for (const item of items) {
       let entry = groups.find(group => group.group === item.group);
@@ -123,7 +124,7 @@ export function sections(report: Report): Section[] {
 /** One chosen action per item: itemId → actionId. */
 export type SelectionMap = ReadonlyMap<string, string>;
 
-export const enabledActions = (item: Item): ActionOffer[] => item.disabledReason === null ? item.actions.filter(action => action.disabledReason === null) : [];
+export const enabledActions = (item: Item): ActionOffer[] => inInventory(item) && item.disabledReason === null ? item.actions.filter(action => action.disabledReason === null) : [];
 export const isSelectable = (item: Item) => enabledActions(item).length > 0;
 
 /** Actions taken only when chosen by name, never by a checkbox default or a bulk shortcut. */
@@ -156,12 +157,14 @@ export function chooseAction(selection: SelectionMap, item: Item, actionId: stri
   return next;
 }
 
+export const bulkAction = (item: Item) => bulkExcluded(item) ? null : defaultAction(item);
+
 /** Select every selectable item that is not selected yet, keeping chosen actions. */
 export function selectAll(selection: SelectionMap, items: readonly Item[]): Map<string, string> {
   const next = new Map(selection);
   for (const item of items) {
-    const action = defaultAction(item);
-    if (action && !next.has(item.id) && !bulkExcluded(item)) next.set(item.id, action.id);
+    const action = bulkAction(item);
+    if (action && !next.has(item.id)) next.set(item.id, action.id);
   }
   return next;
 }
@@ -193,6 +196,7 @@ export type ArchivedScope = "worktree" | "storage";
 export type ArchivedShortcut = "worktrees" | "storage" | "both";
 
 export function archivedScope(item: Item): ArchivedScope | null {
+  if (!inInventory(item)) return null;
   if (item.source === "worktrees" && !isGtPending(item)) return "worktree";
   if (item.source === "thread-storage") return "storage";
   return null;
@@ -230,7 +234,7 @@ export function archivedCounts(report: Report): Record<ArchivedScope, ScopeCount
  * hand, caches and pending gt decisions stay as they are. One scope never selects the other.
  */
 export function applyArchivedShortcut(selection: SelectionMap, report: Report, shortcut: ArchivedShortcut): Map<string, string> {
-  const next = new Map(selection);
+  const next = reconcileSelection(selection, report);
   const wanted = new Set<ArchivedScope>(shortcut === "both" ? ["worktree", "storage"] : [shortcut === "worktrees" ? "worktree" : "storage"]);
   for (const item of report.items) {
     const scope = archivedScope(item);
@@ -297,9 +301,10 @@ export type SelectionTotals = {
 
 /** Estimated gains of the selection; kinds are never mixed and shared paths are counted once. */
 export function selectionTotals(report: Report | null, selection: SelectionMap): SelectionTotals {
-  const totals: SelectionTotals = { apply: emptySum(), preview: emptySum(), covered: 0, contested: 0, overLimit: selection.size > limits.maxSelections };
+  const totals: SelectionTotals = { apply: emptySum(), preview: emptySum(), covered: 0, contested: 0, overLimit: false };
   if (!report) return totals;
-  const chosen = report.items.filter(item => selection.has(item.id));
+  const chosen = report.items.filter(item => inInventory(item) && selection.has(item.id));
+  totals.overLimit = chosen.length > limits.maxSelections;
   const overlap = overlaps(chosen);
   for (const item of chosen) {
     const action = item.actions.find(offer => offer.id === selection.get(item.id));
