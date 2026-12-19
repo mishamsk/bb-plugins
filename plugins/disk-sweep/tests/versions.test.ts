@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { sealOperation } from "../src/shared/digest.ts";
@@ -15,7 +15,7 @@ async function fixture(t: TestContext) {
   const processList: ProcessInfo[] = [];
   const ctx = fakeHostContext({ home, processList });
   const scan = async () => (await versionsSource.inventory(ctx)).items.map(item => itemSchema.parse(item));
-  const plan = (item: Item) => versionsSource.plan(ctx, { item, actionId: "remove" });
+  const plan = (item: Item, actionId = "remove") => versionsSource.plan(ctx, { item, actionId });
   async function review(item: Item) {
     const result = await plan(item);
     assert.ok(result.ok);
@@ -78,14 +78,15 @@ test("VS Code pairs only matching commits and protects the LRU head independentl
   await binary(join(root, "code-" + "d".repeat(40)));
   const lru = join(servers, "lru.json");
   await writeFile(lru, JSON.stringify(builds));
-  assert.ok((await scan()).every(row => row.disabledReason));
+  assert.ok((await scan()).every(row => row.disabledReason || row.actions[0].id === "remove-unverified"));
   await binary(join(root, "code-" + commits[2]));
   const rows = await scan();
   assert.equal(rows.length, 4);
-  const candidates = rows.filter(row => row.actions.length);
+  const candidates = rows.filter(row => row.actions[0]?.id === "remove");
   assert.equal(candidates.length, 1);
   const [item] = candidates;
   assert.deepEqual((await review(item)).steps, [{ type: "remove", root, paths: [join(servers, builds[1]), cli] }]);
+  assert.ok(!(await plan(item, "remove-unverified")).ok);
   await busy(item, cli);
   await writeFile(lru, JSON.stringify(builds.slice(1)));
   const changed = await plan(item);
@@ -120,4 +121,76 @@ test("Zed isolates channels, skips unknowns and detects a replaced binary on sco
   assert.ok((await scan()).every(row => row.disabledReason));
   ctx.isDisabled = id => id === "zed";
   assert.deepEqual(await scan(), []);
+});
+
+test("standalone VS Code CLIs require explicit risk confirmation and fresh identity", async t => {
+  const { home, ctx, scan, plan } = await fixture(t);
+  const root = join(home, ".vscode-server");
+  const servers = join(root, "cli/servers");
+  await mkdir(servers, { recursive: true });
+  const commits = ["a", "b", "c"].map(value => value.repeat(40));
+  const paths = commits.map(commit => join(root, "code-" + commit));
+  for (const path of paths) await binary(path);
+  await binary(join(root, "code-short"));
+  assert.deepEqual((await scan()).map(row => row.actions.map(action => action.id)),
+    commits.map(() => ["remove-unverified"]));
+  await symlink(paths[2], join(root, "current"));
+  await link(paths[1], join(root, "copy"));
+  const candidates = (await scan()).filter(row => row.actions.length);
+  assert.equal(candidates.length, 1);
+  const [item] = candidates;
+  const [offer] = item.actions;
+  assert.equal(offer.id, "remove-unverified");
+  assert.equal(offer.label, "Remove unverified release");
+  assert.ok(offer.extraConfirm);
+  assert.ok(!(await plan(item)).ok);
+  const result = await plan(item, offer.id);
+  assert.ok(result.ok);
+  const operation = operationSchema.parse(sealOperation(result.operation));
+  assert.equal(operation.extraConfirm, offer.extraConfirm);
+  assert.deepEqual(operation.steps, [{ type: "remove", root, paths: [paths[0]] }]);
+  assert.ok(operation.effects.includes(paths[0]));
+  const lru = join(servers, "lru.json");
+  await writeFile(lru, JSON.stringify(["Stable-" + commits[0]]));
+  assert.ok(!(await plan(item, offer.id)).ok);
+  await writeFile(lru, "[]");
+  await rename(paths[0], paths[0] + ".old");
+  await binary(paths[0]);
+  assert.ok(!(await plan(item, offer.id)).ok);
+  assert.deepEqual((await versionsSource.inventory(ctx, { keys: [item.key] })).items, []);
+});
+
+test("unknown VS Code servers require matching product identity and idle processes", async t => {
+  const { home, ctx, scan, plan } = await fixture(t);
+  const root = join(home, ".vscode-server");
+  const servers = join(root, "cli/servers");
+  const commit = "a".repeat(40);
+  const build = join(servers, "Stable-" + commit);
+  const cli = join(root, "code-" + commit);
+  for (const name of [commit, "b".repeat(40), "short"]) {
+    const server = join(servers, "Stable-" + name, "server");
+    await mkdir(server, { recursive: true });
+    await binary(join(server, "node"));
+    await writeFile(join(server, "product.json"), JSON.stringify({ commit }));
+  }
+  await binary(cli);
+  const candidates = (await scan()).filter(row => row.actions.length);
+  assert.equal(candidates.length, 1);
+  const [item] = candidates;
+  const action = "remove-unverified";
+  const result = await plan(item, action);
+  assert.ok(result.ok);
+  assert.deepEqual(result.operation.steps, [{ type: "remove", root, paths: [build, cli] }]);
+  ctx.processes = async () => [{ command: cli, args: "", pid: 42, ppid: 1, user: "example" }];
+  const busy = await plan(item, action);
+  assert.ok(!busy.ok && busy.refusal.status === "busy");
+  ctx.processes = async () => { throw new Error("unavailable"); };
+  const unavailable = await plan(item, action);
+  assert.ok(!unavailable.ok && unavailable.refusal.status === "unavailable");
+  ctx.processes = async () => [];
+  await writeFile(join(servers, "lru.json"), JSON.stringify(["Stable-" + commit]));
+  assert.ok(!(await plan(item, action)).ok);
+  await writeFile(join(servers, "lru.json"), "[]");
+  await symlink("product.json", join(build, "server/package.json"));
+  assert.ok((await scan()).every(row => row.disabledReason));
 });
