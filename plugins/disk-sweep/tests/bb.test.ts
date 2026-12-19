@@ -139,7 +139,7 @@ test("worktrees list every linked thread, block live or dirty ones, and remove t
   assert.equal(action(byKey(items, "env-held"), "remove").disabledReason, null);
   assert.match(action(byKey(items, "env-recover"), "recover").disabledReason!, /3 uncommitted or untracked files/, "Recover keeps removal's safeguards");
   const gitKeys = calls.filter(call => call.method === "bb--git.status").flatMap(call => (call.input as { keys: string[] }).keys);
-  assert.ok(!gitKeys.includes("env-gt"));
+  assert.ok(gitKeys.includes("env-gt"), "gt worktrees get a fresh checkout check too");
 
   const gt = byKey(items, "gt:pend-1");
   assert.equal(gt.group, "gt-pending");
@@ -277,4 +277,34 @@ test("the page's archived shortcuts pick worktrees, storage or both from real ro
   assert.deepEqual(pick("storage"), [["thread-storage:thr-a", "clear"]]);
   assert.equal(pick("both").length, 4);
   assert.ok(!pick("both").some(([id]) => id.startsWith("worktrees:gt:")));
+});
+
+test("any folder of any environment blocks deleting it, and gt worktrees must be on their branch", async () => {
+  const { ctx, environments, gitTrees } = fakeBb();
+  // A live main checkout (not a worktree) whose extra repository folders sit in a gt decision's
+  // worktree, inside archived thread storage, and inside another worktree.
+  environments.push(environment("env-main", {
+    isWorktree: false, workspaceProvisionType: "existing", path: "/fixture/repo",
+    additionalPaths: [{ path: "/fixture/worktrees/gt-kept", replaces: null }, { path: `${root}/thr-a/lib`, replaces: null }, { path: "/fixture/worktrees/env-a/vendor", replaces: null }],
+  }));
+  const items = (await worktreesSource.inventory(ctx)).items;
+  const storage = (await threadStorageSource.inventory(ctx)).items;
+  const action = (row: Item, id: string) => row.actions.find(candidate => candidate.id === id)!;
+  const decision = items.find(row => row.key === "gt:pend-1")!;
+  assert.match(action(decision, "force-delete").disabledReason ?? "", /env-main now uses \/fixture\/worktrees\/gt-kept/);
+  assert.equal(action(decision, "keep").disabledReason, null, "Keep stays available");
+  assert.match(byKey(storage, "thr-a").disabledReason ?? "", /Contains bb worktree .*thr-a\/lib/);
+  assert.match(action(byKey(items, "env-a"), "remove").disabledReason ?? "", /env-main also uses \/fixture\/worktrees\/env-a\/vendor/);
+
+  // Without that environment, the same rows are offered again.
+  environments.pop();
+  const clear = await worktreesSource.inventory(fakeBb().ctx);
+  assert.equal(action(byKey(clear.items, "env-a"), "remove").disabledReason, null);
+  assert.equal(action(clear.items.find(row => row.key === "gt:pend-1")!, "force-delete").disabledReason, null);
+  assert.equal(action(byKey(clear.items, "env-gt"), "remove").disabledReason, null, "a gt worktree on its branch can be removed");
+
+  gitTrees["env-gt"] = { workingTree: workingTree.clean, checkout: { kind: "detached", headSha: "def456" } };
+  assert.match(action(byKey((await worktreesSource.inventory(ctx)).items, "env-gt"), "remove").disabledReason ?? "", /detached/);
+  gitTrees["env-gt"] = { workingTree: workingTree.clean, checkout: { kind: "branch", branchName: "someone-else", headSha: "abc123" } };
+  assert.match(action(byKey((await worktreesSource.inventory(ctx)).items, "env-gt"), "remove").disabledReason ?? "", /on someone-else, not feature-env-gt/);
 });

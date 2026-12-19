@@ -49,11 +49,16 @@ export function naming(matches: readonly Invocation[], words: ReadonlySet<string
 
 export const anyOf = (matches: readonly Invocation[]): Holder[] => matches.map(match => ({ pid: match.pid, name: match.program }));
 
-/** Processes whose command line mentions a path inside one of the labelled roots, named by the label. */
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, match => `\\${match}`);
+
+/**
+ * Processes whose command line mentions a path inside one of the labelled roots, named by the
+ * label. The whole command line is searched, so paths with spaces match too.
+ */
 export function usingPaths(processes: readonly ProcessInfo[], roots: readonly { path: string; label: string }[]): Holder[] {
   return processes.flatMap(process => {
-    const tokens = process.args.split(/\s+/);
-    const root = roots.find(({ path }) => tokens.some(token => token === path || token.includes(`${path}/`) || token.endsWith(`=${path}`)));
+    const text = process.args || process.command;
+    const root = roots.find(({ path }) => text.includes(`${path}/`) || new RegExp(`(^|[\\s=])${escapeRegExp(path)}(\\s|$)`).test(text));
     return root ? [{ pid: process.pid, name: `a program from ${root.label}` }] : [];
   });
 }

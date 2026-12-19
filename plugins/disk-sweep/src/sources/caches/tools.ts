@@ -369,6 +369,8 @@ const brewEnv = (maxAgeDays: string) => ({
 });
 /** `Would remove: <path> (<size>)`, `Would remove (broken link): <path>`, `Would remove (empty directory): <path>`. */
 const brewPreviewLine = /^Would remove(?: \((?:broken link|empty directory)\))?: (\/.+?)(?: \([^()]*\))?$/;
+/** `Would prune 12 files from: <folder>`: old files inside a content-addressed cache folder, counted not listed. */
+const brewPruneLine = /^Would prune .+ from: (\/.+)$/;
 
 /** Homebrew downloads its package data during a dry run only when none is cached yet. */
 async function hasPackageData(cache: string) {
@@ -401,14 +403,18 @@ const brew: Adapter = {
       return blocked;
     }
     const preview = await query(ctx, "brew", ["cleanup", "--dry-run"], env);
-    const paths = [...new Set(preview.split("\n").map(line => brewPreviewLine.exec(line.trim())?.[1]).filter((path): path is string => !!path))].sort();
+    const lines = preview.split("\n").map(line => line.trim());
+    const pruned = [...new Set(lines.map(line => brewPruneLine.exec(line)?.[1]).filter((path): path is string => !!path))].sort();
+    // Listed removals plus folders Homebrew prunes inside; both are part of the reviewed scope and fingerprint.
+    const paths = [...new Set([...lines.map(line => brewPreviewLine.exec(line)?.[1]).filter((path): path is string => !!path), ...pruned])].sort();
     if (!paths.length) return { absent: "Homebrew has nothing to clean up" };
     const uninstalls = /autoremov|would uninstall/i.test(preview);
     const oldKegs = paths.filter(path => path.startsWith(`${prefix}/Cellar/`) || path.startsWith(`${prefix}/Caskroom/`));
     return {
       label: "Homebrew",
       provenance,
-      gain: sized("about"),
+      // Pruned folders are measured whole although only their old files go: an upper bound then.
+      gain: sized(pruned.length ? "upTo" : "about"),
       action,
       detail: `${paths.length} paths in the brew cleanup preview`,
       paths,
@@ -422,10 +428,11 @@ const brew: Adapter = {
         title: "Run brew cleanup",
         effects: `Runs brew cleanup for ${prefix}, which removes the ${paths.length} paths listed below (brew cleanup --dry-run with the same settings): `
           + `old versions of installed formulae (current, linked and pinned ones stay), downloads older than ${maxAgeDays} days, old logs, temporary staging, `
-          + "broken links and empty folders. It also removes, without listing them, stale lock files, .DS_Store files and cache-database entries. "
+          + `broken links and empty folders${pruned.length ? `, and old files inside ${pruned.join(", ")}` : ""}. `
+          + `It also removes, without listing them, downloads in ${join(cache, "downloads")} that no cached file refers to, empty API source folders, stale lock files, .DS_Store files and cache-database entries. `
           + "HOMEBREW_NO_AUTOREMOVE=1 keeps unused dependency formulae installed; HOMEBREW_NO_AUTO_UPDATE=1 skips the update. Never --prune=all or --scrub.",
         step: { type: "command", args: ["cleanup"], env, timeoutMs: minutes(10) },
-        gain: { kind: "about", bytes: null },
+        gain: { kind: pruned.length ? "upTo" : "about", bytes: null },
         measurePaths: paths,
         fingerprint: { version: toolVersion, prefix, cache, maxAgeDays, preview: hash(paths) },
       },

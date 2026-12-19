@@ -270,3 +270,30 @@ test("Docker build cache of a running local engine is pruned through that endpoi
     await fixture.cleanup();
   }
 });
+
+test("brew's pruned folders are reviewed, unlisted downloads are disclosed, and paths with spaces keep tools busy", async () => {
+  const fixture = await fixtureRoot();
+  try {
+    const root = join(await realpath(fixture.root), "Dev Tools");
+    await mkdir(root);
+    const { at, brewPreview, script } = await machine(root);
+    const pruned = at("brew", "content-cache");
+    const withPrune = answer(script, { tool: "brew", args: ["cleanup", "--dry-run"], result: out([
+      `Would remove: ${brewPreview[0]} (3 files, 12KB)`, `Would prune 12 files from: ${pruned}`,
+    ].join("\n")) });
+    const processes: ProcessInfo[] = [{ pid: 21, ppid: 1, user: "dev", command: "node", args: `${at("mise", "node", "20.1.0")}/bin/node server.js` }];
+    const { ctx } = context(withPrune, { missing: ["docker", "ccache"], processes });
+    const { items } = await cachesSource.inventory(ctx);
+    const brew = item(items, "brew");
+    assert.deepEqual(brew.paths, [brewPreview[0], pruned].sort());
+    const planned = await cachesSource.plan(ctx, { item: brew, actionId: "cleanup" });
+    assert.ok(planned.ok);
+    assert.match(planned.operation.effects, /old files inside .*content-cache/);
+    assert.match(planned.operation.effects, /downloads in .*downloads that no cached file refers to/);
+    assert.equal(planned.operation.gain.kind, "upTo");
+    const plain = await cachesSource.plan(context(script, { missing: ["docker", "ccache"] }).ctx, { item: item((await cachesSource.inventory(context(script, { missing: ["docker", "ccache"] }).ctx)).items, "brew"), actionId: "cleanup" });
+    assert.ok(plain.ok && plain.operation.fingerprint !== planned.operation.fingerprint, "a pruned folder changes what was reviewed");
+    // A Node from an install folder whose path has a space still keeps mise busy.
+    assert.equal(item(items, "mise").disabledReason, "mise is in use: a program from node@20.1.0 (pid 21)");
+  } finally { await fixture.cleanup(); }
+});

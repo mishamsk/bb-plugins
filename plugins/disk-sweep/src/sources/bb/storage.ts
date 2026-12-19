@@ -15,7 +15,7 @@ import { canonicalJson } from "../../shared/digest.ts";
 import { itemId, operationId, type ActionOffer, type DraftOperation, type Item, type Operation, type Refusal } from "../../shared/model.ts";
 import type { PlanResult, PlanTarget, Scope, ServerContext, ServerSource, SourceInventory } from "../../shared/source.ts";
 import {
-  busyStatus, forgetState, message, outputText, readState, storagePluginId, threadLink, threadNotes, threadTitle,
+  busyStatus, environmentPaths, forgetState, message, outputText, readState, storagePluginId, threadLink, threadNotes, threadTitle,
   type BbEnvironment, type BbState, type BbThread,
 } from "./read.ts";
 
@@ -50,7 +50,7 @@ async function folders(ctx: ServerContext, root: string, scope?: Scope): Promise
   return { folders: listing.children.filter(child => child.directory && segment(child.name)).map(child => ({ name: child.name, path: child.path, bytes: child.bytes })), error: listing.error };
 }
 
-function block(thread: BbThread, contained: readonly BbEnvironment[], state: BbState): Block | null {
+function block(thread: BbThread, folder: string, contained: readonly BbEnvironment[], state: BbState): Block | null {
   if (thread.archivedAt === null) return { status: "unavailable", reason: "The thread is not archived. Archive it first." };
   const busy = busyStatus(thread);
   if (busy) return { status: "busy", reason: `The thread is still ${busy}.` };
@@ -59,7 +59,7 @@ function block(thread: BbThread, contained: readonly BbEnvironment[], state: BbS
   if (thread.environmentId === null) return { status: "unsupported", reason: "The thread has no environment, so bb cannot confirm this machine holds its storage. Clear it from Storage & retention." };
   // Storage & retention would delete such an environment first, with the provider's own branch and
   // checkout effects; review and remove it on its own row instead.
-  if (contained.length) return { status: "unavailable", reason: `Contains bb worktree ${contained.map(environment => environment.path).join(", ")}. Remove it from the worktree list first.` };
+  if (contained.length) return { status: "unavailable", reason: `Contains bb worktree ${contained.map(environment => environmentPaths(environment).find(path => inside(path, folder)) ?? environment.id).join(", ")}. Remove it from the worktree list first.` };
   if (!state.threadsComplete) return { status: "unavailable", reason: "bb has more threads than Disk Sweep reads, so this folder's links may be incomplete." };
   return null;
 }
@@ -67,7 +67,8 @@ function block(thread: BbThread, contained: readonly BbEnvironment[], state: BbS
 function rows(state: BbState, root: string, list: readonly Folder[]): Row[] {
   return list.map(folder => {
     const thread = state.threads.get(folder.name) ?? null;
-    const contained = state.environments.filter(environment => environment.path !== null && inside(trim(environment.path), folder.path));
+    // Main and extra folders of every environment, live ones included.
+    const contained = state.environments.filter(environment => environmentPaths(environment).some(path => inside(path, folder.path)));
     const notes: string[] = [];
     const threads = thread ? [threadLink(thread, "storage")] : [];
     if (thread) {
@@ -80,7 +81,7 @@ function rows(state: BbState, root: string, list: readonly Folder[]): Row[] {
         if (!threads.some(existing => existing.threadId === link.thread.id && existing.relation === link.relation)) threads.push(threadLink(link.thread, link.relation));
       }
     }
-    const rowBlock: Block | null = thread ? block(thread, contained, state) : { status: "unsupported", reason: "No bb thread has this id. Storage & retention's Remove orphans handles orphaned folders." };
+    const rowBlock: Block | null = thread ? block(thread, folder.path, contained, state) : { status: "unsupported", reason: "No bb thread has this id. Storage & retention's Remove orphans handles orphaned folders." };
     const actions: ActionOffer[] = thread ? [{ id: "clear", label: "Clear thread storage", mode: "apply", extraConfirm: clearConfirm, disabledReason: rowBlock?.reason ?? null }] : [];
     return {
       thread, contained, block: rowBlock,

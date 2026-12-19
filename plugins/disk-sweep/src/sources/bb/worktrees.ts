@@ -18,7 +18,7 @@ import { canonicalJson } from "../../shared/digest.ts";
 import { itemId, operationId, type ActionOffer, type DraftOperation, type Estimate, type Item, type Operation, type Refusal } from "../../shared/model.ts";
 import type { PlanResult, PlanTarget, Scope, ServerContext, ServerSource, SourceInventory } from "../../shared/source.ts";
 import {
-  busyStatus, checkoutBranch, forgetState, gtPluginId, gtResolveSchema, message, outputText, providerKind, readGit, readState, threadLink, threadNotes, threadTitle,
+  busyStatus, checkoutBranch, occupantOf, forgetState, gtPluginId, gtResolveSchema, message, outputText, providerKind, readGit, readState, threadLink, threadNotes, threadTitle,
   type BbEnvironment, type BbState, type BbThread, type EnvironmentLink, type GitState, type GtAction, type GtPending, type ProviderKind,
 } from "./read.ts";
 
@@ -77,7 +77,14 @@ function environmentBlock(environment: BbEnvironment, provider: ProviderKind | n
  * detached HEAD. gt Worktrees removes without --force and keeps a worktree with changes.
  */
 function checkoutBlock(environment: BbEnvironment, provider: ProviderKind, git: GitState | undefined): Block | null {
-  if (provider === "gt") return null;
+  if (provider === "gt") {
+    // gt Worktrees keeps a checkout with changes, but commits on a detached HEAD or another branch
+    // than the one it recorded would not be kept.
+    if (!git || git.state === "unknown") return { status: "unavailable", reason: `Could not read its git status${git ? `: ${git.message}` : ""}, so Disk Sweep cannot confirm which commits it holds.` };
+    if (git.detached) return { status: "unavailable", reason: "HEAD is detached, so its commits are on no branch and removal could leave them unreachable. Check out its branch first." };
+    if (environment.branchName && git.branch !== environment.branchName) return { status: "changed", reason: `The checkout is on ${git.branch ?? "no branch"}, not ${environment.branchName}.` };
+    return null;
+  }
   if (environment.additionalPaths.length) return { status: "unavailable", reason: `It also has worktrees of ${plural(environment.additionalPaths.length, "other repository")} whose changes Disk Sweep cannot check; bb would force-remove them.` };
   if (!git || git.state === "unknown") return { status: "unavailable", reason: `Could not read its git status${git ? `: ${git.message}` : ""}. bb force-removes the checkout, so uncommitted files would be lost.` };
   if (git.state === "dirty") return { status: "unavailable", reason: `${plural(git.files, "uncommitted or untracked file")}. Commit or discard them first; bb force-removes the checkout.` };
@@ -97,7 +104,9 @@ function environmentRow(environment: BbEnvironment, links: readonly EnvironmentL
   const provider = providerKind(environment.environmentProviderId);
   const teardown = environment.lifecycle.teardown;
   const needsRecovery = teardown?.needsRecovery === true;
-  const base = environmentBlock(environment, provider, links, state);
+  const occupant = occupantOf(state.environments, path, environment.id);
+  const base = environmentBlock(environment, provider, links, state)
+    ?? (occupant ? { status: "unavailable" as const, reason: `bb environment ${occupant.environment.id} also uses ${occupant.path}, inside this worktree.` } : null);
   // Recover retries the same removal, so it gets the same safeguards.
   const safe = base ?? (provider ? checkoutBlock(environment, provider, git) : null);
   const branch = environment.branchName ?? "no branch";
@@ -203,8 +212,8 @@ function gtDeleteBlock(item: GtPending, thread: BbThread | undefined, state: BbS
   if (thread && thread.archivedAt === null) return { status: "unavailable", reason: `Thread ${threadTitle(thread)} is live again; decide after archiving it.` };
   if (thread && busyStatus(thread)) return { status: "busy", reason: `Thread ${threadTitle(thread)} is still ${busyStatus(thread)}.` };
   if (item.kind !== "uncommitted-worktree") return null;
-  const occupant = state.environments.find(environment => environment.path !== null && trim(environment.path) === trim(item.worktreePath));
-  if (occupant) return { status: "changed", reason: `bb environment ${occupant.id} now uses ${item.worktreePath}.` };
+  const occupant = occupantOf(state.environments, item.worktreePath);
+  if (occupant) return { status: "changed", reason: `bb environment ${occupant.environment.id} now uses ${occupant.path}.` };
   if (!checkout || "error" in checkout) return { status: "unavailable", reason: `Could not confirm ${item.worktreePath} is still on branch ${item.branch}${checkout && "error" in checkout ? `: ${checkout.error}` : ""}.` };
   if (checkout.branch !== item.branch) return { status: "changed", reason: `${item.worktreePath} is now on ${checkout.branch ?? "no branch"}, not ${item.branch}.` };
   return null;
@@ -271,7 +280,7 @@ async function rows(ctx: ServerContext, state: BbState, scope?: Scope): Promise<
   const wanted = scope ? new Set(scope.keys) : null;
   const environments = state.environments.filter(environment => isWorktree(environment) && (!wanted || wanted.has(environment.id)));
   const pending = state.gt.items.filter(item => !wanted || wanted.has(gtKeyPrefix + item.id));
-  const git = await readGit(ctx, environments.filter(environment => providerKind(environment.environmentProviderId) === "built-in").map(environment => environment.id), scope ? "fresh" : "list");
+  const git = await readGit(ctx, environments.filter(environment => providerKind(environment.environmentProviderId) !== null).map(environment => environment.id), scope ? "fresh" : "list");
   const checkouts = new Map<string, CheckoutState>();
   for (const item of pending) if (item.kind === "uncommitted-worktree") checkouts.set(item.id, await checkoutBranch(ctx, item.worktreePath));
   return [

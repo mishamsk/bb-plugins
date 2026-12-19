@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { lstat, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
-import { dustSize, parseDustJson, parseDyskVolume } from "../src/host/measure.ts";
+import { dustChildren, dustSize, parseDustJson, parseDyskVolume } from "../src/host/measure.ts";
 import { readWorktreeBranch } from "../src/host/service.ts";
 import { removeInside } from "../src/host/remove.ts";
 import { computeUncovered, outermost, parsePs } from "../src/host/reports.ts";
@@ -210,4 +210,14 @@ test("worktree branches are read from files, and sizes tell missing from unreada
   assert.deepEqual(await dustSize(tools, join(root, "whole"), 1000), { id: join(root, "whole"), bytes: 4096, error: null });
   assert.deepEqual(await dustSize(tools, join(root, "gone"), 1000), { id: join(root, "gone"), bytes: 0, error: null, missing: true });
   assert.deepEqual(await dustSize(tools, join(root, "partial"), 1000), { id: join(root, "partial"), bytes: null, error: "Some folders could not be read" });
+  // A failed run that still printed JSON, and a breakdown with read errors, give no sizes.
+  const failing = new MachineTools({
+    machine: { ...testMachine, binaries: { dust: [dust] } }, shell: { env: { PATH: "" }, info: { mode: "none", path: null, message: null }, captured: false },
+    runner: async argv => ({ ...ok(JSON.stringify({ size: "4096B", name: argv.at(-1), children: [{ size: "4096B", name: join(root, "whole/x"), children: [] }] })), exitCode: argv.includes("0") ? 1 : 0, stderr: "Permission denied" }),
+    neutralCwd: root, signal: new AbortController().signal,
+  });
+  assert.deepEqual(await dustSize(failing, join(root, "whole"), 1000), { id: join(root, "whole"), bytes: null, error: "dust failed (exit 1)" });
+  await writeFile(join(root, "whole/x"), "x");
+  const children = await dustChildren(failing, join(root, "whole"), 1000);
+  assert.deepEqual([children.error, children.children.map(child => child.bytes)], ["Some folders could not be read", [null]]);
 });

@@ -57,7 +57,8 @@ export async function dustSize(tools: MachineTools, path: string, timeoutMs: num
   try {
     const result = await tools.run("dust", [...dustBase, "-d", "0", path], { timeoutMs, maxOutputBytes: 1 << 20 });
     if (result.timedOut) return { id: path, bytes: null, error: "Timed out" };
-    if (result.exitCode !== 0 && !result.stdout.trim()) return { id: path, bytes: null, error: `dust failed (exit ${result.exitCode ?? result.signal})` };
+    // A failed run can still print JSON for what it reached: that is not a complete size.
+    if (result.exitCode !== 0) return { id: path, bytes: null, error: `dust failed (exit ${result.exitCode ?? result.signal})` };
     const [root] = parseDustJson(result.stdout);
     if (!root) return { id: path, bytes: null, error: "dust printed nothing" };
     const problem = dustProblem(result.stderr);
@@ -71,7 +72,9 @@ export async function dustTree(tools: MachineTools, path: string, options: { dep
     const result = await tools.run("dust", [...dustBase, "-d", String(options.depth), "-n", String(options.lines), path], { timeoutMs: options.timeoutMs, maxOutputBytes: 8 << 20 });
     if (result.timedOut) return { tree: null, error: "Timed out" };
     const [tree] = result.stdout.trim() ? parseDustJson(result.stdout) : [];
-    return tree ? { tree, error: dustProblem(result.stderr) } : { tree: null, error: `dust failed (exit ${result.exitCode ?? result.signal})` };
+    const failed = result.exitCode !== 0 ? `dust failed (exit ${result.exitCode ?? result.signal})` : null;
+    // A partial tree still orients uncovered space; callers that need sizes must check `error`.
+    return tree ? { tree, error: failed ?? dustProblem(result.stderr) } : { tree: null, error: failed ?? "dust printed nothing" };
   } catch (error) { return { tree: null, error: error instanceof Error ? error.message : String(error) }; }
 }
 
@@ -83,7 +86,8 @@ export async function dustChildren(tools: MachineTools, root: string, timeoutMs:
     return code === "ENOENT" ? { exists: false, children: [], error: null } : { exists: true, children: [], error: `Cannot read: ${code ?? "error"}` };
   }
   const { tree, error } = await dustTree(tools, root, { depth: 1, lines: 100000, timeoutMs });
-  const sizes = new Map((tree?.children ?? []).map(child => [child.path, child.bytes]));
+  // Which child an incomplete run missed is unknown, so none of them gets a size.
+  const sizes = new Map(error ? [] : (tree?.children ?? []).map(child => [child.path, child.bytes]));
   const children = await Promise.all(names.sort().map(async name => {
     const path = join(root, name);
     let directory = false;

@@ -42,8 +42,8 @@ export type EnvironmentLink = { thread: BbThread; relation: "primary" | "attache
 
 /** `unmerged`: commits not in the base branch. `detached`: HEAD is on no branch. */
 export type GitState =
-  | { state: "clean"; unmerged: boolean; detached: boolean }
-  | { state: "dirty"; files: number; unmerged: boolean; detached: boolean }
+  | { state: "clean"; unmerged: boolean; detached: boolean; branch: string | null }
+  | { state: "dirty"; files: number; unmerged: boolean; detached: boolean; branch: string | null }
   | { state: "unknown"; message: string };
 
 const gtActionSchema = z.enum(["keep", "delete", "force-delete", "dismiss"]);
@@ -164,10 +164,12 @@ function gitState(row: unknown, failure: string | null): GitState {
     return { state: "unknown", message: failure ?? (typeof outcome?.message === "string" ? outcome.message : `git status is ${typeof outcome?.outcome === "string" ? outcome.outcome : "unavailable"}`) };
   }
   const tree = parsed.data.workspace.workingTree;
-  const detached = parsed.data.workspace.checkout?.kind !== "branch";
+  const checkout = parsed.data.workspace.checkout as { kind?: string; branchName?: unknown } | undefined;
+  const detached = checkout?.kind !== "branch";
+  const branch = !detached && typeof checkout?.branchName === "string" ? checkout.branchName : null;
   const unmerged = tree.state === "committed_unmerged" || tree.state === "dirty_and_committed_unmerged";
   const dirty = tree.hasUncommittedChanges || tree.fileCount > 0 || tree.state === "untracked" || tree.state.startsWith("dirty");
-  return dirty ? { state: "dirty", files: tree.fileCount, unmerged, detached } : { state: "clean", unmerged, detached };
+  return dirty ? { state: "dirty", files: tree.fileCount, unmerged, detached, branch } : { state: "clean", unmerged, detached, branch };
 }
 
 /**
@@ -200,6 +202,28 @@ export async function readGit(ctx: ServerContext, environmentIds: readonly strin
 export async function checkoutBranch(ctx: ServerContext, path: string): Promise<{ branch: string | null } | { error: string }> {
   if (!ctx.host.worktreeBranch) return { error: "this Disk Sweep host cannot read a checkout's branch" };
   try { return { branch: await ctx.host.worktreeBranch(path) }; } catch (error) { return { error: message(error) }; }
+}
+
+const trimPath = (path: string) => path.length > 1 ? path.replace(/\/+$/, "") : path;
+
+/** Every folder an environment works in: its main path and the extra repository folders it adds. */
+export function environmentPaths(environment: BbEnvironment): string[] {
+  const extra = (environment.additionalPaths ?? []).map(entry => entry.path);
+  return [environment.path, ...extra].filter((path): path is string => typeof path === "string" && path.length > 0).map(trimPath);
+}
+
+/**
+ * The first environment, other than `except`, with any of its folders at or inside `folder`: a
+ * live checkout there would be lost with it.
+ */
+export function occupantOf(environments: readonly BbEnvironment[], folder: string, except?: string): { environment: BbEnvironment; path: string } | null {
+  const root = trimPath(folder);
+  for (const environment of environments) {
+    if (environment.id === except) continue;
+    const path = environmentPaths(environment).find(candidate => candidate === root || candidate.startsWith(`${root}/`));
+    if (path) return { environment, path };
+  }
+  return null;
 }
 
 export function message(error: unknown) { return error instanceof Error ? error.message : String(error); }
