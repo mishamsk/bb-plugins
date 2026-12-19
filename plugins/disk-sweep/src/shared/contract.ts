@@ -1,0 +1,157 @@
+/**
+ * RPC contracts. Lead-owned.
+ *
+ * - `hostContract`: server → this plugin's host worker on the chosen machine.
+ * - `uiContract`: page → server. The page passes only machine ids, item/action ids from a server
+ *   report, and a plan token; never paths, commands or environment.
+ */
+import { defineRpcContract } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+import {
+  itemSchema, machineSchema, machineStateSchema, operationSchema, outcomeSchema, refusalSchema, reportSchema,
+  reviewedPlanSchema, selectionSchema, shellInfoSchema, snapshotsSchema, sourceStatusSchema, toolStatusSchema, uncoveredSchema, volumeSchema,
+} from "./model.ts";
+import { limits, resolvedMachineSchema } from "./settings.ts";
+
+const machine = resolvedMachineSchema;
+const sizeResultSchema = z.object({
+  id: z.string(),
+  bytes: z.number().int().nonnegative().nullable(),
+  error: z.string().nullable(),
+}).strict();
+export type SizeResult = z.infer<typeof sizeResultSchema>;
+
+/** What one host scan returns; the server merges server-source items and builds the Report. */
+export const hostScanSchema = z.object({
+  platform: z.string(),
+  shell: shellInfoSchema,
+  volume: volumeSchema.nullable(),
+  snapshots: snapshotsSchema,
+  uncovered: uncoveredSchema.nullable(),
+  tools: z.array(toolStatusSchema),
+  sources: z.array(sourceStatusSchema),
+  items: z.array(itemSchema),
+  /** Sizes of the server-resolved paths passed in `external`, in the same order. */
+  external: z.array(sizeResultSchema),
+  errors: z.array(z.string()),
+}).strict();
+export type HostScan = z.infer<typeof hostScanSchema>;
+
+export const hostContract = defineRpcContract({
+  /** Shell environment, tool resolution and platform; no sizing. */
+  probe: {
+    input: z.object({ machine }).strict(),
+    output: z.object({ platform: z.string(), shell: shellInfoSchema, tools: z.array(toolStatusSchema) }).strict(),
+    experimental_retryable: true,
+  },
+  /**
+   * Read-only inventory of every host source plus volume, snapshots and uncovered space.
+   * `external` lists server-resolved paths (worktrees, thread storage) to size and count as inventoried.
+   */
+  scan: {
+    input: z.object({
+      scanId: z.string(), machine,
+      external: z.array(z.object({ id: z.string(), path: z.string() }).strict()),
+    }).strict(),
+    output: hostScanSchema,
+    experimental_retryable: true,
+  },
+  /** Dry run for host-source selections against a fresh read of each item. Read-only. */
+  plan: {
+    input: z.object({
+      machine,
+      selections: z.array(z.object({ item: itemSchema, actionId: z.string() }).strict()).max(limits.maxSelections),
+    }).strict(),
+    output: z.object({ operations: z.array(operationSchema), refused: z.array(refusalSchema) }).strict(),
+    experimental_retryable: true,
+  },
+  /**
+   * Apply one reviewed host-source operation. The host re-plans it from current state and runs the
+   * freshly derived steps only when the digest matches; it never runs commands from its input.
+   */
+  apply: {
+    input: z.object({ machine, operation: operationSchema }).strict(),
+    output: outcomeSchema,
+  },
+  /**
+   * Run the `remove` steps of a server-source operation the server already re-planned and matched.
+   * Command steps are refused here.
+   */
+  runSteps: {
+    input: z.object({ machine, operation: operationSchema }).strict(),
+    output: outcomeSchema,
+  },
+  /** Free space sample for before/after reporting. */
+  volume: {
+    input: z.object({ machine }).strict(),
+    output: z.object({ volume: volumeSchema.nullable(), error: z.string().nullable() }).strict(),
+    experimental_retryable: true,
+  },
+  /** dust sizes of given paths, one filesystem. */
+  sizePaths: {
+    input: z.object({ machine, paths: z.array(z.object({ id: z.string(), path: z.string() }).strict()).max(5000) }).strict(),
+    output: z.object({ sizes: z.array(sizeResultSchema) }).strict(),
+    experimental_retryable: true,
+  },
+  /** Direct children of `root` with their sizes; a missing root returns `exists: false`. */
+  sizeChildren: {
+    input: z.object({ machine, root: z.string() }).strict(),
+    output: z.object({
+      exists: z.boolean(),
+      children: z.array(z.object({ name: z.string(), path: z.string(), directory: z.boolean(), bytes: z.number().int().nonnegative().nullable() }).strict()),
+      error: z.string().nullable(),
+    }).strict(),
+    experimental_retryable: true,
+  },
+});
+
+export const hostSignals = {
+  progress: { payload: z.object({ jobId: z.string(), text: z.string() }).strict() },
+};
+
+export const uiContract = defineRpcContract({
+  machines: {
+    input: z.null(),
+    output: z.object({ machines: z.array(machineSchema) }).strict(),
+  },
+  state: {
+    input: z.object({ machineId: z.string().min(1) }).strict(),
+    output: machineStateSchema,
+  },
+  /** Start a read-only scan; discards any plan for the machine. */
+  startScan: {
+    input: z.object({ machineId: z.string().min(1) }).strict(),
+    output: machineStateSchema,
+  },
+  cancelScan: {
+    input: z.object({ machineId: z.string().min(1) }).strict(),
+    output: machineStateSchema,
+  },
+  /** Exact dry run of the selection against the latest scan. Replaces the machine's held plan. */
+  dryRun: {
+    input: z.object({
+      machineId: z.string().min(1), scanId: z.string().min(1),
+      selections: z.array(selectionSchema).min(1).max(limits.maxSelections),
+    }).strict(),
+    output: reviewedPlanSchema,
+  },
+  /**
+   * Consume the held plan once and start applying it. `confirmCount` must equal the plan's operation
+   * count, and `acknowledged` must list every operation with `extraConfirm`.
+   */
+  apply: {
+    input: z.object({
+      machineId: z.string().min(1), token: z.string().min(1),
+      confirmCount: z.number().int().positive(),
+      acknowledged: z.array(z.string()),
+    }).strict(),
+    output: machineStateSchema,
+  },
+  discardPlan: {
+    input: z.object({ machineId: z.string().min(1) }).strict(),
+    output: machineStateSchema,
+  },
+});
+
+/** Realtime channel: published with `{ machineId }` whenever that machine's state changes. */
+export const stateChannel = "disk-sweep-state";

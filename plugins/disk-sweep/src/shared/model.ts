@@ -1,0 +1,318 @@
+/**
+ * Shared domain model for Disk Sweep. Lead-owned: collaborators import from here and ask the
+ * lead for changes instead of editing it. Every value that crosses the host or UI boundary has a
+ * schema here, so both RPC contracts validate it.
+ */
+import { z } from "zod";
+
+// ── Identities ────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Where an item comes from. Each source has exactly one owner module:
+ * - lead (host): `volume`, `trash`, `snapshots`, `uncovered`
+ * - A (host, src/sources/caches, src/sources/versions): `caches`, `versions`
+ * - B (server, src/sources/bb): `worktrees`, `thread-storage`
+ */
+export const sourceIdSchema = z.enum(["trash", "snapshots", "caches", "versions", "worktrees", "thread-storage"]);
+export type SourceId = z.infer<typeof sourceIdSchema>;
+export const hostSourceIds = ["trash", "snapshots", "caches", "versions"] as const satisfies readonly SourceId[];
+export const serverSourceIds = ["worktrees", "thread-storage"] as const satisfies readonly SourceId[];
+
+/** External executables the host may run. A tool not found on the machine is hidden from the page. */
+export const toolIdSchema = z.enum(["dust", "dysk", "npm", "pnpm", "uv", "ccache", "go", "docker", "brew", "mise"]);
+export type ToolId = z.infer<typeof toolIdSchema>;
+
+/** Version inventories (A) that are not a single tool call. */
+export const productIdSchema = z.enum(["codex", "vscode-server", "zed"]);
+export type ProductId = z.infer<typeof productIdSchema>;
+
+/** Anything a machine's settings can turn off. dust and dysk are required and cannot be. */
+export const featureIdSchema = z.union([toolIdSchema.exclude(["dust", "dysk"]), productIdSchema]);
+export type FeatureId = z.infer<typeof featureIdSchema>;
+
+// ── Sizes ─────────────────────────────────────────────────────────────────────────────────────
+
+const bytes = z.number().int().nonnegative();
+
+/**
+ * How sure a byte count is. `exact`: measured and the action removes all of it. `about`: a
+ * measured estimate. `upTo`: an upper bound (a tool prune decides the subset). `unknown`: no number
+ * (bytes null). Totals sum each kind separately and never mix them.
+ */
+export const estimateSchema = z.object({
+  kind: z.enum(["exact", "about", "upTo", "unknown"]),
+  bytes: bytes.nullable(),
+}).strict();
+export type Estimate = z.infer<typeof estimateSchema>;
+
+// ── Inventory ─────────────────────────────────────────────────────────────────────────────────
+
+/** A thread an item belongs to or is linked with (B fills; UI shows). */
+export const threadLinkSchema = z.object({
+  threadId: z.string(),
+  title: z.string().nullable(),
+  /** `primary`: the environment the thread runs in; `attached`: a secondary link; `storage`: owns the storage folder. */
+  relation: z.enum(["primary", "attached", "storage"]),
+  archived: z.boolean(),
+  archivedAt: z.number().nullable(),
+  /** bb's run state, such as `running` or `idle`, when known. */
+  status: z.string().nullable(),
+}).strict();
+export type ThreadLink = z.infer<typeof threadLinkSchema>;
+
+/** One way to act on an item. `preview` actions dry-run but never apply. */
+export const actionOfferSchema = z.object({
+  id: z.string().min(1),
+  label: z.string(),
+  mode: z.enum(["apply", "preview"]),
+  /** Text of a second confirmation the user must tick, such as "saved files may be the only copy". */
+  extraConfirm: z.string().nullable(),
+  /** Set when this action cannot be selected now. */
+  disabledReason: z.string().nullable(),
+}).strict();
+export type ActionOffer = z.infer<typeof actionOfferSchema>;
+
+/** One row on the page. */
+export const itemSchema = z.object({
+  /** `${source}:${key}`, unique within one scan. */
+  id: z.string().min(1),
+  source: sourceIdSchema,
+  /** Module-chosen stable key, unique within the source (a tool id, a product+version, an environment id). */
+  key: z.string().min(1),
+  /** Grouping for bulk selection and display: a tool id, a product id, `worktree`, `thread-storage`, `trash`. */
+  group: z.string().min(1),
+  label: z.string(),
+  detail: z.string().nullable(),
+  /** Absolute paths on the machine this item covers. Measured once; counted as inventoried for uncovered space. */
+  paths: z.array(z.string()),
+  /** Allocated bytes of `paths` (dust, one filesystem). Null when not measured or unreadable. */
+  allocatedBytes: bytes.nullable(),
+  gain: estimateSchema,
+  /** How each path was found, e.g. "npm config get cache (login shell)". */
+  provenance: z.array(z.string()),
+  actions: z.array(actionOfferSchema),
+  /** Set when the whole row is blocked (busy, tool missing, unknown state). */
+  disabledReason: z.string().nullable(),
+  threads: z.array(threadLinkSchema),
+  notes: z.array(z.string()),
+}).strict();
+export type Item = z.infer<typeof itemSchema>;
+
+export const toolStatusSchema = z.object({
+  tool: toolIdSchema,
+  state: z.enum(["found", "missing", "disabled", "error"]),
+  /** Launch prefix: `[executable]` or an override launcher such as `[/abs/mise, x, --, dust]`. */
+  argv: z.array(z.string()).nullable(),
+  source: z.enum(["override", "shell", "worker"]).nullable(),
+  version: z.string().nullable(),
+  message: z.string().nullable(),
+}).strict();
+export type ToolStatus = z.infer<typeof toolStatusSchema>;
+
+export const sourceStatusSchema = z.object({
+  source: sourceIdSchema,
+  state: z.enum(["ok", "partial", "unavailable", "disabled", "error"]),
+  message: z.string().nullable(),
+  durationMs: z.number().int().nonnegative(),
+}).strict();
+export type SourceStatus = z.infer<typeof sourceStatusSchema>;
+
+/** The filesystem holding the host user's home, from dysk's unrounded stats. */
+export const volumeSchema = z.object({
+  mount: z.string(),
+  filesystem: z.string(),
+  totalBytes: bytes,
+  usedBytes: bytes,
+  availableBytes: bytes,
+}).strict();
+export type Volume = z.infer<typeof volumeSchema>;
+
+/**
+ * macOS local Time Machine snapshots. `privateBytes` is a lower bound of space only snapshots hold
+ * (fs_snapshot_list private size), never added to free space. `state: unsupported` keeps the count
+ * with unknown bytes; a successful read of none is count 0, bytes 0.
+ */
+export const snapshotsSchema = z.object({
+  state: z.enum(["read", "unsupported", "not-applicable", "error"]),
+  count: z.number().int().nonnegative().nullable(),
+  privateBytes: bytes.nullable(),
+  message: z.string().nullable(),
+}).strict();
+export type Snapshots = z.infer<typeof snapshotsSchema>;
+
+/** used − distinct inventoried bytes on the main volume, and its largest outside paths. */
+export const uncoveredSchema = z.object({
+  usedBytes: bytes,
+  inventoriedBytes: bytes,
+  /** Null when the arithmetic is inconsistent (inventory exceeds used). */
+  uncoveredBytes: bytes.nullable(),
+  largest: z.array(z.object({ path: z.string(), bytes }).strict()),
+  remainderBytes: bytes.nullable(),
+  gaps: z.array(z.object({ path: z.string(), reason: z.string() }).strict()),
+}).strict();
+export type Uncovered = z.infer<typeof uncoveredSchema>;
+
+export const shellInfoSchema = z.object({
+  mode: z.enum(["login", "explicit", "none"]),
+  path: z.string().nullable(),
+  /** Set when capturing the shell environment failed and the worker environment was used instead. */
+  message: z.string().nullable(),
+}).strict();
+
+export const reportSchema = z.object({
+  scanId: z.string(),
+  machineId: z.string(),
+  platform: z.string(),
+  startedAt: z.number(),
+  finishedAt: z.number(),
+  shell: shellInfoSchema,
+  volume: volumeSchema.nullable(),
+  snapshots: snapshotsSchema,
+  uncovered: uncoveredSchema.nullable(),
+  tools: z.array(toolStatusSchema),
+  sources: z.array(sourceStatusSchema),
+  items: z.array(itemSchema),
+  errors: z.array(z.string()),
+}).strict();
+export type Report = z.infer<typeof reportSchema>;
+
+// ── Review and apply ──────────────────────────────────────────────────────────────────────────
+
+export const selectionSchema = z.object({ itemId: z.string().min(1), actionId: z.string().min(1) }).strict();
+export type Selection = z.infer<typeof selectionSchema>;
+
+/** An exact command, shown verbatim in review. Runs as an argv list, never through a shell. */
+export const commandSpecSchema = z.object({
+  /** argv[0] is an absolute executable; a configured launcher (mise x -- tool) is spelled out in full. */
+  argv: z.array(z.string()).min(1),
+  cwd: z.string(),
+  /** Variables set on top of the machine's resolved tool environment. */
+  env: z.record(z.string(), z.string()),
+  timeoutMs: z.number().int().positive(),
+}).strict();
+export type CommandSpec = z.infer<typeof commandSpecSchema>;
+
+/**
+ * One reviewed effect. `command` and `remove` run on the host by lead code; `server` steps run
+ * through the owning server source's `execute` (B), such as a gt pending-item resolution.
+ */
+export const stepSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("command"), command: commandSpecSchema }).strict(),
+  z.object({
+    type: z.literal("remove"),
+    /** Every path must sit strictly inside `root`, on the same filesystem; symlinks are removed, not followed. */
+    root: z.string(),
+    paths: z.array(z.string()).min(1),
+  }).strict(),
+  z.object({
+    type: z.literal("server"),
+    action: z.string().min(1),
+    /** Opaque ids the server source needs; shown in review. */
+    target: z.record(z.string(), z.string()),
+    description: z.string(),
+  }).strict(),
+]);
+export type Step = z.infer<typeof stepSchema>;
+
+export const operationSchema = z.object({
+  /** `${itemId}#${actionId}`. */
+  id: z.string(),
+  itemId: z.string(),
+  source: sourceIdSchema,
+  actionId: z.string(),
+  title: z.string(),
+  /** Plain description of what happens and what stays. */
+  effects: z.string(),
+  steps: z.array(stepSchema).min(1),
+  gain: estimateSchema,
+  /** Paths re-measured before and after for the observed change. */
+  measurePaths: z.array(z.string()),
+  extraConfirm: z.string().nullable(),
+  /** Module-chosen state that must be unchanged at apply (identities, versions, link sets). Not sizes that drift. */
+  fingerprint: z.string(),
+  /** sha256 over everything above (src/shared/digest.ts). Apply re-plans and compares. */
+  digest: z.string(),
+}).strict();
+export type Operation = z.infer<typeof operationSchema>;
+export type DraftOperation = Omit<Operation, "digest">;
+
+export const refusalSchema = z.object({
+  itemId: z.string(),
+  actionId: z.string(),
+  status: z.enum(["busy", "changed", "unavailable", "unsupported", "preview-only"]),
+  reason: z.string(),
+}).strict();
+export type Refusal = z.infer<typeof refusalSchema>;
+
+export const totalsSchema = z.object({
+  operations: z.number().int().nonnegative(),
+  exactBytes: bytes, aboutBytes: bytes, upToBytes: bytes,
+  unknownCount: z.number().int().nonnegative(),
+}).strict();
+
+/** A dry run the server holds: single use, short-lived, bound to one machine and scan. */
+export const reviewedPlanSchema = z.object({
+  token: z.string(),
+  machineId: z.string(),
+  scanId: z.string(),
+  createdAt: z.number(),
+  expiresAt: z.number(),
+  operations: z.array(operationSchema),
+  refused: z.array(refusalSchema),
+  totals: totalsSchema,
+}).strict();
+export type ReviewedPlan = z.infer<typeof reviewedPlanSchema>;
+
+export const outcomeSchema = z.object({
+  operationId: z.string(),
+  status: z.enum(["done", "skipped", "failed"]),
+  reason: z.string().nullable(),
+  beforeBytes: bytes.nullable(),
+  afterBytes: bytes.nullable(),
+  /** Bounded tail of command output. */
+  output: z.string(),
+}).strict();
+export type Outcome = z.infer<typeof outcomeSchema>;
+
+export const runSchema = z.object({
+  runId: z.string(),
+  planToken: z.string(),
+  machineId: z.string(),
+  state: z.enum(["running", "done", "cancelled", "failed"]),
+  startedAt: z.number(),
+  finishedAt: z.number().nullable(),
+  freeBefore: bytes.nullable(),
+  freeAfter: bytes.nullable(),
+  outcomes: z.array(outcomeSchema),
+}).strict();
+export type Run = z.infer<typeof runSchema>;
+
+// ── Machines and page state ───────────────────────────────────────────────────────────────────
+
+export const machineSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  connected: z.boolean(),
+  platform: z.string().nullable(),
+}).strict();
+export type Machine = z.infer<typeof machineSchema>;
+
+export const scanJobSchema = z.object({
+  state: z.enum(["idle", "running", "done", "failed", "cancelled"]),
+  startedAt: z.number().nullable(),
+  progress: z.string().nullable(),
+  error: z.string().nullable(),
+}).strict();
+
+export const machineStateSchema = z.object({
+  machineId: z.string(),
+  scan: scanJobSchema,
+  /** The last report; stale once a newer scan starts. */
+  report: reportSchema.nullable(),
+  plan: reviewedPlanSchema.nullable(),
+  run: runSchema.nullable(),
+}).strict();
+export type MachineState = z.infer<typeof machineStateSchema>;
+
+export const itemId = (source: SourceId, key: string) => `${source}:${key}`;
+export const operationId = (itemIdValue: string, actionId: string) => `${itemIdValue}#${actionId}`;

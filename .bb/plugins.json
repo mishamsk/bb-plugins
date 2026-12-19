@@ -5,6 +5,7 @@
   "plugins": [
     { "name": "gt-worktrees", "source": "./plugins/gt-worktrees" },
     { "name": "mission-control", "source": "./plugins/mission-control" },
-    { "name": "kata-task-view", "source": "./plugins/kata-task-view" }
+    { "name": "kata-task-view", "source": "./plugins/kata-task-view" },
+    { "name": "disk-sweep", "source": "./plugins/disk-sweep" }
   ]
 }
