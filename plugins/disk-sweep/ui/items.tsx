@@ -7,7 +7,7 @@ import { cn } from "../lib/utils.ts";
 import type { Item, Report, ThreadLink } from "../src/shared/model.ts";
 import {
   activeShortcut, allocatedTotal, archivedCounts, blockedReason, enabledActions, estimateKindLabel, formatBytes, gainText,
-  isGtPending, isSelectable, relationLabel, sections, threadName, threadState, type ArchivedShortcut, type Overlap, type Section, type SelectionMap,
+  bulkExcluded, isGtPending, isSelectable, isUserHeld, relationLabel, sections, threadName, threadState, type ArchivedShortcut, type Overlap, type Section, type SelectionMap,
 } from "./logic.ts";
 import { Eyebrow, Mono, Panel, Tag } from "./primitives.tsx";
 
@@ -46,7 +46,7 @@ function ArchivedShortcuts({ report, selection, disabled, onShortcut }: { report
   return <Panel className="space-y-3 p-4 @min-[40rem]:p-5" labelledBy="disk-sweep-archived">
     <div className="space-y-1">
       <h2 id="disk-sweep-archived" className="text-base font-semibold text-foreground">Archived threads</h2>
-      <p className="text-xs text-muted-foreground">Select rows whose linked threads are all archived, to remove worktrees or clear thread storage. Recover and gt Worktrees decisions are never picked. Each shortcut replaces only the archived part of the selection; one scope never selects the other.</p>
+      <p className="text-xs text-muted-foreground">Select rows whose linked threads are all archived, to remove worktrees or clear thread storage. Worktrees you keep, worktrees without a linked thread, Recover and gt Worktrees decisions are never picked. Each shortcut replaces only the archived part of the selection; one scope never selects the other.</p>
     </div>
     <div role="group" aria-label="Archived shortcut" className="flex flex-wrap gap-2">
       {options.map(option => <Button key={option.key} variant="outline" size="sm" aria-pressed={active === option.key}
@@ -66,7 +66,7 @@ function SectionPanel({ section, selection, overlap, disabled, handlers }: {
 }) {
   const headingId = `disk-sweep-section-${section.id}`;
   const total = allocatedTotal(section.items);
-  const selectable = section.items.filter(item => isSelectable(item) && !isGtPending(item));
+  const selectable = section.items.filter(item => isSelectable(item) && !bulkExcluded(item));
   const chosen = section.items.filter(item => selection.has(item.id)).length;
   return <Panel labelledBy={headingId}>
     <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border p-4 @min-[40rem]:px-5">
@@ -114,6 +114,8 @@ function ItemRow({ item, actionId, overlap, disabled, handlers }: {
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <label htmlFor={`${id}-check`} className={cn("text-sm font-medium text-foreground", blocked === null && !disabled && "cursor-pointer")}>{item.label}</label>
         {pending ? <Tag tone="warning">Needs a decision</Tag> : null}
+        {isUserHeld(item) ? <Tag tone="info">You keep this</Tag> : null}
+        {item.source === "worktrees" && !pending && item.threads.length === 0 ? <Tag>No linked thread</Tag> : null}
         {chosen?.mode === "preview" ? <Tag tone="info">Preview only</Tag> : null}
         {overlap === "covered" ? <Tag>Inside another selection · counted once</Tag> : overlap === "partial" ? <Tag tone="warning">Overlaps another selection</Tag> : null}
       </div>

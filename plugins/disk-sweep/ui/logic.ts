@@ -1,6 +1,6 @@
 // Owner: C. Pure page logic: selection, archived shortcuts, totals and formatting. No React, so
 // tests/ui.test.ts covers it directly.
-import type { ActionOffer, Estimate, Item, MachineState, Outcome, Report, ReviewedPlan, Run, Selection, SourceId, ThreadLink } from "../src/shared/model.ts";
+import type { ActionOffer, Estimate, Item, Machine, MachineState, Operation, Outcome, Report, ReviewedPlan, Run, Selection, SourceId, ThreadLink } from "../src/shared/model.ts";
 import { limits } from "../src/shared/settings.ts";
 
 // ── Formatting ────────────────────────────────────────────────────────────────────────────────
@@ -80,7 +80,7 @@ export const sectionOrder: readonly { id: SectionId; title: string; blurb: strin
 const groupLabels: Record<string, string> = {
   npm: "npm", pnpm: "pnpm", uv: "uv", ccache: "ccache", go: "Go", docker: "Docker build cache", brew: "Homebrew", mise: "mise",
   codex: "Codex CLI", "vscode-server": "VS Code Server", zed: "Zed server",
-  worktree: "Worktrees", "gt-pending": "Waiting for a decision in gt Worktrees", "thread-storage": "Thread storage", trash: "Trash",
+  worktree: "Worktrees", "worktree-held": "Worktrees you keep", "gt-pending": "Waiting for a decision in gt Worktrees", "thread-storage": "Thread storage", trash: "Trash",
 };
 
 export function groupLabel(group: string): string {
@@ -89,6 +89,15 @@ export function groupLabel(group: string): string {
 
 /** gt Worktrees items that wait for the user's decision; never part of an archived shortcut. */
 export const isGtPending = (item: Item) => item.source === "worktrees" && item.group.startsWith("gt");
+
+/** A worktree you created to keep (bb `heldBy: user`); only ever selected by its own checkbox. */
+export const isUserHeld = (item: Item) => item.source === "worktrees" && item.group === "worktree-held";
+
+/**
+ * Rows a bulk action never picks: pending gt decisions, worktrees you keep, and worktrees no thread
+ * runs in or links (nothing shows whose work they hold). A checkbox can still select them.
+ */
+export const bulkExcluded = (item: Item) => isGtPending(item) || isUserHeld(item) || (item.source === "worktrees" && item.threads.length === 0);
 
 export type ItemGroup = { group: string; label: string; items: Item[] };
 export type Section = { id: SectionId; title: string; blurb: string; groups: ItemGroup[]; items: Item[] };
@@ -152,7 +161,7 @@ export function selectAll(selection: SelectionMap, items: readonly Item[]): Map<
   const next = new Map(selection);
   for (const item of items) {
     const action = defaultAction(item);
-    if (action && !next.has(item.id) && !isGtPending(item)) next.set(item.id, action.id);
+    if (action && !next.has(item.id) && !bulkExcluded(item)) next.set(item.id, action.id);
   }
   return next;
 }
@@ -198,7 +207,7 @@ const archivedActionIds: Record<ArchivedScope, string> = { worktree: "remove", s
 /** The action an archived shortcut picks, or null when the row is not eligible. Recovery and gt decisions are never picked. */
 export function archivedAction(item: Item): ActionOffer | null {
   const scope = archivedScope(item);
-  if (!scope || !allThreadsArchived(item)) return null;
+  if (!scope || !allThreadsArchived(item) || bulkExcluded(item)) return null;
   return enabledActions(item).find(action => action.id === archivedActionIds[scope] && action.mode === "apply") ?? null;
 }
 
@@ -258,7 +267,7 @@ export type Overlap = "none" | "covered" | "partial";
  * counted. `partial`: some paths overlap another item, so its share cannot be split and is left out
  * of byte totals as unknown.
  */
-export function overlaps(items: readonly Item[]): Map<string, Overlap> {
+export function overlaps(items: readonly { id: string; paths: readonly string[] }[]): Map<string, Overlap> {
   const result = new Map<string, Overlap>();
   items.forEach((item, index) => {
     const others = items.flatMap((other, otherIndex) => otherIndex === index ? [] : other.paths.map(path => ({ path, otherIndex })));
@@ -278,6 +287,16 @@ function addEstimate(sum: Sum, estimate: Estimate) {
   else if (estimate.kind === "exact") sum.exactBytes += estimate.bytes;
   else if (estimate.kind === "about") sum.aboutBytes += estimate.bytes;
   else sum.upToBytes += estimate.bytes;
+}
+
+/** One line for tight spaces, each kind on its own: "4.2 GB · ≈ 2.1 GB · ≤ 11.3 GB · 1 unknown". */
+export function compactSum(sum: Sum): string {
+  const parts: string[] = [];
+  if (sum.exactBytes > 0) parts.push(formatBytes(sum.exactBytes));
+  if (sum.aboutBytes > 0) parts.push(`≈ ${formatBytes(sum.aboutBytes)}`);
+  if (sum.upToBytes > 0) parts.push(`≤ ${formatBytes(sum.upToBytes)}`);
+  if (sum.unknownCount > 0) parts.push(`${sum.unknownCount} unknown`);
+  return parts.length ? parts.join(" · ") : "no estimate";
 }
 
 export type SelectionTotals = {
@@ -347,8 +366,27 @@ export function scanProblems(report: Report): { partial: boolean; sources: Repor
   return { partial: sources.length > 0 || tools.length > 0 || report.errors.length > 0 || report.uncovered === null || report.volume === null, sources, tools, errors: report.errors };
 }
 
+/** Reviewed gains counted like the selection: kinds apart, nested operations once, partial overlaps as unknown. */
+export function planTotals(operations: readonly Operation[]): { sum: Sum; covered: number; contested: number } {
+  const overlap = overlaps(operations.map(operation => ({ id: operation.id, paths: operation.measurePaths })));
+  const sum = emptySum();
+  let covered = 0, contested = 0;
+  for (const operation of operations) {
+    const state = overlap.get(operation.id);
+    if (state === "covered") { covered += 1; sum.count += 1; continue; }
+    if (state === "partial") { contested += 1; addEstimate(sum, { kind: "unknown", bytes: null }); continue; }
+    addEstimate(sum, operation.gain);
+  }
+  return { sum, covered, contested };
+}
+
 export type PlanView = {
   plan: ReviewedPlan;
+  /** The plan belongs to another machine than the one selected. */
+  wrongMachine: boolean;
+  totals: ReturnType<typeof planTotals>;
+  /** Why Apply is unavailable for this plan, or null. */
+  blocker: string | null;
   secondsLeft: number;
   expired: boolean;
   /** The plan was reviewed against an older scan than the one shown. */
@@ -360,21 +398,75 @@ export type PlanView = {
   refused: ReviewedPlan["refused"];
 };
 
-export function planView(plan: ReviewedPlan, report: Report | null, selection: SelectionMap, now: number): PlanView {
+export function planView(plan: ReviewedPlan, report: Report | null, selection: SelectionMap, now: number, machineId: string | null): PlanView {
   const reviewed = new Set([...plan.operations.map(op => selectionKey(op.itemId, op.actionId)), ...plan.refused.map(refusal => selectionKey(refusal.itemId, refusal.actionId))]);
   const current = new Set([...selection].map(([itemId, actionId]) => selectionKey(itemId, actionId)));
   const selectionChanged = reviewed.size !== current.size || [...current].some(key => !reviewed.has(key));
+  const expired = now >= plan.expiresAt;
+  const staleScan = report !== null && report.scanId !== plan.scanId;
+  const wrongMachine = plan.machineId !== machineId;
+  const blocker = wrongMachine ? "This dry run belongs to another machine."
+    : expired ? "This dry run expired. Run it again to review the current state."
+    : staleScan ? "This dry run belongs to an older scan."
+    : selectionChanged ? "The selection changed after this dry run. Run it again to apply the new selection."
+    : plan.operations.length === 0 ? "Nothing in this dry run can be applied." : null;
   return {
-    plan,
+    plan, wrongMachine, blocker, totals: planTotals(plan.operations),
     secondsLeft: Math.max(0, Math.floor((plan.expiresAt - now) / 1000)),
-    expired: now >= plan.expiresAt,
-    staleScan: report !== null && report.scanId !== plan.scanId,
+    expired,
+    staleScan,
     selectionChanged,
     needsAcknowledgement: plan.operations.filter(op => op.extraConfirm !== null).map(op => op.id),
     previews: plan.refused.filter(refusal => refusal.status === "preview-only"),
     refused: plan.refused.filter(refusal => refusal.status !== "preview-only"),
   };
 }
+
+// ── Confirmation ──────────────────────────────────────────────────────────────────────────────
+
+/** What the confirm dialog shows and sends, copied once from the plan when it opens. */
+export type Confirmation = { token: string; machineId: string; scanId: string; operations: readonly Operation[] };
+export const confirmationOf = (plan: ReviewedPlan): Confirmation =>
+  ({ token: plan.token, machineId: plan.machineId, scanId: plan.scanId, operations: plan.operations });
+
+/** Why an open confirmation no longer matches the plan on the page, or null while it still does. */
+export function confirmationStale(confirmation: Confirmation, view: PlanView | null, machineId: string | null): string | null {
+  if (!view) return "The dry run was discarded or applied.";
+  if (view.plan.token !== confirmation.token) return "The dry run was replaced by a newer one.";
+  if (confirmation.machineId !== machineId) return "Another machine is selected.";
+  return view.blocker;
+}
+
+/**
+ * The exact apply request for a confirmation: its own token and machine, the operation count it
+ * showed, and acknowledgements only for its own operations. Null until every one is acknowledged.
+ */
+export function applyRequest(confirmation: Confirmation, acknowledged: ReadonlySet<string>) {
+  const needed = confirmation.operations.filter(operation => operation.extraConfirm !== null).map(operation => operation.id);
+  if (confirmation.operations.length === 0 || !needed.every(id => acknowledged.has(id))) return null;
+  return { machineId: confirmation.machineId, token: confirmation.token, confirmCount: confirmation.operations.length, acknowledged: needed };
+}
+export type ApplyRequest = NonNullable<ReturnType<typeof applyRequest>>;
+
+// ── Machines ──────────────────────────────────────────────────────────────────────────────────
+
+/** bb reports macos/linux/windows/other; a host scan reports Node's darwin/linux/win32. */
+export function platformName(platform: string | null): string | null {
+  switch (platform) {
+    case null: return null;
+    case "macos": case "darwin": return "macOS";
+    case "linux": return "Linux";
+    case "windows": case "win32": return "Windows";
+    case "other": return "Other OS";
+    default: return platform;
+  }
+}
+
+export const isMacPlatform = (platform: string | null) => platform === "macos" || platform === "darwin";
+
+/** Name and id, so two machines with similar names cannot be confused. */
+export const machineLabel = (machineId: string, machine: Machine | null) =>
+  machine && machine.name !== machineId ? `${machine.name} (${machineId})` : machineId;
 
 /** Bytes an operation freed by its before/after measurement: positive when space came back. */
 export const outcomeFreed = (outcome: Outcome) => outcome.beforeBytes === null || outcome.afterBytes === null ? null : outcome.beforeBytes - outcome.afterBytes;
@@ -395,9 +487,12 @@ export function runSummary(run: Run) {
 
 export const relationLabel: Record<ThreadLink["relation"], string> = { primary: "Runs here", attached: "Attached", storage: "Owns storage" };
 
+/** bb run states that mean the thread is doing something now. */
+const busyStatuses: ReadonlySet<string> = new Set(["active", "starting", "stopping", "pending", "running"]);
+
 export function threadState(thread: ThreadLink): { label: string; tone: "calm" | "warning" | "neutral" } {
   const status = thread.status ? ` · ${thread.status}` : "";
-  if (thread.archived) return { label: `Archived${status}`, tone: thread.status === "running" ? "warning" : "calm" };
+  if (thread.archived) return { label: `Archived${status}`, tone: thread.status && busyStatuses.has(thread.status) ? "warning" : "calm" };
   return { label: `Live${status}`, tone: "warning" };
 }
 

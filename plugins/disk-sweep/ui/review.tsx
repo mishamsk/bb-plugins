@@ -1,14 +1,15 @@
 // Owner: C. Selection totals, the exact dry run, confirmation and the run outcome.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "../components/ui/button.tsx";
 import { Checkbox } from "../components/ui/checkbox.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog.tsx";
 import { Icon } from "../components/ui/icon.tsx";
 import { cn } from "../lib/utils.ts";
-import type { Item, Operation, Refusal, Report, Run, Step } from "../src/shared/model.ts";
+import type { Item, Machine, Operation, Refusal, Report, Run, Step } from "../src/shared/model.ts";
 import { limits } from "../src/shared/settings.ts";
 import {
-  commandLine, estimateText, formatBytes, gainText, formatDuration, formatSigned, outcomeFreed, runSummary, type PlanView, type SelectionTotals, type Sum,
+  applyRequest, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes, gainText, formatDuration, formatSigned, machineLabel, outcomeFreed, runSummary,
+  type ApplyRequest, type Confirmation, type PlanView, type SelectionTotals, type Sum,
 } from "./logic.ts";
 import { Banner, Eyebrow, Mono, Panel, Spinner, Stat, Tag } from "./primitives.tsx";
 
@@ -65,32 +66,36 @@ export function SelectionSummary({ totals, count, canDryRun, dryRunBlocker, busy
 /** Narrow screens: the summary sits at the bottom of the viewport. */
 export function SelectionBar({ count, totals, canDryRun, busy, onDryRun }: { count: number; totals: SelectionTotals; canDryRun: boolean; busy: boolean; onDryRun: () => void }) {
   if (count === 0) return null;
-  const headline = totals.apply.exactBytes + totals.apply.aboutBytes > 0 ? `≈ ${formatBytes(totals.apply.exactBytes + totals.apply.aboutBytes)}` : totals.apply.upToBytes > 0 ? `up to ${formatBytes(totals.apply.upToBytes)}` : "gain unknown";
+  const headline = compactSum(totals.apply);
   return <div className="sticky bottom-2 z-10 flex items-center gap-3 rounded-xl border border-border bg-card/95 px-3 py-2 shadow-lg backdrop-blur @min-[60rem]:hidden">
-    <span className="min-w-0 flex-1 text-sm text-foreground"><b className="font-mono tabular-nums">{count}</b> selected<span className="text-muted-foreground"> · {headline}</span></span>
+    <span className="min-w-0 flex-1 text-sm text-foreground"><b className="font-mono tabular-nums">{count}</b> selected<span className="font-mono text-xs text-muted-foreground"> · {headline}</span></span>
     <Button size="sm" onClick={onDryRun} disabled={!canDryRun || busy}>{busy ? <Spinner /> : null}Dry run</Button>
   </div>;
 }
 
 // ── Dry run review ────────────────────────────────────────────────────────────────────────────
 
-export function PlanReview({ view, report, busy, error, onApply, onDiscard, onDryRunAgain }: {
-  view: PlanView; report: Report | null; busy: boolean; error: string | null;
-  onApply: (acknowledged: string[]) => void; onDiscard: () => void; onDryRunAgain: () => void;
+export function PlanReview({ view, report, machineId, machine, busy, error, onApply, onDiscard, onDryRunAgain }: {
+  view: PlanView; report: Report | null; machineId: string | null; machine: Machine | null; busy: boolean; error: string | null;
+  onApply: (request: ApplyRequest) => void; onDiscard: () => void; onDryRunAgain: () => void;
 }) {
-  const [confirming, setConfirming] = useState(false);
-  const { plan } = view;
+  // The dialog shows and sends a copy taken when it opened; it closes as soon as that copy no
+  // longer matches the plan on the page (replaced, expired, other selection or machine).
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [closedReason, setClosedReason] = useState<string | null>(null);
+  const stale = confirmation ? confirmationStale(confirmation, view, machineId) : null;
+  useEffect(() => {
+    if (confirmation && stale) { setConfirmation(null); setClosedReason(stale); }
+  }, [confirmation, stale]);
+  const { plan, blocker } = view;
   const items = new Map((report?.items ?? []).map(item => [item.id, item]));
-  const blocker = view.expired ? "This dry run expired. Run it again to review the current state."
-    : view.staleScan ? "This dry run belongs to an older scan."
-    : view.selectionChanged ? "The selection changed after this dry run. Run it again to apply the new selection."
-    : plan.operations.length === 0 ? "Nothing in this dry run can be applied." : null;
+  const target = machineLabel(plan.machineId, machine && machine.id === plan.machineId ? machine : null);
   return <Panel className="space-y-5 p-4 @min-[40rem]:p-5" labelledBy="disk-sweep-plan">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="space-y-1">
         <Eyebrow>Dry run · nothing has changed yet</Eyebrow>
         <h2 id="disk-sweep-plan" className="text-lg font-semibold text-foreground">Review {plan.operations.length} operation{plan.operations.length === 1 ? "" : "s"}</h2>
-        <p className="text-xs text-muted-foreground">Exactly what Apply runs, after rechecking each item. Changed or busy items are skipped.</p>
+        <p className="text-xs text-muted-foreground">On <span className="font-medium text-foreground">{target}</span>. The steps Apply runs after rechecking each item; changed or busy items are skipped. Tool commands and bb actions decide their own details, as each operation describes.</p>
       </div>
       <Tag tone={view.expired ? "critical" : view.secondsLeft < 60 ? "warning" : "neutral"}>
         <Icon name="Timer" className="size-3" />{view.expired ? "Expired" : `Valid for ${formatDuration(view.secondsLeft * 1000)}`}
@@ -98,11 +103,15 @@ export function PlanReview({ view, report, busy, error, onApply, onDiscard, onDr
     </div>
 
     <div className="grid gap-4 @min-[32rem]:grid-cols-2 @min-[56rem]:grid-cols-4">
-      <Stat label="Exact" value={formatBytes(plan.totals.exactBytes)} />
-      <Stat label="About" value={formatBytes(plan.totals.aboutBytes)} />
-      <Stat label="Up to" value={formatBytes(plan.totals.upToBytes)} hint="The tool decides what it removes" />
-      <Stat label="Unknown gain" value={plan.totals.unknownCount} hint="operations" />
+      <Stat label="Exact" value={formatBytes(view.totals.sum.exactBytes)} />
+      <Stat label="About" value={formatBytes(view.totals.sum.aboutBytes)} />
+      <Stat label="Up to" value={formatBytes(view.totals.sum.upToBytes)} hint="The tool decides what it removes" />
+      <Stat label="Unknown gain" value={view.totals.sum.unknownCount} hint="operations" />
     </div>
+    {view.totals.covered > 0 || view.totals.contested > 0 ? <p className="text-xs text-muted-foreground">
+      {view.totals.covered > 0 ? `${view.totals.covered} operation${view.totals.covered === 1 ? " works" : "s work"} inside another one's paths and ${view.totals.covered === 1 ? "is" : "are"} counted once. ` : ""}
+      {view.totals.contested > 0 ? `${view.totals.contested} share${view.totals.contested === 1 ? "s" : ""} some paths with another operation and ${view.totals.contested === 1 ? "is" : "are"} counted as unknown.` : ""}
+    </p> : null}
 
     {plan.operations.length > 0 ? <ol className="space-y-3">
       {plan.operations.map((operation, index) => <OperationCard key={operation.id} index={index + 1} operation={operation} item={items.get(operation.itemId)} />)}
@@ -111,16 +120,18 @@ export function PlanReview({ view, report, busy, error, onApply, onDiscard, onDr
     {view.refused.length > 0 ? <RefusalList title="Excluded from this plan" refusals={view.refused} items={items} tone="warning" /> : null}
 
     {error ? <Banner tone="critical" title="Apply did not start">{error}</Banner> : null}
-    {blocker ? <Banner tone={view.expired || view.staleScan ? "warning" : "info"} title={blocker} /> : null}
+    {blocker ? <Banner tone={view.expired || view.staleScan || view.wrongMachine ? "warning" : "info"} title={blocker} /> : null}
+    {closedReason && !confirmation ? <Banner tone="info" title="The confirmation was closed">{closedReason} Review the plan again before applying.</Banner> : null}
     <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
-      <Button variant="destructive" disabled={busy || blocker !== null} onClick={() => setConfirming(true)}>
+      <Button variant="destructive" disabled={busy || blocker !== null} onClick={() => { setClosedReason(null); setConfirmation(confirmationOf(plan)); }}>
         <Icon name="Trash2" />Apply {plan.operations.length} operation{plan.operations.length === 1 ? "" : "s"}…
       </Button>
       {view.selectionChanged || view.expired ? <Button variant="outline" disabled={busy} onClick={onDryRunAgain}><Icon name="RefreshCw" />Dry run again</Button> : null}
       <Button variant="ghost" disabled={busy} onClick={onDiscard}>Discard dry run</Button>
     </div>
-    <ConfirmDialog open={confirming} onOpenChange={setConfirming} operations={plan.operations} busy={busy}
-      onConfirm={acknowledged => { setConfirming(false); onApply(acknowledged); }} />
+    {confirmation ? <ConfirmDialog key={confirmation.token} confirmation={confirmation} target={target} busy={busy}
+      onCancel={() => setConfirmation(null)}
+      onConfirm={request => { setConfirmation(null); if (!confirmationStale(confirmation, view, machineId)) onApply(request); }} /> : null}
   </Panel>;
 }
 
@@ -190,19 +201,22 @@ function RefusalList({ title, refusals, items, tone = "neutral" }: { title: stri
   </div>;
 }
 
-export function ConfirmDialog({ open, onOpenChange, operations, busy, onConfirm }: {
-  open: boolean; onOpenChange: (open: boolean) => void; operations: Operation[]; busy: boolean; onConfirm: (acknowledged: string[]) => void;
+/** Shows and sends only its own copy of the plan; remounted (fresh acknowledgements) per token. */
+export function ConfirmDialog({ confirmation, target, busy, onCancel, onConfirm }: {
+  confirmation: Confirmation; target: string; busy: boolean; onCancel: () => void; onConfirm: (request: ApplyRequest) => void;
 }) {
+  const { operations } = confirmation;
   const needed = operations.filter(operation => operation.extraConfirm !== null);
-  const [acknowledged, setAcknowledged] = useState<Set<string>>(new Set());
-  const ready = needed.every(operation => acknowledged.has(operation.id));
-  const change = (open: boolean) => { if (!open) setAcknowledged(new Set()); onOpenChange(open); };
-  return <Dialog open={open} onOpenChange={change}>
+  const [acknowledged, setAcknowledged] = useState<ReadonlySet<string>>(new Set());
+  const request = applyRequest(confirmation, acknowledged);
+  const count = `${operations.length} operation${operations.length === 1 ? "" : "s"}`;
+  return <Dialog open onOpenChange={open => { if (!open) onCancel(); }}>
     <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
       <DialogHeader>
-        <DialogTitle>Apply {operations.length} operation{operations.length === 1 ? "" : "s"}?</DialogTitle>
+        <DialogTitle>Apply {count} on {target}?</DialogTitle>
         <DialogDescription>Each one is checked again first; changed or busy items are skipped. Removed files do not go to the Trash.</DialogDescription>
       </DialogHeader>
+      <p className="text-xs text-muted-foreground">Machine <span className="font-mono text-foreground">{confirmation.machineId}</span> · dry run <span className="font-mono text-foreground">{confirmation.token.slice(0, 12)}</span></p>
       <ol className="space-y-1 text-sm">
         {operations.map(operation => <li key={operation.id} className="flex items-baseline justify-between gap-3">
           <span className="min-w-0 text-foreground">{operation.title}</span>
@@ -218,10 +232,8 @@ export function ConfirmDialog({ open, onOpenChange, operations, busy, onConfirm 
         </label>)}
       </fieldset> : null}
       <DialogFooter className="gap-2">
-        <Button variant="ghost" onClick={() => change(false)}>Cancel</Button>
-        <Button variant="destructive" disabled={!ready || busy} onClick={() => onConfirm([...acknowledged])}>
-          Apply {operations.length} operation{operations.length === 1 ? "" : "s"}
-        </Button>
+        <Button variant="ghost" onClick={onCancel}>Cancel</Button>
+        <Button variant="destructive" disabled={request === null || busy} onClick={() => { if (request) onConfirm(request); }}>Apply {count}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;
@@ -229,7 +241,7 @@ export function ConfirmDialog({ open, onOpenChange, operations, busy, onConfirm 
 
 // ── Outcome ───────────────────────────────────────────────────────────────────────────────────
 
-export function RunOutcome({ run, operations, now, onDismiss }: { run: Run; operations: Map<string, Operation>; now: number; onDismiss: (() => void) | null }) {
+export function RunOutcome({ run, machine, operations, now, onDismiss }: { run: Run; machine: Machine | null; operations: Map<string, Operation>; now: number; onDismiss: (() => void) | null }) {
   const summary = runSummary(run);
   const running = run.state === "running";
   return <Panel className="space-y-4 p-4 @min-[40rem]:p-5" labelledBy="disk-sweep-run">
@@ -240,7 +252,7 @@ export function RunOutcome({ run, operations, now, onDismiss }: { run: Run; oper
           {running ? <Spinner /> : null}
           {running ? `Applying · ${run.outcomes.length} finished` : run.state === "done" ? "Finished" : run.state === "cancelled" ? "Cancelled" : "Stopped with an error"}
         </h2>
-        <p className="text-xs text-muted-foreground">Started {new Date(run.startedAt).toLocaleTimeString()}{run.finishedAt ? ` · took ${formatDuration(run.finishedAt - run.startedAt)}` : ` · ${formatDuration(now - run.startedAt)} so far`}</p>
+        <p className="text-xs text-muted-foreground">On {machineLabel(run.machineId, machine && machine.id === run.machineId ? machine : null)} · started {new Date(run.startedAt).toLocaleTimeString()}{run.finishedAt ? ` · took ${formatDuration(run.finishedAt - run.startedAt)}` : ` · ${formatDuration(now - run.startedAt)} so far`}</p>
       </div>
       {onDismiss && !running ? <Button variant="ghost" size="sm" onClick={onDismiss}>Hide</Button> : null}
     </div>

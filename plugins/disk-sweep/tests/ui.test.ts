@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Item, Report, ReviewedPlan, ThreadLink } from "../src/shared/model.ts";
 import {
-  activeShortcut, applyArchivedShortcut, archivedCounts, commandLine, estimateText, formatBytes, gainText, planView, runSummary, sections, selectAll,
-  selectionTotals, toggleItem,
+  activeShortcut, applyArchivedShortcut, applyRequest, archivedCounts, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes,
+  gainText, platformName, planView, runSummary, sections, selectAll, selectionTotals, threadState, toggleItem,
 } from "../ui/logic.ts";
 
 const thread = (threadId: string, archived: boolean, status: string | null = "idle"): ThreadLink =>
@@ -31,6 +31,9 @@ test("formats decimal sizes, estimates and display commands", () => {
   assert.equal(estimateText({ kind: "upTo", bytes: 3_000_000 }), "Up to 3.0 MB");
   assert.equal(estimateText({ kind: "unknown", bytes: null }), "Unknown gain");
   assert.equal(gainText({ kind: "about", bytes: 2_100_000_000 }), "Frees about 2.1 GB");
+  assert.equal(compactSum({ count: 4, exactBytes: 4_200_000_000, aboutBytes: 2_100_000_000, upToBytes: 0, unknownCount: 1 }), "4.2 GB · ≈ 2.1 GB · 1 unknown");
+  assert.deepEqual(["macos", "darwin", "windows", "linux", "other"].map(platformName), ["macOS", "macOS", "Windows", "Linux", "Other OS"]);
+  assert.equal(threadState(thread("t", true, "active")).tone, "warning");
   assert.equal(commandLine(["/fake/bin/npm", "cache", "clean", "--force", "it's here"]), `/fake/bin/npm cache clean --force 'it'\\''s here'`);
 });
 
@@ -45,13 +48,19 @@ test("archived shortcuts replace only the archived selection and never cross sco
     { id: "remove", label: "Remove worktree", mode: "apply", extraConfirm: null, disabledReason: "Its last removal failed and needs recovery; use Recover." },
     { id: "recover", label: "Recover failed removal", mode: "apply", extraConfirm: "I inspected the failed removal.", disabledReason: null },
   ] });
+  const heldTree = item("worktrees", "tree-e", { group: "worktree-held", threads: [thread("t8", true)] });
+  const unlinkedTree = item("worktrees", "tree-f");
   const cache = item("caches", "npm");
-  const scan = report([cache, archivedTree, liveTree, blockedTree, pending, storage, failedTree]);
+  const scan = report([cache, archivedTree, liveTree, blockedTree, pending, storage, failedTree, heldTree, unlinkedTree]);
 
-  assert.deepEqual(archivedCounts(scan), { worktree: { eligible: 1, blocked: 2 }, storage: { eligible: 1, blocked: 0 } });
+  assert.deepEqual(archivedCounts(scan), { worktree: { eligible: 1, blocked: 3 }, storage: { eligible: 1, blocked: 0 } });
+  const bulk = selectAll(new Map(), scan.items);
+  assert.equal(bulk.has(heldTree.id) || bulk.has(unlinkedTree.id), false, "kept and unlinked worktrees are never bulk-selected");
+  assert.equal(applyArchivedShortcut(new Map(), scan, "both").has(heldTree.id), false);
+  assert.equal(toggleItem(new Map(), heldTree, true).get(heldTree.id), "remove", "a checkbox still selects a kept worktree");
   assert.equal(toggleItem(new Map(), failedTree, true).size, 0, "recovery is chosen only by name");
   assert.equal(selectAll(new Map(), scan.items).has(failedTree.id), false, "recovery is never bulk-selected");
-  assert.deepEqual(sections(scan).find(section => section.id === "worktrees")?.groups.map(group => group.group), ["gt-pending", "worktree"]);
+  assert.deepEqual(sections(scan).find(section => section.id === "worktrees")?.groups.map(group => group.group), ["gt-pending", "worktree", "worktree-held"]);
 
   const manual = toggleItem(toggleItem(new Map(), cache, true), liveTree, true);
   const trees = applyArchivedShortcut(manual, scan, "worktrees");
@@ -91,14 +100,33 @@ test("a dry run is applicable only for the same selection before it expires, and
     totals: { operations: 1, exactBytes: 1000, aboutBytes: 0, upToBytes: 0, unknownCount: 0 },
   };
   const same = new Map([["caches:npm", "remove"], ["versions:zed-1", "remove"]]);
-  const view = planView(plan, scan, same, 60_000);
+  const view = planView(plan, scan, same, 60_000, "machine-a");
+  assert.equal(view.blocker, null);
   assert.equal(view.selectionChanged, false);
   assert.equal(view.expired, false);
   assert.equal(view.secondsLeft, 240);
   assert.deepEqual(view.needsAcknowledgement, ["caches:npm#remove"]);
   assert.equal(view.previews.length, 1);
-  assert.equal(planView(plan, scan, new Map([["caches:npm", "remove"]]), 60_000).selectionChanged, true);
-  assert.equal(planView(plan, scan, same, 300_000).expired, true);
+  assert.equal(planView(plan, scan, new Map([["caches:npm", "remove"]]), 60_000, "machine-a").selectionChanged, true);
+  assert.equal(planView(plan, scan, same, 300_000, "machine-a").expired, true);
+  assert.equal(planView(plan, scan, same, 60_000, "machine-b").blocker, "This dry run belongs to another machine.");
+
+  // The confirmation is a copy bound to one token and machine; acknowledgements cover only its operations.
+  const confirmation = confirmationOf(plan);
+  assert.equal(applyRequest(confirmation, new Set()), null, "every extra confirmation must be ticked");
+  assert.deepEqual(applyRequest(confirmation, new Set(["caches:npm#remove", "other#op"])),
+    { machineId: "machine-a", token: "token-1", confirmCount: 1, acknowledged: ["caches:npm#remove"] });
+  assert.equal(confirmationStale(confirmation, view, "machine-a"), null);
+  assert.match(confirmationStale(confirmation, planView({ ...plan, token: "token-2" }, scan, same, 60_000, "machine-a"), "machine-a") ?? "", /replaced/);
+  assert.match(confirmationStale(confirmation, null, "machine-a") ?? "", /discarded/);
+  assert.match(confirmationStale(confirmation, view, "machine-b") ?? "", /Another machine/);
+  assert.match(confirmationStale(confirmation, planView(plan, scan, new Map(), 60_000, "machine-a"), "machine-a") ?? "", /selection changed/);
+
+  // Review totals count an operation inside another one's paths once.
+  const nested = { ...plan.operations[0]!, id: "worktrees:w#remove", itemId: "worktrees:w", measurePaths: ["/fixture/caches/npm/inner"], gain: { kind: "about" as const, bytes: 900 } };
+  const totals = planView({ ...plan, operations: [plan.operations[0]!, nested] }, scan, same, 60_000, "machine-a").totals;
+  assert.deepEqual(totals.sum, { count: 2, exactBytes: 1000, aboutBytes: 0, upToBytes: 0, unknownCount: 0 });
+  assert.equal(totals.covered, 1);
 
   assert.deepEqual(runSummary({ runId: "r", planToken: "token-1", machineId: "machine-a", state: "done", startedAt: 0, finishedAt: 1, freeBefore: 10_000, freeAfter: 10_900,
     outcomes: [
