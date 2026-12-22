@@ -11,6 +11,7 @@ type Context = CreateContext | PluginEnvironmentProviderRestoreContext<{ gitChec
 const launchPrefix = "launch/";
 const provenancePrefix = "provenance/";
 const pendingPrefix = "pending/";
+const bindingPrefix = "binding/";
 /** How long one hourly sweep may spend re-checking pending branches. */
 const sweepBudgetMs = 10 * 60 * 1000;
 /** A create that is about to run gt: what it will make, so a retry or a removal finds the worktree gt places for `branch`. */
@@ -20,6 +21,13 @@ const launchSchema = z.object({
 }).strict();
 /** What a destroyed environment made, for its restore: a kept branch bb created, or a kept worktree bb created. */
 const provenanceSchema = z.object({ branch: z.string(), createdBranch: z.boolean(), branchOrigin: branchOriginSchema.optional(), worktreePath: z.string().nullable() }).strict();
+/**
+ * The repository an environment's selected extra folder resolved to, by environment ID. BB drops the resource once
+ * removal completes, so a restore reads this to tell whether the folder still names the same repository.
+ */
+const bindingSchema = z.object({ folderId: z.string(), repoPath: z.string() }).strict();
+type Selection = z.infer<typeof bindingSchema>;
+type Placement = { host: { id: string; name: string }; projectCheckout: { path: string } };
 const unknownPullRequest: PullRequest = { state: "unknown", headOid: null, number: null, url: null, author: null };
 /** Resource and pending-item fields for an origin; only `created` sets the older `createdBranch` flag. */
 const originFields = (origin: BranchOrigin) => ({ createdBranch: origin === "created", branchOrigin: origin });
@@ -242,6 +250,40 @@ export default function plugin(bb: BbPluginApi) {
     experimental_description: "Worktrees and branches gt Worktrees kept after archive and waiting for your keep or delete decision.",
   });
 
+  /**
+   * The Git repository the `repo` input selects: exactly the extra folder with that ID in this project's checkout on
+   * this machine, verified on the machine as another repository's main checkout. Locate has no project, so there the
+   * checkout must belong to exactly one project. Any doubt fails; nothing falls back to the project's checkout.
+   */
+  async function resolveSelection(repo: string, { host, projectCheckout }: Placement, projectId: string | null, signal?: AbortSignal): Promise<Selection> {
+    const list = `bb project folder list ${projectId ?? "<project-id>"} --machine ${host.name} --json`;
+    if (!repo.trim()) throw new Error(`The repo input is blank: name an extra folder ID from ${list}, or omit repo to use the project's checkout.`);
+    const abort = signal ? { signal } : {};
+    const sources = projectId
+      ? (await bb.sdk.projects.get({ projectId, ...abort })).sources.filter(source => source.hostId === host.id).map(source => ({ ...source, projectId }))
+      : (await bb.sdk.projects.list({ includePersonal: true, ...abort })).flatMap(project => project.sources
+        .filter(source => source.hostId === host.id && source.path === projectCheckout.path).map(source => ({ ...source, projectId: project.id })));
+    const source = sources[0];
+    if (sources.length !== 1 || source?.path !== projectCheckout.path) {
+      throw new Error(`Could not identify one project checkout at ${projectCheckout.path} on machine ${host.name}, so repo ${repo} cannot be resolved.`);
+    }
+    const folders = (await bb.sdk.projects.sources.experimental_folders.list({ projectId: source.projectId, sourceId: source.id, ...abort }))
+      .filter(folder => folder.id === repo && folder.projectSourceId === source.id);
+    if (folders.length !== 1) {
+      throw new Error(folders.length === 0
+        ? `repo ${repo} is not an extra folder ID of this project on machine ${host.name}; list them with ${list}.`
+        : `repo ${repo} matches ${folders.length} extra folders of this project on machine ${host.name}.`);
+    }
+    const { repoPath } = await client.call("inspectRepository", { path: folders[0]!.path, defaultPath: projectCheckout.path },
+      { hostId: host.id, timeoutMs: 8000, ...abort });
+    return { folderId: repo, repoPath };
+  }
+  const selectionFor = (context: Placement & { inputs: { repo?: string | undefined }; project?: { id: string } }, signal?: AbortSignal) =>
+    context.inputs.repo === undefined ? Promise.resolve(null) : resolveSelection(context.inputs.repo, context, context.project?.id ?? null, signal);
+  /** Location inputs for the selected repository; without a selection, exactly the project's checkout as before. */
+  const repositoryInputs = (selection: Selection | null, projectCheckout: { path: string }) =>
+    selection ? { sourcePath: selection.repoPath, repoRoot: selection.repoPath } : { sourcePath: projectCheckout.path };
+
   async function pathInUse(path: string, hostId: string, signal: AbortSignal, ...environmentIds: (string | undefined)[]) {
     const attached = await bb.sdk.environments.list({ hostId, path, signal, limit: 100 });
     return attached.some(environment => environment.status !== "destroyed" && !environmentIds.includes(environment.id));
@@ -259,10 +301,20 @@ export default function plugin(bb: BbPluginApi) {
         (previous ? null : launch?.branch ?? await context.branchName());
       if (!branch) return { status: "failed" as const, message: "No branch recorded for this worktree." };
       const { executable } = await settings.get();
+      if (context.inputs.repo !== undefined) context.report.step(`Resolving extra folder ${context.inputs.repo}`);
+      const selection = await selectionFor(context, context.signal);
       context.report.step("Resolving gt worktree");
       const options = { hostId: context.host.id, signal: context.signal, timeoutMs: 900000 };
-      const plan = await client.call("plan", { sourcePath: context.projectCheckout.path, branch, baseBranch: context.inputs.baseBranch,
+      const plan = await client.call("plan", { ...repositoryInputs(selection, context.projectCheckout), branch, baseBranch: context.inputs.baseBranch,
         requireExisting: context.inputs.requireExisting ?? false, executable }, options);
+      // An interrupted attempt made its worktree in another repository than the folder names now: removal still cleans that one up.
+      if (selection && launch && launch.repoPath !== plan.cwd) {
+        return { status: "failed" as const, message: `An interrupted attempt created this environment's worktree in ${launch.repoPath}, ` +
+          `but extra folder ${selection.folderId} is now ${plan.cwd}; nothing was created there. Archive the thread to clean up, or start a new one.` };
+      }
+      // Provenance and pending items carry over only from an environment of the same repository.
+      const bound = previous && selection ? await readRecord(bindingPrefix + previous.id, bindingSchema) : null;
+      const sameRepository = !selection || bound?.repoPath === plan.cwd;
       if (previous && !plan.existing && !plan.reuseBranch && plan.remoteBranch !== "present") {
         return { status: "failed" as const, message: plan.remoteBranch === "unknown"
           ? `Branch ${branch} is not in this repository and a remote could not be checked; restore needs the branch to check it out again.`
@@ -276,7 +328,7 @@ export default function plugin(bb: BbPluginApi) {
       context.report.step(plan.existing && !launch ? "Attaching existing gt worktree" : "Creating worktree with gt");
       const result = await client.call("create", { plan, operationId }, options);
       const made = plan.existing && launch?.branch === branch ? launch : result;
-      const carried = previous ? await readRecord(provenancePrefix + previous.id, provenanceSchema) : null;
+      const carried = previous && sameRepository ? await readRecord(provenancePrefix + previous.id, provenanceSchema) : null;
       const resource: Resource = {
         version: 1,
         // A worktree bb kept for its uncommitted changes is still bb's when the restore attaches it.
@@ -288,11 +340,16 @@ export default function plugin(bb: BbPluginApi) {
       // A worktree bb made is bb's: claiming it runs the project's BB setup now and its teardown before removal.
       // An attached worktree stays the user's, like an adopted one in BB's Worktree provider.
       if (resource.createdWorktree) await context.setup(result.path);
-      if (previous) {
+      if (selection) await kv.set(bindingPrefix + context.environment.id, { folderId: selection.folderId, repoPath: result.repoPath });
+      if (previous && sameRepository) {
         await dropPending((await listPending()).filter(item => item.environmentId === previous.id).map(item => item.id));
         await kv.delete(provenancePrefix + previous.id);
+      } else if (previous) {
+        context.report.log(`The earlier environment used ${bound?.repoPath ?? "an unrecorded repository"}; its kept worktree, branch and pending items stay as they are.`);
       }
+      if (previous && selection) await kv.delete(bindingPrefix + previous.id);
       context.report.log(`gt worktree: ${result.path}\nBranch: ${result.branch}\n` +
+        (selection ? `Repository: ${result.repoPath} (extra folder ${selection.folderId})\n` : "") +
         `Created by bb: worktree ${resource.createdWorktree ? "yes" : "no"}; branch origin: ${resource.branchOrigin}`);
       completed = true;
       return { status: "created" as const, path: result.path, ownsPath: resource.createdWorktree, resource,
@@ -372,15 +429,20 @@ export default function plugin(bb: BbPluginApi) {
     icon: "FolderGit", requires: { gitCheckout: true }, inputs: inputsSchema,
     policy: { retireGraceMs: 5 * 60 * 1000, pathKeys: "per-attempt" },
     // Only an existing worktree has a path before create: gt picks a new one's path when it makes it.
-    async locate({ host, projectCheckout, inputs }) {
-      if (!inputs.branch) return null;
-      const result = await client.call("locate", { sourcePath: projectCheckout.path, branch: inputs.branch }, { hostId: host.id, timeoutMs: 10000 });
+    async locate(context) {
+      if (!context.inputs.branch) return null;
+      const selection = await selectionFor(context);
+      const result = await client.call("locate", { ...repositoryInputs(selection, context.projectCheckout), branch: context.inputs.branch },
+        { hostId: context.host.id, timeoutMs: 10000 });
       return result.path ? { path: result.path, reuse: true } : null;
     },
-    validate(context) {
-      return context.inputs.requireExisting && !context.inputs.branch
-        ? { action: "refuse", message: "Name the existing branch to check out: \"Must already exist\" never creates one." }
-        : { action: "accept" };
+    async validate(context) {
+      if (context.inputs.requireExisting && !context.inputs.branch) {
+        return { action: "refuse", message: "Name the existing branch to check out: \"Must already exist\" never creates one." };
+      }
+      try { await selectionFor(context); }
+      catch (error) { return { action: "refuse", message: (error instanceof Error ? error.message : String(error)).slice(0, 500) }; }
+      return { action: "accept" };
     },
     async availability(context) {
       try {

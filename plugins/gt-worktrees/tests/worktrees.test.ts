@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile, mkdir, readFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, mkdir, readFile, realpath, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createFakePluginHost, experimental_scanPublicSdkOnly } from "@get-bb/plugin-sdk/testing";
@@ -297,7 +297,7 @@ test("remove decision table", () => {
 type Answer = unknown | ((input: Record<string, unknown>) => unknown);
 function fakeProvider(answers: Record<string, Answer> = {}, options: { plan?: Partial<Plan>; created?: object; pullRequestRow?: unknown; githubLogin?: string;
   /** Answers every host call, such as the real host entry against a throwaway repository. */
-  host?: (method: string, input: unknown) => Promise<unknown> } = {}) {
+  host?: (method: string, input: unknown) => Promise<unknown>; projects?: object } = {}) {
   const calls: string[] = [];
   const inputs: { method: string; input: Record<string, unknown> }[] = [];
   const { bb, harness } = createFakePluginHost({
@@ -307,6 +307,7 @@ function fakeProvider(answers: Record<string, Answer> = {}, options: { plan?: Pa
       environments: { list: async () => [] },
       threads: { get: async () => ({ id: "thr_test", title: "Throwaway thread" }) as never, list: async () => [] },
       plugins: { callRpc: async () => { calls.push("pullRequests"); return { env_test: options.pullRequestRow ?? { outcome: "absent" } }; } },
+      ...(options.projects ? { projects: options.projects } : {}),
     },
     experimental_callHostRpc: async ({ method, input }) => {
       calls.push(method);
@@ -381,6 +382,8 @@ test("provider resolves the final branch, claims gt's worktree for BB setup and 
     assert.deepEqual(await provider.remove(removeContext({ ...resource, createdWorktree: false })), { status: "removed" });
     assert.deepEqual(calls, ["locate"]);
     assert.deepEqual(await pending(), []);
+    // Without a repo input nothing looks up project folders.
+    assert.deepEqual(harness.sdk.calls.filter(call => call.path.startsWith("projects")), []);
     const scan = await experimental_scanPublicSdkOnly(new URL("..", import.meta.url).pathname, { allow: [/@get-bb\/plugin-sdk\/environment-provider$/, /^react$/] });
     assert.deepEqual(scan.violations, []);
     assert.deepEqual(scan.privateDependencies, []);
@@ -667,5 +670,163 @@ test("the hourly sweep deletes an unpublished branch once origin's default branc
     await fake.harness.runSchedule("expire-pending");
     assert.deepEqual(await fake.pending(), []);
     assert.equal(await localBranch(), "");
+  } finally { await dispose(); }
+});
+
+/** A project checkout and an extra repository with a file on its main branch, plus look-alike folders that must be refused. */
+async function extraRepositorySetup() {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "bb-gt-extra-test-")));
+  const project = join(root, "project"), extra = join(root, "extra");
+  for (const repo of [project, extra]) {
+    await run("git", ["init", "-q", "-b", "main", repo]);
+    await git(repo, "commit", "-q", "--allow-empty", "-m", "initial");
+  }
+  await writeFile(join(extra, "extra.txt"), "from the extra repository\n");
+  await git(extra, "add", "extra.txt");
+  await git(extra, "commit", "-q", "-m", "extra file");
+  await mkdir(join(extra, "sub"));
+  await git(project, "worktree", "add", "-q", "-b", "side", join(root, "project-side"));
+  await git(extra, "worktree", "add", "-q", "-b", "linked", join(root, "extra-linked"));
+  await symlink(project, join(root, "project-link"));
+  const folders: Record<string, string> = { fold_extra: extra, fold_sub: join(extra, "sub"), fold_alias: join(root, "project-side"),
+    fold_linked: join(root, "extra-linked"), fold_link: join(root, "project-link"), fold_missing: join(root, "missing") };
+  const state = { folders, extraProjects: 0 };
+  const source = (projectId: string, path: string) => ({ id: `src_${projectId}`, hostId: "host-test", path, projectId, isDefault: true, type: "local_path" });
+  const projects = {
+    get: async ({ projectId }: { projectId: string }) => ({ id: projectId, name: projectId, sources: [source(projectId, projectId === "proj_test" ? project : join(root, "other"))] }),
+    list: async () => [{ id: "proj_test", sources: [source("proj_test", project)] },
+      ...Array.from({ length: state.extraProjects }, (_, index) => ({ id: `proj_copy${index}`, sources: [source(`proj_copy${index}`, project)] }))],
+    sources: { experimental_folders: { list: async ({ sourceId }: { sourceId: string }) => sourceId !== "src_proj_test" ? []
+      : Object.entries(state.folders).map(([id, path]) => ({ id, path, projectSourceId: sourceId, createdAt: 0 })) } },
+  };
+  const host = experimental_createHostEntryHarness(hostEntry);
+  const fake = fakeProvider({}, { projects, host: async (method, input) =>
+    method === "githubPullRequest" ? noPullRequest : host.experimental_call(method as never, input as never) });
+  const context = (inputs: object, environmentId = "env_extra") => ({ ...createContext(), project: { id: "proj_test", name: "Test project" },
+    projectCheckout: { path: project, ownsPath: false }, host: { id: "host-test", name: "test-machine" },
+    environment: { id: environmentId, projectId: "proj_test", name: null }, pathKey: `key-${environmentId}`,
+    inputs: { branch: "bb/same", baseBranch: "", requireExisting: false, ...inputs } });
+  // BB gives locate no project.
+  const locating = (inputs: object) => { const { host, projectCheckout, inputs: value } = context(inputs); return { host, projectCheckout, inputs: value } as never; };
+  const worktrees = async (repo: string) => parseWorktrees(await git(repo, "worktree", "list", "--porcelain", "-z")).map(entry => entry.path);
+  const dispose = async () => { await fake.harness.lifecycle.dispose(); await host.experimental_dispose(); await rm(root, { recursive: true, force: true }); };
+  return { root, project, extra, state, host, fake, context, locating, worktrees, dispose };
+}
+const created = (result: Awaited<ReturnType<ReturnType<typeof fakeProvider>["provider"]["create"]>>) => {
+  assert.equal(result.status, "created", result.status === "failed" ? result.message : "");
+  return result as Extract<typeof result, { status: "created" }> & { resource: Resource };
+};
+
+test("an extra folder must be the main checkout of another repository", async () => {
+  const { root, project, extra, host, dispose } = await extraRepositorySetup();
+  try {
+    const inspect = (path: string) => host.experimental_call("inspectRepository", { path, defaultPath: project });
+    assert.deepEqual(await inspect(extra), { repoPath: extra });
+    await assert.rejects(inspect(join(extra, "sub")), /is a subdirectory of the Git repository/);
+    await assert.rejects(inspect(join(root, "extra-linked")), /is a linked worktree, submodule or separate-git-dir checkout/);
+    await assert.rejects(inspect(join(root, "project-side")), /is a linked worktree/);
+    await assert.rejects(inspect(join(root, "project-link")), /is a symbolic link/);
+    await assert.rejects(inspect(project), /is the project's own repository/);
+    await assert.rejects(inspect(join(root, "missing")), /does not exist/);
+    await mkdir(join(root, "plain"));
+    await assert.rejects(inspect(join(root, "plain")), /is not in a Git repository/);
+  } finally { await dispose(); }
+});
+
+test("repo selects an extra folder's repository for its own gt worktree; without it the project checkout is used", async () => {
+  const { project, extra, state, fake, context, locating, worktrees, dispose } = await extraRepositorySetup();
+  const { provider, harness, inputs } = fake;
+  try {
+    // The same branch name in both repositories: each gets its own worktree.
+    const plain = created(await provider.create(context({}, "env_plain") as never));
+    assert.equal((await git(plain.path, "rev-parse", "--path-format=absolute", "--git-common-dir")).trim(), join(project, ".git"));
+    assert.deepEqual(harness.sdk.calls.filter(call => call.path.startsWith("projects")), []);
+    assert.equal(inputs.find(call => call.method === "plan")?.input.repoRoot, undefined);
+
+    assert.deepEqual(await provider.validate!(context({ repo: "fold_extra" }) as never), { action: "accept" });
+    const selected = created(await provider.create(context({ repo: "fold_extra" }) as never));
+    assert.notEqual(selected.path, plain.path);
+    assert.equal((await git(selected.path, "rev-parse", "--path-format=absolute", "--git-common-dir")).trim(), join(extra, ".git"));
+    assert.equal(await readFile(join(selected.path, "extra.txt"), "utf8"), "from the extra repository\n");
+    assert.equal((await git(selected.path, "branch", "--show-current")).trim(), "bb/same");
+    assert.deepEqual([selected.ownsPath, selected.resource.repoPath, selected.resource.branchOrigin], [true, extra, "created"]);
+    // Neither shared checkout changed branch or gained files, and the project repository gained no worktree.
+    for (const repo of [project, extra]) {
+      assert.equal((await git(repo, "branch", "--show-current")).trim(), "main");
+      assert.equal((await git(repo, "status", "--porcelain")).trim(), "");
+    }
+    assert.deepEqual((await worktrees(project)).length, 3);
+    assert.ok((await worktrees(extra)).includes(selected.path));
+    // An existing worktree is located in the selected repository, so a thread can join its environment.
+    assert.deepEqual(await provider.locate!(locating({ repo: "fold_extra" })), { path: selected.path, reuse: true });
+
+    // Invalid selections refuse clearly and create nothing anywhere: no fallback to the project checkout.
+    const before = [await worktrees(project), await worktrees(extra)];
+    const refusals: [object, RegExp][] = [
+      [{ repo: "" }, /repo input is blank/], [{ repo: "  " }, /repo input is blank/], [{ repo: "fold_nope" }, /not an extra folder ID of this project on machine test-machine/],
+      [{ repo: " fold_extra" }, /not an extra folder ID/], [{ repo: "fold_sub" }, /subdirectory/], [{ repo: "fold_alias" }, /linked worktree/],
+      [{ repo: "fold_linked" }, /linked worktree/], [{ repo: "fold_link" }, /symbolic link/], [{ repo: "fold_missing" }, /does not exist/],
+      [{ repo: "fold_extra", branch: "main" }, /shared checkout/],
+    ];
+    for (const [value, message] of refusals) {
+      const decision = await provider.validate!(context(value) as never);
+      if (!("branch" in value)) assert.match(decision.action === "refuse" ? decision.message : "accepted", message, JSON.stringify(value));
+      const result = await provider.create(context({ branch: "bb/refused", ...value }) as never);
+      assert.match(result.status === "failed" ? result.message : "created", message, JSON.stringify(value));
+    }
+    const elsewhere = (overrides: object) => ({ ...context({ repo: "fold_extra" }), ...overrides }) as never;
+    for (const wrong of [elsewhere({ host: { id: "host-other", name: "other-machine" } }), elsewhere({ project: { id: "proj_other" } })]) {
+      assert.match((await provider.create(wrong) as { message: string }).message, /Could not identify one project checkout/);
+    }
+    assert.deepEqual([await worktrees(project), await worktrees(extra)], before);
+    assert.equal((await git(extra, "branch", "--list", "bb/refused")).trim(), "");
+
+    // Locate has no project: two projects sharing this checkout make the folder ambiguous.
+    state.extraProjects = 1;
+    await assert.rejects(Promise.resolve(provider.locate!(locating({ repo: "fold_extra" }))), /Could not identify one project checkout/);
+  } finally { await dispose(); }
+});
+
+test("removal, restore and a changed folder stay with the environment's own repository", async () => {
+  const { root, project, extra, state, fake, context, worktrees, dispose } = await extraRepositorySetup();
+  const { provider, bb, pending } = fake;
+  const retire = (made: { path: string; resource: Resource }, id: string) => provider.remove({ ...removeContext(made.resource) as object,
+    environment: { id, branchName: "bb/same", projectId: "proj_test" }, path: made.path, pathKey: `key-${id}` } as never);
+  const restore = (id: string, newId: string) => provider.restore!({ ...context({ repo: "fold_extra" }, newId),
+    previous: { environment: { id, branchName: "bb/same" }, resource: null } } as never);
+  try {
+    const plain = created(await provider.create(context({}, "env_plain") as never));
+    const selected = created(await provider.create(context({ repo: "fold_extra" }) as never));
+    // Retiring removes only the selected repository's worktree; its unpublished branch waits there, and the shared checkouts stay.
+    assert.deepEqual(await retire(selected, "env_extra"), { status: "removed" });
+    assert.equal((await worktrees(extra)).includes(selected.path), false);
+    assert.deepEqual((await pending()).map(item => [item.environmentId, item.repoPath, item.branch]), [["env_extra", extra, "bb/same"]]);
+    assert.ok((await worktrees(project)).includes(plain.path));
+    assert.equal((await git(plain.path, "branch", "--show-current")).trim(), "bb/same");
+
+    // BB passes no resource after removal; the binding keeps the repository, so restore carries bb's provenance.
+    const restored = created(await restore("env_extra", "env_back"));
+    assert.equal((await git(restored.path, "rev-parse", "--path-format=absolute", "--git-common-dir")).trim(), join(extra, ".git"));
+    assert.deepEqual([restored.resource.repoPath, restored.resource.branchOrigin], [extra, "created"]);
+    assert.deepEqual(await pending(), []);
+
+    // The folder now names another repository that has the same branch: no provenance or pending items move over.
+    await retire(restored, "env_back");
+    const moved = join(root, "moved");
+    await run("git", ["init", "-q", "-b", "main", moved]);
+    await git(moved, "commit", "-q", "--allow-empty", "-m", "initial");
+    await git(moved, "branch", "bb/same");
+    state.folders.fold_extra = moved;
+    const elsewhere = created(await restore("env_back", "env_moved"));
+    assert.deepEqual([elsewhere.resource.repoPath, elsewhere.resource.branchOrigin], [moved, "existing"]);
+    assert.deepEqual((await pending()).map(item => [item.environmentId, item.repoPath]), [["env_back", extra]]);
+    assert.ok(await bb.storage.kv.get("provenance/env_back"));
+
+    // A retry of an interrupted attempt whose worktree is in the earlier repository fails and keeps that record for cleanup.
+    const launch = { createdWorktree: true, branchOrigin: "created", branch: "bb/same", repoPath: extra, hostId: "host-test", environmentId: "env_retry", projectId: "proj_test" };
+    await bb.storage.kv.set("launch/key-env_retry", launch);
+    const retried = await provider.create(context({ repo: "fold_extra" }, "env_retry") as never);
+    assert.match(retried.status === "failed" ? retried.message : "", /interrupted attempt created this environment's worktree in/);
+    assert.deepEqual(await bb.storage.kv.get("launch/key-env_retry"), launch);
   } finally { await dispose(); }
 });

@@ -32,6 +32,41 @@ bb thread spawn --project <project-id> --environment-provider gt-worktree \
   --prompt "Review this PR"
 ```
 
+### Another repository of the project
+
+By default the worktree comes from the project's checkout. To give the thread
+its own gt worktree of another Git repository that the project lists as an
+extra folder on the same machine, enter the folder's ID under **Repository**
+in the options, or pass `repo`. Get the ID from
+`bb project folder list <project-id> --machine <machine> --json`:
+
+```sh
+bb thread spawn --project <project-id> --environment-provider gt-worktree \
+  --environment-inputs '{"repo":"<folder-id>","branch":"feature-name"}' \
+  --prompt "Work on the feature"
+```
+
+The ID must match exactly one extra folder of this project's checkout on the
+selected machine, and that folder must be the main checkout of a Git repository
+other than the project's: not a subdirectory, symbolic link, linked worktree,
+submodule, or another path to the project's own repository. Anything else,
+including a blank `repo`, fails with a message before anything is created; it
+never falls back to the project's checkout. A branch that is checked out in the
+selected repository's main checkout is refused too. Leaving the field blank
+omits `repo`.
+
+The new worktree is the thread's working directory. Branch names, starting
+revisions, **Must already exist**, reuse of existing worktrees, BB setup (the
+selected repository's own `.bb-env-setup.sh`), restore and cleanup all apply to
+the selected repository, so the same branch name can have separate worktrees in
+the project and in an extra repository. The project's extra folders, including
+the selected repository's main checkout, stay shared and writable in the thread,
+because BB does not let an environment replace them. Work only in the new
+worktree and leave the shared checkouts alone. Restore resolves the folder ID
+again; if it now names a different repository, the worktree is restored there,
+and the earlier repository's kept worktree, branch and pending items stay as
+they were.
+
 ## Cleanup after archive
 
 Each environment records what its creation actually made: whether it made the

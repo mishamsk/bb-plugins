@@ -4,6 +4,7 @@
 
 Author: @mishamsk
 
+- Add an optional `repo` input (**Repository** in the options) that takes the exact ID of one of the project's extra folders on the selected machine and creates the thread's gt worktree in that Git repository. Omitting it keeps the project's checkout, with no folder lookup. A blank, unknown or ambiguous ID, another machine's or project's folder, and a folder that is not another repository's main checkout fail without falling back, and so does a branch checked out in that main checkout. Locate, setup, restore and cleanup use the selected repository; a restore whose folder now names another repository carries over no provenance or pending items.
 - Also delete a created or fetched local branch whose tip the local default branch contains, such as lane branches merged into `main` locally and never pushed on their own, instead of listing it as unpublished. The same PR rules apply, the hourly sweep and the pre-delete re-check include the local default branch, and a branch named like the default branch is only judged against origin.
 
 ## 0.2.0

@@ -25,6 +25,21 @@ create one, add `"requireExisting":true`:
 Creation then fails, creating nothing, unless the branch exists locally or on a
 remote. Use it whenever the user names a branch they expect to exist.
 
+To work in another Git repository that the project lists as an extra folder on
+the same machine, add `"repo":"<folder-id>"` with the exact `id` from
+`bb project folder list <project-id> --machine <machine> --json` (never a path).
+The thread then gets its own gt worktree of that repository as its working
+directory; omit `repo` for the project's checkout. Creation fails, creating
+nothing and never falling back, when the ID is blank, unknown, ambiguous, from
+another machine or project, or names a folder that is not another repository's
+main checkout (subdirectory, symbolic link, linked worktree, submodule, or the
+project's own repository), and when the branch is checked out in that main
+checkout. Branch, base, requireExisting, reuse, setup (the selected
+repository's own .bb-env-setup.sh), restore and cleanup all apply to the
+selected repository. The project's extra folders, including that repository's
+main checkout, stay shared and writable: work only in the new worktree and
+never edit, switch branches in, or clean up the shared checkouts.
+
 The provider resolves the final branch and base before running
 `gt <branch> <base-commit> -x true` (or `gt <branch> -x true`
 for an existing local or remote branch) on the selected machine, from the

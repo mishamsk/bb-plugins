@@ -7,6 +7,11 @@ export const inputsSchema = z.object({
   baseBranch: z.string().trim().default(""),
   /** Refuse to create a branch: the branch must already exist locally or on a remote. */
   requireExisting: z.boolean().default(false),
+  /**
+   * Exact ID of one of the project's extra folders on the selected machine (`bb project folder list --json`): create
+   * the worktree in that Git repository instead. Omitted means the project's main checkout; blank or unknown fails.
+   */
+  repo: z.string().optional(),
 }).strict().default({ branch: "", baseBranch: "", requireExisting: false });
 
 /**
@@ -24,6 +29,8 @@ export type PullRequestState = z.infer<typeof pullRequestStateSchema>;
 
 const locationInput = z.object({
   sourcePath: z.string().min(1), branch: z.string().min(1),
+  /** A selected extra repository's verified root: refuse unless `sourcePath`'s main checkout is still exactly it. */
+  repoRoot: z.string().min(1).optional(),
 }).strict();
 export const planInput = locationInput.extend({
   baseBranch: z.string(), executable: z.string().min(1),
@@ -64,6 +71,11 @@ export const hostContract = defineRpcContract({
   probe: {
     input: z.object({ executable: z.string().min(1) }).strict(),
     output: z.object({ available: z.boolean(), message: z.string() }).strict(),
+  },
+  /** Verifies a selected extra folder is the main checkout of a Git repository other than the project's; returns its real path. */
+  inspectRepository: {
+    input: z.object({ path: z.string().min(1), defaultPath: z.string().min(1) }).strict(),
+    output: z.object({ repoPath: z.string() }).strict(),
   },
   locate: {
     input: locationInput,

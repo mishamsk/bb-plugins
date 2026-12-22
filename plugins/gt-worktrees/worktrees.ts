@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { realpath, lstat } from "node:fs/promises";
-import { join, dirname, basename, isAbsolute } from "node:path";
+import { join, dirname, basename, isAbsolute, resolve, sep } from "node:path";
 import type { Plan, RemoteState, WorktreeState, BranchState, PullRequestState } from "./contract.ts";
 import { branchOriginOf } from "./cleanup.ts";
 
@@ -56,29 +56,76 @@ async function canonicalPath(path: string): Promise<string> {
   }
 }
 
-async function worktreeForBranch(input: { sourcePath: string; branch: string }, signal?: AbortSignal) {
+async function worktreeForBranch(input: { sourcePath: string; branch: string; repoRoot?: string }, signal?: AbortSignal) {
   if (input.branch.startsWith("-")) throw new Error("Branch names cannot begin with '-'.");
   await run("git", ["check-ref-format", "--branch", input.branch], input.sourcePath, signal);
   const worktrees = parseWorktrees(await run("git", ["worktree", "list", "--porcelain", "-z"], input.sourcePath, signal));
   const main = worktrees[0];
   if (!main || main.bare) throw new Error("gt Worktree requires a normal repository with a main checkout.");
   const cwd = await realpath(main.path);
+  if (input.repoRoot !== undefined && cwd !== input.repoRoot) {
+    throw new Error(`${input.sourcePath} is no longer the main checkout of the selected repository ${input.repoRoot}; nothing was changed.`);
+  }
   const existing = worktrees.find(entry => entry.branch === input.branch);
   if (existing) {
-    if (existing === main) throw new Error("The requested branch is in the main checkout; select Project checkout to use it.");
+    if (existing === main) {
+      throw new Error(input.repoRoot === undefined ? "The requested branch is in the main checkout; select Project checkout to use it."
+        : `Branch ${input.branch} is checked out in ${cwd}, the selected repository's shared checkout; gt Worktree never works there, so choose another branch.`);
+    }
     if (existing.prunable || existing.locked) throw new Error("The requested worktree is locked or prunable; repair it before attaching.");
     return { cwd, existingPath: await realpath(existing.path) };
   }
   return { cwd, existingPath: null };
 }
 
+/** Git's view of `path`, with every path real; null outside a work tree. */
+async function repositoryAt(path: string, signal?: AbortSignal) {
+  try {
+    const [top, gitDir, commonDir] = (await run("git", ["rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"], path, signal)).split("\n");
+    if (!top || !gitDir || !commonDir) return null;
+    return { top: await realpath(top), gitDir: await realpath(gitDir), commonDir: await realpath(resolve(path, commonDir)) };
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return null;
+  }
+}
+
+/**
+ * A selected extra folder must be, itself, the main checkout of a Git repository other than the project's: not a
+ * symbolic link, a subdirectory, a linked worktree, submodule or separate-git-dir checkout (its `.git` is a file),
+ * or another path to the project's own repository. Returns the folder's real path.
+ */
+export async function inspectRepository(input: { path: string; defaultPath: string }, signal?: AbortSignal) {
+  const folder = `Extra folder ${input.path}`;
+  const entry = await lstat(input.path).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return null; throw error; });
+  if (!entry) throw new Error(`${folder} does not exist on this machine.`);
+  if (entry.isSymbolicLink()) throw new Error(`${folder} is a symbolic link; add the repository's own directory as the extra folder instead.`);
+  if (!entry.isDirectory()) throw new Error(`${folder} is not a directory.`);
+  const root = await realpath(input.path);
+  const found = await repositoryAt(root, signal);
+  if (!found) throw new Error(`${folder} is not in a Git repository.`);
+  if (found.top !== root) throw new Error(`${folder} is a subdirectory of the Git repository ${found.top}, not its root.`);
+  const dotGit = await lstat(join(root, ".git")).catch(() => null);
+  if (!dotGit?.isDirectory() || found.gitDir !== found.commonDir || found.gitDir !== await realpath(join(root, ".git"))) {
+    throw new Error(`${folder} is a linked worktree, submodule or separate-git-dir checkout, not a repository's main checkout.`);
+  }
+  const main = parseWorktrees(await run("git", ["worktree", "list", "--porcelain", "-z"], root, signal))[0];
+  if (!main || main.bare || await canonicalPath(main.path) !== root) throw new Error(`${folder} is not the main checkout of its Git repository.`);
+  const project = await repositoryAt(input.defaultPath, signal);
+  if (!project) throw new Error(`The project's checkout ${input.defaultPath} is not a Git work tree.`);
+  if (project.commonDir === found.commonDir) throw new Error(`${folder} is the project's own repository; omit repo to use the project's checkout.`);
+  const within = (parent: string, child: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+  if (within(project.top, root) || within(root, project.top)) throw new Error(`${folder} overlaps the project's checkout ${project.top}.`);
+  return { repoPath: root };
+}
+
 /** Find the branch's existing worktree without contacting any remotes. */
-export async function locateWorktree(input: { sourcePath: string; branch: string }, signal?: AbortSignal) {
+export async function locateWorktree(input: { sourcePath: string; branch: string; repoRoot?: string }, signal?: AbortSignal) {
   const { cwd, existingPath } = await worktreeForBranch(input, signal);
   return { cwd, path: existingPath };
 }
 
-export async function planWorktree(input: { sourcePath: string; branch: string; baseBranch: string; executable: string; requireExisting?: boolean }, signal?: AbortSignal): Promise<Plan> {
+export async function planWorktree(input: { sourcePath: string; branch: string; baseBranch: string; executable: string; requireExisting?: boolean; repoRoot?: string }, signal?: AbortSignal): Promise<Plan> {
   const requireExisting = input.requireExisting ?? false;
   if (input.baseBranch.startsWith("-")) throw new Error("Starting revisions cannot begin with '-'.");
   const { cwd, existingPath } = await worktreeForBranch(input, signal);
