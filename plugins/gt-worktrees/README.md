@@ -62,10 +62,13 @@ the selected repository, so the same branch name can have separate worktrees in
 the project and in an extra repository. The project's extra folders, including
 the selected repository's main checkout, stay shared and writable in the thread,
 because BB does not let an environment replace them. Work only in the new
-worktree and leave the shared checkouts alone. Restore resolves the folder ID
-again; if it now names a different repository, the worktree is restored there,
-and the earlier repository's kept worktree, branch and pending items stay as
-they were.
+worktree and leave the shared checkouts alone. The plugin records which machine,
+folder ID and repository each such environment used. Restore resolves the folder
+ID again and proceeds only if it still names that repository on that machine.
+Otherwise, for example when the folder was pointed at another repository (even
+one with the same branch) or its record is missing, restore fails with a message
+before changing anything: the kept worktree, branch and pending items stay as
+they were, and pointing the folder back makes the environment restorable again.
 
 ## Cleanup after archive
 

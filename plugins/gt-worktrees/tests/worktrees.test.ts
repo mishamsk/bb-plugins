@@ -787,16 +787,19 @@ test("repo selects an extra folder's repository for its own gt worktree; without
   } finally { await dispose(); }
 });
 
-test("removal, restore and a changed folder stay with the environment's own repository", async () => {
+test("removal and restore stay with the environment's own repository, and a retargeted folder restores nothing", async () => {
   const { root, project, extra, state, fake, context, worktrees, dispose } = await extraRepositorySetup();
-  const { provider, bb, pending } = fake;
+  const { provider, bb, inputs, pending } = fake;
   const retire = (made: { path: string; resource: Resource }, id: string) => provider.remove({ ...removeContext(made.resource) as object,
     environment: { id, branchName: "bb/same", projectId: "proj_test" }, path: made.path, pathKey: `key-${id}` } as never);
+  // BB passes no resource once removal has completed.
   const restore = (id: string, newId: string) => provider.restore!({ ...context({ repo: "fold_extra" }, newId),
     previous: { environment: { id, branchName: "bb/same" }, resource: null } } as never);
+  const failure = (result: Awaited<ReturnType<typeof restore>>) => result.status === "failed" ? result.message : "created";
   try {
     const plain = created(await provider.create(context({}, "env_plain") as never));
     const selected = created(await provider.create(context({ repo: "fold_extra" }) as never));
+    assert.deepEqual(await bb.storage.kv.get("binding/env_extra"), { folderId: "fold_extra", hostId: "host-test", repoPath: extra });
     // Retiring removes only the selected repository's worktree; its unpublished branch waits there, and the shared checkouts stay.
     assert.deepEqual(await retire(selected, "env_extra"), { status: "removed" });
     assert.equal((await worktrees(extra)).includes(selected.path), false);
@@ -804,25 +807,44 @@ test("removal, restore and a changed folder stay with the environment's own repo
     assert.ok((await worktrees(project)).includes(plain.path));
     assert.equal((await git(plain.path, "branch", "--show-current")).trim(), "bb/same");
 
-    // BB passes no resource after removal; the binding keeps the repository, so restore carries bb's provenance.
-    const restored = created(await restore("env_extra", "env_back"));
-    assert.equal((await git(restored.path, "rev-parse", "--path-format=absolute", "--git-common-dir")).trim(), join(extra, ".git"));
-    assert.deepEqual([restored.resource.repoPath, restored.resource.branchOrigin], [extra, "created"]);
-    assert.deepEqual(await pending(), []);
-
-    // The folder now names another repository that has the same branch: no provenance or pending items move over.
-    await retire(restored, "env_back");
+    // The folder is retargeted to another repository with the same branch, to a link to the bound one, or to the
+    // project's checkout: each restore fails before planning anything and changes no record, worktree or branch.
     const moved = join(root, "moved");
     await run("git", ["init", "-q", "-b", "main", moved]);
     await git(moved, "commit", "-q", "--allow-empty", "-m", "initial");
     await git(moved, "branch", "bb/same");
-    state.folders.fold_extra = moved;
-    const elsewhere = created(await restore("env_back", "env_moved"));
-    assert.deepEqual([elsewhere.resource.repoPath, elsewhere.resource.branchOrigin], [moved, "existing"]);
-    assert.deepEqual((await pending()).map(item => [item.environmentId, item.repoPath]), [["env_back", extra]]);
-    assert.ok(await bb.storage.kv.get("provenance/env_back"));
+    await symlink(extra, join(root, "extra-link"));
+    const snapshot = async () => ({
+      kv: await Promise.all((await bb.storage.kv.list("")).sort().map(async key => [key, await bb.storage.kv.get(key)])),
+      repos: await Promise.all([project, extra, moved].map(async repo => [await worktrees(repo), await git(repo, "branch", "--list"), await git(repo, "status", "--porcelain")])),
+      hostCalls: inputs.filter(call => call.method === "plan" || call.method === "create").length,
+    });
+    const before = await snapshot();
+    assert.deepEqual(before.kv.map(([key]) => key), ["binding/env_extra", "pending/env_extra:unpublished-branch", "provenance/env_extra"]);
+    const retargets: [string, RegExp][] = [[moved, /worktree was in .* \(extra folder fold_extra\), but extra folder fold_extra is now .*moved on this machine; nothing was restored/],
+      [join(root, "extra-link"), /symbolic link/], [project, /project's own repository/]];
+    for (const [path, message] of retargets) {
+      state.folders.fold_extra = path;
+      assert.match(failure(await restore("env_extra", "env_moved")), message, path);
+    }
+    state.folders.fold_extra = extra;
+    assert.match(failure(await restore("env_unbound", "env_moved")), /No repository was recorded .*nothing was changed/);
+    await bb.storage.kv.set("binding/env_elsewhere", { folderId: "fold_extra", hostId: "host-other", repoPath: extra });
+    assert.match(failure(await restore("env_elsewhere", "env_moved")), /on another machine/);
+    await bb.storage.kv.delete("binding/env_elsewhere");
+    assert.deepEqual(await snapshot(), before);
+
+    // Pointed back at the bound repository, the same restore succeeds there and carries bb's provenance.
+    const restored = created(await restore("env_extra", "env_back"));
+    assert.equal((await git(restored.path, "rev-parse", "--path-format=absolute", "--git-common-dir")).trim(), join(extra, ".git"));
+    assert.deepEqual([restored.resource.repoPath, restored.resource.branchOrigin], [extra, "created"]);
+    assert.deepEqual(await pending(), []);
+    assert.deepEqual([await bb.storage.kv.get("binding/env_extra"), await bb.storage.kv.get("binding/env_back")],
+      [undefined, { folderId: "fold_extra", hostId: "host-test", repoPath: extra }]);
+    assert.equal((await git(moved, "worktree", "list", "--porcelain")).split("\n").filter(line => line.startsWith("worktree ")).length, 1);
 
     // A retry of an interrupted attempt whose worktree is in the earlier repository fails and keeps that record for cleanup.
+    state.folders.fold_extra = moved;
     const launch = { createdWorktree: true, branchOrigin: "created", branch: "bb/same", repoPath: extra, hostId: "host-test", environmentId: "env_retry", projectId: "proj_test" };
     await bb.storage.kv.set("launch/key-env_retry", launch);
     const retried = await provider.create(context({ repo: "fold_extra" }, "env_retry") as never);

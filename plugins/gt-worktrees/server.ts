@@ -22,11 +22,12 @@ const launchSchema = z.object({
 /** What a destroyed environment made, for its restore: a kept branch bb created, or a kept worktree bb created. */
 const provenanceSchema = z.object({ branch: z.string(), createdBranch: z.boolean(), branchOrigin: branchOriginSchema.optional(), worktreePath: z.string().nullable() }).strict();
 /**
- * The repository an environment's selected extra folder resolved to, by environment ID. BB drops the resource once
- * removal completes, so a restore reads this to tell whether the folder still names the same repository.
+ * The machine and repository an environment's selected extra folder resolved to, by environment ID. BB drops the
+ * resource once removal completes, so a restore reads this and refuses unless the folder still names that repository.
  */
-const bindingSchema = z.object({ folderId: z.string(), repoPath: z.string() }).strict();
-type Selection = z.infer<typeof bindingSchema>;
+const bindingSchema = z.object({ folderId: z.string(), hostId: z.string(), repoPath: z.string() }).strict();
+/** A resolved `repo` input: the folder ID and the real path of the repository's main checkout. */
+type Selection = { folderId: string; repoPath: string };
 type Placement = { host: { id: string; name: string }; projectCheckout: { path: string } };
 const unknownPullRequest: PullRequest = { state: "unknown", headOid: null, number: null, url: null, author: null };
 /** Resource and pending-item fields for an origin; only `created` sets the older `createdBranch` flag. */
@@ -303,6 +304,20 @@ export default function plugin(bb: BbPluginApi) {
       const { executable } = await settings.get();
       if (context.inputs.repo !== undefined) context.report.step(`Resolving extra folder ${context.inputs.repo}`);
       const selection = await selectionFor(context, context.signal);
+      // A selected repository's environment is restored only into the repository it was bound to, on the same machine,
+      // and a refusal changes nothing: its kept worktree, branch, records and pending items stay as they are.
+      if (previous && selection) {
+        const bound = await readRecord(bindingPrefix + previous.id, bindingSchema);
+        if (!bound) {
+          return { status: "failed" as const, message: `No repository was recorded for this environment's extra folder ${selection.folderId}, ` +
+            "so it cannot be restored safely; nothing was changed. Start a new thread instead." };
+        }
+        if (bound.hostId !== context.host.id || bound.folderId !== selection.folderId || bound.repoPath !== selection.repoPath) {
+          return { status: "failed" as const, message: `This environment's worktree was in ${bound.repoPath}` +
+            `${bound.hostId === context.host.id ? "" : " on another machine"} (extra folder ${bound.folderId}), but extra folder ${selection.folderId} ` +
+            `is now ${selection.repoPath} on this machine; nothing was restored or changed. Point the folder back at that repository, or start a new thread.` };
+        }
+      }
       context.report.step("Resolving gt worktree");
       const options = { hostId: context.host.id, signal: context.signal, timeoutMs: 900000 };
       const plan = await client.call("plan", { ...repositoryInputs(selection, context.projectCheckout), branch, baseBranch: context.inputs.baseBranch,
@@ -312,9 +327,6 @@ export default function plugin(bb: BbPluginApi) {
         return { status: "failed" as const, message: `An interrupted attempt created this environment's worktree in ${launch.repoPath}, ` +
           `but extra folder ${selection.folderId} is now ${plan.cwd}; nothing was created there. Archive the thread to clean up, or start a new one.` };
       }
-      // Provenance and pending items carry over only from an environment of the same repository.
-      const bound = previous && selection ? await readRecord(bindingPrefix + previous.id, bindingSchema) : null;
-      const sameRepository = !selection || bound?.repoPath === plan.cwd;
       if (previous && !plan.existing && !plan.reuseBranch && plan.remoteBranch !== "present") {
         return { status: "failed" as const, message: plan.remoteBranch === "unknown"
           ? `Branch ${branch} is not in this repository and a remote could not be checked; restore needs the branch to check it out again.`
@@ -328,7 +340,7 @@ export default function plugin(bb: BbPluginApi) {
       context.report.step(plan.existing && !launch ? "Attaching existing gt worktree" : "Creating worktree with gt");
       const result = await client.call("create", { plan, operationId }, options);
       const made = plan.existing && launch?.branch === branch ? launch : result;
-      const carried = previous && sameRepository ? await readRecord(provenancePrefix + previous.id, provenanceSchema) : null;
+      const carried = previous ? await readRecord(provenancePrefix + previous.id, provenanceSchema) : null;
       const resource: Resource = {
         version: 1,
         // A worktree bb kept for its uncommitted changes is still bb's when the restore attaches it.
@@ -340,14 +352,12 @@ export default function plugin(bb: BbPluginApi) {
       // A worktree bb made is bb's: claiming it runs the project's BB setup now and its teardown before removal.
       // An attached worktree stays the user's, like an adopted one in BB's Worktree provider.
       if (resource.createdWorktree) await context.setup(result.path);
-      if (selection) await kv.set(bindingPrefix + context.environment.id, { folderId: selection.folderId, repoPath: result.repoPath });
-      if (previous && sameRepository) {
+      if (selection) await kv.set(bindingPrefix + context.environment.id, { folderId: selection.folderId, hostId: context.host.id, repoPath: result.repoPath });
+      if (previous) {
         await dropPending((await listPending()).filter(item => item.environmentId === previous.id).map(item => item.id));
         await kv.delete(provenancePrefix + previous.id);
-      } else if (previous) {
-        context.report.log(`The earlier environment used ${bound?.repoPath ?? "an unrecorded repository"}; its kept worktree, branch and pending items stay as they are.`);
+        if (selection) await kv.delete(bindingPrefix + previous.id);
       }
-      if (previous && selection) await kv.delete(bindingPrefix + previous.id);
       context.report.log(`gt worktree: ${result.path}\nBranch: ${result.branch}\n` +
         (selection ? `Repository: ${result.repoPath} (extra folder ${selection.folderId})\n` : "") +
         `Created by bb: worktree ${resource.createdWorktree ? "yes" : "no"}; branch origin: ${resource.branchOrigin}`);

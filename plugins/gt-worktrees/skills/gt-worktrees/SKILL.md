@@ -36,7 +36,8 @@ main checkout (subdirectory, symbolic link, linked worktree, submodule, or the
 project's own repository), and when the branch is checked out in that main
 checkout. Branch, base, requireExisting, reuse, setup (the selected
 repository's own .bb-env-setup.sh), restore and cleanup all apply to the
-selected repository. The project's extra folders, including that repository's
+selected repository. Restore refuses, changing nothing, unless the folder ID
+still names the same repository on the same machine. The project's extra folders, including that repository's
 main checkout, stay shared and writable: work only in the new worktree and
 never edit, switch branches in, or clean up the shared checkouts.
 
