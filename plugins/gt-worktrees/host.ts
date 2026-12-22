@@ -1,6 +1,6 @@
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
 import { hostContract, hostSignals } from "./contract.ts";
-import { run, inspectRepository, locateWorktree, planWorktree, createWorktree, inspectWorktree, removeWorktree, branchState, deleteBranch, mergedBranches, githubPullRequest } from "./worktrees.ts";
+import { run, inspectRepository, repositoryIdentity, locateWorktree, planWorktree, createWorktree, inspectWorktree, removeWorktree, branchState, deleteBranch, mergedBranches, githubPullRequest } from "./worktrees.ts";
 
 export default experimental_defineHostEntry({
   contract: hostContract, experimental_signals: hostSignals,
@@ -13,6 +13,7 @@ export default experimental_defineHostEntry({
       } catch (error) { return { available: false, message: error instanceof Error ? error.message : String(error) }; }
     },
     inspectRepository: (input, context) => inspectRepository(input, context.signal),
+    repositoryIdentity: input => repositoryIdentity(input),
     locate: (input, context) => locateWorktree(input, context.signal),
     plan: (input, context) => planWorktree(input, context.signal),
     create: ({ plan, operationId }, context) => createWorktree(plan, context.signal,

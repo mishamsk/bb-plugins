@@ -51,24 +51,33 @@ selected machine, and that folder must be the main checkout of a Git repository
 other than the project's: not a subdirectory, symbolic link, linked worktree,
 submodule, or another path to the project's own repository. Anything else,
 including a blank `repo`, fails with a message before anything is created; it
-never falls back to the project's checkout. A branch that is checked out in the
-selected repository's main checkout is refused too. Leaving the field blank
-omits `repo`.
+never falls back to the project's checkout. A branch is refused too when it is
+checked out in the selected repository's main checkout, or in a worktree that
+is itself one of the project's folders (directly or through a link). Ordinary
+worktrees, such as the ones gt places under the repository's `.worktrees`, are
+reused as usual. Leaving the field blank omits `repo`.
 
 The new worktree is the thread's working directory. Branch names, starting
 revisions, **Must already exist**, reuse of existing worktrees, BB setup (the
 selected repository's own `.bb-env-setup.sh`), restore and cleanup all apply to
 the selected repository, so the same branch name can have separate worktrees in
 the project and in an extra repository. The project's extra folders, including
-the selected repository's main checkout, stay shared and writable in the thread,
-because BB does not let an environment replace them. Work only in the new
-worktree and leave the shared checkouts alone. The plugin records which machine,
-folder ID and repository each such environment used. Restore resolves the folder
-ID again and proceeds only if it still names that repository on that machine.
-Otherwise, for example when the folder was pointed at another repository (even
-one with the same branch) or its record is missing, restore fails with a message
-before changing anything: the kept worktree, branch and pending items stay as
-they were, and pointing the folder back makes the environment restorable again.
+the selected repository's main checkout, stay shared and writable in the
+thread: BB does not accept an environment's primary worktree as an
+`additionalPaths` entry that `replaces` a project folder, so the provider
+cannot swap the shared checkout out for the new worktree. Work only in the new
+worktree and leave the shared checkouts alone.
+
+The plugin records which machine, folder ID and repository each such
+environment used, including the on-disk identity of the repository's Git
+directory. Restore resolves the folder ID again and proceeds only if it still
+names that same repository on that machine. Otherwise, for example when the
+folder was pointed at another repository (even one with the same branch), the
+repository was deleted and cloned again at the same path, or the record is
+missing, restore fails with a message before changing anything: the kept
+worktree, branch and pending items stay as they were. A retry, removal,
+pending-item action or hourly re-check for such an environment likewise leaves
+a replaced repository untouched.
 
 ## Cleanup after archive
 

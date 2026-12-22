@@ -31,6 +31,8 @@ const locationInput = z.object({
   sourcePath: z.string().min(1), branch: z.string().min(1),
   /** A selected extra repository's verified root: refuse unless `sourcePath`'s main checkout is still exactly it. */
   repoRoot: z.string().min(1).optional(),
+  /** The project's shared folders: refuse an existing worktree that is one of them, by on-disk identity. */
+  sharedPaths: z.array(z.string().min(1)).optional(),
 }).strict();
 export const planInput = locationInput.extend({
   baseBranch: z.string(), executable: z.string().min(1),
@@ -72,10 +74,18 @@ export const hostContract = defineRpcContract({
     input: z.object({ executable: z.string().min(1) }).strict(),
     output: z.object({ available: z.boolean(), message: z.string() }).strict(),
   },
-  /** Verifies a selected extra folder is the main checkout of a Git repository other than the project's; returns its real path. */
+  /**
+   * Verifies a selected extra folder is the main checkout of a Git repository other than the project's; returns its
+   * real path and the on-disk identity of its Git directory.
+   */
   inspectRepository: {
     input: z.object({ path: z.string().min(1), defaultPath: z.string().min(1) }).strict(),
-    output: z.object({ repoPath: z.string() }).strict(),
+    output: z.object({ repoPath: z.string(), identity: z.string() }).strict(),
+  },
+  /** The on-disk identity of the repository's Git directory now; null when it is gone. */
+  repositoryIdentity: {
+    input: z.object({ path: z.string().min(1) }).strict(),
+    output: z.object({ identity: z.string().nullable() }).strict(),
   },
   locate: {
     input: locationInput,
@@ -127,6 +137,8 @@ export const pendingItemSchema = z.object({
   // An environment created or deleted without a thread can have an empty thread ID.
   threadId: z.string(), threadTitle: z.string().nullable(), projectId: z.string().nullable(), environmentId: z.string(),
   hostId: z.string(), repoPath: z.string(), branch: z.string(), worktreePath: z.string(),
+  /** Set for a selected extra repository: actions refuse once the repository at `repoPath` is another one. */
+  repoIdentity: z.string().optional(),
   /** Local branch tip when the item was recorded; delete actions require it unchanged. */
   branchOid: z.string().nullable(),
   /** True only for a branch this environment created; `branchOrigin` also covers branches gt fetched from a remote. */

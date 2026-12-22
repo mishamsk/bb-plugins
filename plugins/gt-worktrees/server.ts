@@ -18,6 +18,8 @@ const sweepBudgetMs = 10 * 60 * 1000;
 const launchSchema = z.object({
   createdWorktree: z.boolean(), branchOrigin: branchOriginSchema,
   branch: z.string(), repoPath: z.string(), hostId: z.string(), environmentId: z.string(), projectId: z.string(),
+  /** Set for a selected extra repository: a retry or a removal leaves `repoPath` alone once it holds another repository. */
+  repoIdentity: z.string().optional(),
 }).strict();
 /** What a destroyed environment made, for its restore: a kept branch bb created, or a kept worktree bb created. */
 const provenanceSchema = z.object({ branch: z.string(), createdBranch: z.boolean(), branchOrigin: branchOriginSchema.optional(), worktreePath: z.string().nullable() }).strict();
@@ -25,13 +27,18 @@ const provenanceSchema = z.object({ branch: z.string(), createdBranch: z.boolean
  * The machine and repository an environment's selected extra folder resolved to, by environment ID. BB drops the
  * resource once removal completes, so a restore reads this and refuses unless the folder still names that repository.
  */
-const bindingSchema = z.object({ folderId: z.string(), hostId: z.string(), repoPath: z.string() }).strict();
-/** A resolved `repo` input: the folder ID and the real path of the repository's main checkout. */
-type Selection = { folderId: string; repoPath: string };
+const bindingSchema = z.object({ folderId: z.string(), hostId: z.string(), repoPath: z.string(), identity: z.string() }).strict();
+/**
+ * A resolved `repo` input: the folder ID, the real path of the repository's main checkout, its Git directory's on-disk
+ * identity, and the project's shared folders, none of which is ever a thread's worktree.
+ */
+type Selection = { folderId: string; repoPath: string; identity: string; sharedPaths: string[] };
 type Placement = { host: { id: string; name: string }; projectCheckout: { path: string } };
 const unknownPullRequest: PullRequest = { state: "unknown", headOid: null, number: null, url: null, author: null };
 /** Resource and pending-item fields for an origin; only `created` sets the older `createdBranch` flag. */
 const originFields = (origin: BranchOrigin) => ({ createdBranch: origin === "created", branchOrigin: origin });
+/** The repository identity field of a record; absent without a selected repository. */
+const identityField = (identity: string | undefined) => identity === undefined ? {} : { repoIdentity: identity };
 type HostOptions = { hostId: string; signal?: AbortSignal; timeoutMs: number };
 type Log = (text: string) => void;
 type Target = { resource: Resource; environmentId: string; projectId: string | null };
@@ -103,15 +110,17 @@ export default function plugin(bb: BbPluginApi) {
       const groups = new Map<string, PendingItem[]>();
       for (const item of await listPending()) {
         if (item.kind !== "unpublished-branch" || !item.branchOid || item.branchOrigin === "existing") continue;
-        const key = JSON.stringify([item.hostId, item.repoPath]);
+        const key = JSON.stringify([item.hostId, item.repoPath, item.repoIdentity ?? null]);
         groups.set(key, [...groups.get(key) ?? [], item]);
       }
       const { githubLogin } = await settings.get();
       for (const items of groups.values()) {
         if (Date.now() > deadline) break;
-        const { hostId, repoPath } = items[0]!;
+        const { hostId, repoPath, repoIdentity } = items[0]!;
         const options: HostOptions = { hostId, timeoutMs: 120000 };
         try {
+          const replaced = await replacedRepository(repoPath, repoIdentity, options);
+          if (replaced) { bb.log.warn(`Not re-checking pending branches: ${replaced}`); continue; }
           const { merged, gone } = await client.call("mergedBranches", { repoPath, branches: items.map(item => ({ branch: item.branch, oid: item.branchOid! })) }, options);
           for (const item of items.filter(entry => gone.includes(entry.branch))) {
             await dropPending([item.id]);
@@ -120,7 +129,7 @@ export default function plugin(bb: BbPluginApi) {
           for (const item of items.filter(entry => merged.includes(entry.branch))) {
             if (Date.now() > deadline) break;
             const resource: Resource = { version: 1, createdWorktree: true, ...originFields(item.branchOrigin), branch: item.branch,
-              path: item.worktreePath, repoPath, hostId, threadId: item.threadId };
+              path: item.worktreePath, repoPath, ...identityField(repoIdentity), hostId, threadId: item.threadId };
             const pullRequest = await pullRequestInfo(null, resource, options, text => bb.log.info(text));
             const decision = decideBranch(item.branchOrigin, pullRequest,
               { local: true, oid: item.branchOid, checkedOut: false, remote: "absent", remoteOids: [], merged: true }, githubLogin);
@@ -186,7 +195,7 @@ export default function plugin(bb: BbPluginApi) {
     if (decision.action !== "pending") return null;
     log(`Keeping branch ${resource.branch} until you decide in gt Worktrees' pending list: ${decision.reason}`);
     return addPending({ kind: decision.kind, threadId: resource.threadId, projectId: target.projectId, environmentId: target.environmentId,
-      hostId: resource.hostId, repoPath: resource.repoPath, branch: resource.branch, worktreePath: resource.path,
+      hostId: resource.hostId, repoPath: resource.repoPath, ...identityField(resource.repoIdentity), branch: resource.branch, worktreePath: resource.path,
       branchOid: state.oid, ...originFields(origin), reason: decision.reason,
       pullRequest: pullRequest.state === "none" || pullRequest.state === "unknown" ? null
         : { number: pullRequest.number, url: pullRequest.url, headOid: pullRequest.headOid, author: pullRequest.author } });
@@ -196,8 +205,15 @@ export default function plugin(bb: BbPluginApi) {
     await kv.set(provenancePrefix + target.environmentId, { branch: resource.branch, ...originFields(branchOrigin(resource)), worktreePath: resource.path });
     log(`${reason} It is listed in gt Worktrees' pending items.`);
     return addPending({ kind: "uncommitted-worktree", threadId: resource.threadId, projectId: target.projectId, environmentId: target.environmentId,
-      hostId: resource.hostId, repoPath: resource.repoPath, branch: resource.branch, worktreePath: resource.path,
+      hostId: resource.hostId, repoPath: resource.repoPath, ...identityField(resource.repoIdentity), branch: resource.branch, worktreePath: resource.path,
       branchOid: null, ...originFields(branchOrigin(resource)), reason, pullRequest: null });
+  }
+  /** Null while `repoPath` still holds the repository bb recorded, or nothing was recorded; otherwise why bb leaves it alone. */
+  async function replacedRepository(repoPath: string, identity: string | undefined, options: HostOptions) {
+    if (identity === undefined) return null;
+    const current = await client.call("repositoryIdentity", { path: repoPath }, options);
+    return current.identity === identity ? null
+      : `the repository at ${repoPath} was ${current.identity ? "replaced" : "removed"} since bb recorded it, so nothing there was touched.`;
   }
 
   async function resolvePending(id: string, action: PendingAction) {
@@ -214,6 +230,11 @@ export default function plugin(bb: BbPluginApi) {
     const options: HostOptions = { hostId: item.hostId, timeoutMs: 300000 };
     const messages: string[] = [];
     try {
+      const replaced = await replacedRepository(item.repoPath, item.repoIdentity, options);
+      if (replaced) {
+        await dropPending([id]);
+        return { outcome: "refused" as const, message: `Kept everything: ${replaced}`, itemRemains: false, followUp: null };
+      }
       if (item.kind === "uncommitted-worktree") {
         const removed = await client.call("removeWorktree", { repoPath: item.repoPath, path: item.worktreePath, force: action === "force-delete" }, options);
         if (!removed.removed) {
@@ -222,7 +243,7 @@ export default function plugin(bb: BbPluginApi) {
         await dropPending([id]);
         messages.push(removed.message);
         const resource: Resource = { version: 1, createdWorktree: true, ...originFields(item.branchOrigin), branch: item.branch,
-          path: item.worktreePath, repoPath: item.repoPath, hostId: item.hostId, threadId: item.threadId };
+          path: item.worktreePath, repoPath: item.repoPath, ...identityField(item.repoIdentity), hostId: item.hostId, threadId: item.threadId };
         const target = { resource, environmentId: item.environmentId, projectId: item.projectId };
         // The environment is gone, so the pull request comes from gh.
         const pullRequest = item.branchOrigin !== "existing" ? await pullRequestInfo(null, resource, options, text => messages.push(text)) : unknownPullRequest;
@@ -268,22 +289,22 @@ export default function plugin(bb: BbPluginApi) {
     if (sources.length !== 1 || source?.path !== projectCheckout.path) {
       throw new Error(`Could not identify one project checkout at ${projectCheckout.path} on machine ${host.name}, so repo ${repo} cannot be resolved.`);
     }
-    const folders = (await bb.sdk.projects.sources.experimental_folders.list({ projectId: source.projectId, sourceId: source.id, ...abort }))
-      .filter(folder => folder.id === repo && folder.projectSourceId === source.id);
+    const configured = await bb.sdk.projects.sources.experimental_folders.list({ projectId: source.projectId, sourceId: source.id, ...abort });
+    const folders = configured.filter(folder => folder.id === repo && folder.projectSourceId === source.id);
     if (folders.length !== 1) {
       throw new Error(folders.length === 0
         ? `repo ${repo} is not an extra folder ID of this project on machine ${host.name}; list them with ${list}.`
         : `repo ${repo} matches ${folders.length} extra folders of this project on machine ${host.name}.`);
     }
-    const { repoPath } = await client.call("inspectRepository", { path: folders[0]!.path, defaultPath: projectCheckout.path },
+    const { repoPath, identity } = await client.call("inspectRepository", { path: folders[0]!.path, defaultPath: projectCheckout.path },
       { hostId: host.id, timeoutMs: 8000, ...abort });
-    return { folderId: repo, repoPath };
+    return { folderId: repo, repoPath, identity, sharedPaths: [projectCheckout.path, ...configured.map(folder => folder.path)] };
   }
   const selectionFor = (context: Placement & { inputs: { repo?: string | undefined }; project?: { id: string } }, signal?: AbortSignal) =>
     context.inputs.repo === undefined ? Promise.resolve(null) : resolveSelection(context.inputs.repo, context, context.project?.id ?? null, signal);
   /** Location inputs for the selected repository; without a selection, exactly the project's checkout as before. */
   const repositoryInputs = (selection: Selection | null, projectCheckout: { path: string }) =>
-    selection ? { sourcePath: selection.repoPath, repoRoot: selection.repoPath } : { sourcePath: projectCheckout.path };
+    selection ? { sourcePath: selection.repoPath, repoRoot: selection.repoPath, sharedPaths: selection.sharedPaths } : { sourcePath: projectCheckout.path };
 
   async function pathInUse(path: string, hostId: string, signal: AbortSignal, ...environmentIds: (string | undefined)[]) {
     const attached = await bb.sdk.environments.list({ hostId, path, signal, limit: 100 });
@@ -317,15 +338,21 @@ export default function plugin(bb: BbPluginApi) {
             `${bound.hostId === context.host.id ? "" : " on another machine"} (extra folder ${bound.folderId}), but extra folder ${selection.folderId} ` +
             `is now ${selection.repoPath} on this machine; nothing was restored or changed. Point the folder back at that repository, or start a new thread.` };
         }
+        if (bound.identity !== selection.identity) {
+          return { status: "failed" as const, message: `The repository at ${bound.repoPath} was replaced since this environment's worktree was made there; ` +
+            "nothing was restored or changed. Start a new thread instead." };
+        }
       }
       context.report.step("Resolving gt worktree");
       const options = { hostId: context.host.id, signal: context.signal, timeoutMs: 900000 };
       const plan = await client.call("plan", { ...repositoryInputs(selection, context.projectCheckout), branch, baseBranch: context.inputs.baseBranch,
         requireExisting: context.inputs.requireExisting ?? false, executable }, options);
-      // An interrupted attempt made its worktree in another repository than the folder names now: removal still cleans that one up.
-      if (selection && launch && launch.repoPath !== plan.cwd) {
+      // An interrupted attempt made its worktree in another repository than the folder names now, or in one since replaced: removal
+      // still cleans the first one up and leaves a replacement alone.
+      if (selection && launch && (launch.repoPath !== plan.cwd || launch.repoIdentity !== selection.identity)) {
         return { status: "failed" as const, message: `An interrupted attempt created this environment's worktree in ${launch.repoPath}, ` +
-          `but extra folder ${selection.folderId} is now ${plan.cwd}; nothing was created there. Archive the thread to clean up, or start a new one.` };
+          `but extra folder ${selection.folderId} is now ${launch.repoPath === plan.cwd ? "a replaced repository at " : ""}${plan.cwd}; ` +
+          "nothing was created there. Archive the thread to clean up, or start a new one." };
       }
       if (previous && !plan.existing && !plan.reuseBranch && plan.remoteBranch !== "present") {
         return { status: "failed" as const, message: plan.remoteBranch === "unknown"
@@ -335,7 +362,8 @@ export default function plugin(bb: BbPluginApi) {
       // A create retried after a restart finds its own worktree; this record keeps what the first attempt made.
       if (!plan.existing) await kv.set(launchKey, {
         createdWorktree: true, branchOrigin: branchOriginOf(plan),
-        branch, repoPath: plan.cwd, hostId: context.host.id, environmentId: context.environment.id, projectId: context.environment.projectId,
+        branch, repoPath: plan.cwd, ...identityField(selection?.identity), hostId: context.host.id, environmentId: context.environment.id,
+        projectId: context.environment.projectId,
       });
       context.report.step(plan.existing && !launch ? "Attaching existing gt worktree" : "Creating worktree with gt");
       const result = await client.call("create", { plan, operationId }, options);
@@ -347,16 +375,20 @@ export default function plugin(bb: BbPluginApi) {
         createdWorktree: made.createdWorktree || (carried?.worktreePath === result.path),
         // A restore re-checks out the branch; it keeps the origin the first create recorded.
         ...originFields(made.branchOrigin === "existing" && carried?.branch === branch && plan.reuseBranch ? branchOrigin(carried) : made.branchOrigin),
-        branch: result.branch, path: result.path, repoPath: result.repoPath, hostId: context.host.id, threadId: "",
+        branch: result.branch, path: result.path, repoPath: result.repoPath, ...identityField(selection?.identity), hostId: context.host.id, threadId: "",
       };
       // A worktree bb made is bb's: claiming it runs the project's BB setup now and its teardown before removal.
       // An attached worktree stays the user's, like an adopted one in BB's Worktree provider.
       if (resource.createdWorktree) await context.setup(result.path);
-      if (selection) await kv.set(bindingPrefix + context.environment.id, { folderId: selection.folderId, hostId: context.host.id, repoPath: result.repoPath });
+      if (selection) {
+        await kv.set(bindingPrefix + context.environment.id,
+          { folderId: selection.folderId, hostId: context.host.id, repoPath: result.repoPath, identity: selection.identity });
+      }
       if (previous) {
         await dropPending((await listPending()).filter(item => item.environmentId === previous.id).map(item => item.id));
         await kv.delete(provenancePrefix + previous.id);
-        if (selection) await kv.delete(bindingPrefix + previous.id);
+        // A restore into the same environment keeps the binding it just wrote.
+        if (selection && previous.id !== context.environment.id) await kv.delete(bindingPrefix + previous.id);
       }
       context.report.log(`gt worktree: ${result.path}\nBranch: ${result.branch}\n` +
         (selection ? `Repository: ${result.repoPath} (extra folder ${selection.folderId})\n` : "") +
@@ -376,13 +408,14 @@ export default function plugin(bb: BbPluginApi) {
   async function recoverInterruptedLaunch(launchKey: string, signal: AbortSignal): Promise<Target | null> {
     const launch = await readRecord(launchKey, launchSchema);
     if (!launch?.createdWorktree) return null;
-    const { branch, repoPath, hostId, environmentId, projectId } = launch;
+    const { branch, repoPath, repoIdentity, hostId, environmentId, projectId } = launch;
+    if (await replacedRepository(repoPath, repoIdentity, { hostId, signal, timeoutMs: 10000 })) return null;
     // A cancelled gt call, or a claim BB refused, can leave a checkout behind before BB records a resource.
     const located = await client.call("locate", { sourcePath: repoPath, branch }, { hostId, signal, timeoutMs: 10000 });
     if (!located.path || await pathInUse(located.path, hostId, signal, environmentId)) return null;
     return { environmentId, projectId, resource: {
       version: 1, createdWorktree: true, ...originFields(launch.branchOrigin),
-      branch, path: located.path, repoPath, hostId, threadId: "",
+      branch, path: located.path, repoPath, ...identityField(repoIdentity), hostId, threadId: "",
     } };
   }
 
@@ -409,6 +442,8 @@ export default function plugin(bb: BbPluginApi) {
     const worktreeTarget = { repoPath: resource.repoPath, path: resource.path };
     let pullRequest = unknownPullRequest;
     try {
+      const replaced = await replacedRepository(resource.repoPath, resource.repoIdentity, options);
+      if (replaced) { log(`Keeping everything: ${replaced}`); return { status: "removed" as const }; }
       const worktree = decideWorktree(resource, await client.call("inspectWorktree", worktreeTarget, options));
       if (worktree.action === "pending") { await keepDirtyWorktree(target, worktree.reason, log); return { status: "removed" as const }; }
       // Read the pull request while the workspace still exists for bb's pull request plugin.

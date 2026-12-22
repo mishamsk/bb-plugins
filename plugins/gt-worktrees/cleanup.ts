@@ -11,6 +11,8 @@ export const resourceSchema = z.object({
   branch: z.string().min(1),
   path: z.string().min(1),
   repoPath: z.string().min(1),
+  /** Set for a selected extra repository: cleanup leaves `repoPath` alone once it holds another repository. */
+  repoIdentity: z.string().optional(),
   hostId: z.string().min(1),
   threadId: z.string(),
 }).strict();
