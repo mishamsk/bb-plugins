@@ -76,9 +76,9 @@ export function SelectionBar({ count, totals, canDryRun, busy, onDryRun }: { cou
 
 // ── Dry run review ────────────────────────────────────────────────────────────────────────────
 
-export function PlanReview({ view, report, machineId, machine, busy, error, onApply, onDiscard, onDryRunAgain }: {
+export function PlanReview({ view, report, machineId, machine, busy, error, onApply, onDryRunAgain }: {
   view: PlanView; report: Report | null; machineId: string | null; machine: Machine | null; busy: boolean; error: string | null;
-  onApply: (request: ApplyRequest) => void; onDiscard: () => void; onDryRunAgain: (() => void) | null;
+  onApply: (request: ApplyRequest) => void; onDryRunAgain: (() => void) | null;
 }) {
   // The dialog shows and sends a copy taken when it opened; it closes as soon as that copy no
   // longer matches the plan on the page (replaced, other selection or machine).
@@ -92,16 +92,10 @@ export function PlanReview({ view, report, machineId, machine, busy, error, onAp
   const items = new Map((report?.items ?? []).map(item => [item.id, item]));
   const target = machineLabel(plan.machineId, machine && machine.id === plan.machineId ? machine : null);
   return <Panel className="space-y-5 p-4 @min-[40rem]:p-5" labelledBy="disk-sweep-plan">
-    <div className="flex flex-wrap items-start justify-between gap-3">
-      <div className="space-y-1">
-        <Eyebrow>Dry run · nothing has changed yet</Eyebrow>
-        <h2 tabIndex={-1} id="disk-sweep-plan" className="text-lg font-semibold text-foreground">Review and apply · {plan.operations.length} operation{plan.operations.length === 1 ? "" : "s"}</h2>
-        <p className="text-xs text-muted-foreground">On <span className="font-medium text-foreground">{target}</span>. Apply rechecks each item and skips changed commands or targets. Native cache tools choose candidates when they run.</p>
-      </div>
-      <div className="space-y-1">
-        <Button variant="outline" disabled={busy} onClick={onDiscard}>Back to selection</Button>
-        <p className="text-xs text-muted-foreground">Discards this dry run and keeps your choices.</p>
-      </div>
+    <div className="space-y-1">
+      <Eyebrow>Dry run · nothing has changed yet</Eyebrow>
+      <h2 tabIndex={-1} id="disk-sweep-plan" className="text-lg font-semibold text-foreground">Review and apply · {plan.operations.length} operation{plan.operations.length === 1 ? "" : "s"}</h2>
+      <p className="text-xs text-muted-foreground">On <span className="font-medium text-foreground">{target}</span>. Apply rechecks each item and skips changed commands or targets. Native cache tools choose candidates when they run.</p>
     </div>
 
     <div className="grid gap-4 @min-[32rem]:grid-cols-2 @min-[56rem]:grid-cols-4">
@@ -244,20 +238,17 @@ export function ConfirmDialog({ confirmation, target, busy, onCancel, onConfirm 
 
 // ── Outcome ───────────────────────────────────────────────────────────────────────────────────
 
-export function RunOutcome({ run, machine, operations, now, onDismiss }: { run: Run; machine: Machine | null; operations: Map<string, Operation>; now: number; onDismiss: (() => void) | null }) {
+export function RunOutcome({ run, machine, operations, now }: { run: Run; machine: Machine | null; operations: Map<string, Operation>; now: number }) {
   const summary = runSummary(run);
   const running = run.state === "running";
   return <Panel className="space-y-4 p-4 @min-[40rem]:p-5" labelledBy="disk-sweep-run">
-    <div className="flex flex-wrap items-start justify-between gap-3">
-      <div className="space-y-1">
-        <Eyebrow>{running ? "Applying" : "Outcome"}</Eyebrow>
-        <h2 tabIndex={-1} id="disk-sweep-run" className="flex items-center gap-2 text-lg font-semibold text-foreground" aria-live="polite">
-          {running ? <Spinner /> : null}
-          {running ? `Applying · ${run.outcomes.length} finished` : run.state === "done" ? "Finished" : run.state === "cancelled" ? "Cancelled" : "Stopped with an error"}
-        </h2>
-        <p className="text-xs text-muted-foreground">On {machineLabel(run.machineId, machine && machine.id === run.machineId ? machine : null)} · started {new Date(run.startedAt).toLocaleTimeString()}{run.finishedAt ? ` · took ${formatDuration(run.finishedAt - run.startedAt)}` : ` · ${formatDuration(now - run.startedAt)} so far`}</p>
-      </div>
-      {onDismiss && !running ? <Button variant="ghost" size="sm" onClick={onDismiss}>Back to selection</Button> : null}
+    <div className="space-y-1">
+      <Eyebrow>{running ? "Applying" : "Outcome"}</Eyebrow>
+      <h2 tabIndex={-1} id="disk-sweep-run" className="flex items-center gap-2 text-lg font-semibold text-foreground" aria-live="polite">
+        {running ? <Spinner /> : null}
+        {running ? `Applying · ${run.outcomes.length} finished` : run.state === "done" ? "Finished" : run.state === "cancelled" ? "Cancelled" : "Stopped with an error"}
+      </h2>
+      <p className="text-xs text-muted-foreground">On {machineLabel(run.machineId, machine && machine.id === run.machineId ? machine : null)} · started {new Date(run.startedAt).toLocaleTimeString()}{run.finishedAt ? ` · took ${formatDuration(run.finishedAt - run.startedAt)}` : ` · ${formatDuration(now - run.startedAt)} so far`}</p>
     </div>
     <div className="grid gap-4 @min-[32rem]:grid-cols-2 @min-[56rem]:grid-cols-4">
       <Stat label="Done" value={summary.done} tone={summary.done > 0 ? "calm" : "info"} />

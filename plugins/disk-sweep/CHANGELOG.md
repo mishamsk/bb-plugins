@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- Keep **Back to selection** and **Back to scan** visible while scrolling on phones. Returning from results keeps the machine selected without starting a scan.
+- On page or machine entry, show a blank scan form for inactive screens at least 15 minutes old. Running work and screens left open stay available.
+
 ## 0.2.0
 
 - Scan again after upgrading to refresh the actions in older reports.

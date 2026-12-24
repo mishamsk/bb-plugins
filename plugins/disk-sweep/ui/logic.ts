@@ -344,6 +344,30 @@ export function allocatedTotal(items: readonly Item[]): { bytes: number; unmeasu
 
 // ── Scan, plan and run state ──────────────────────────────────────────────────────────────────
 
+/** Decide once on entry. Later responses can still carry the same report and run, even
+ * after a failed scan. Match those by identity without aging the open page. */
+export function stateForVisit(initial: MachineState, now: number) {
+  const cutoff = now - 15 * 60_000;
+  const { scan, report, plan, run } = initial;
+  const oldToken = plan && plan.createdAt <= cutoff ? plan.token : null;
+  // A recent review needs its original inventory, including on Back to selection.
+  const reviewing = plan && plan.token !== oldToken && plan.scanId === report?.scanId;
+  const oldReport = report && !reviewing && report.finishedAt <= cutoff ? report.scanId : null;
+  const oldRun = run && run.state !== "running" && (run.finishedAt ?? run.startedAt) <= cutoff ? run.runId : null;
+  // Failed and cancelled scans have no finish time.
+  const scanTime = scan.state === "done" ? report?.finishedAt : scan.startedAt;
+  const oldScan = scan.state !== "running" && (scanTime ?? 0) <= cutoff ? scan.startedAt : undefined;
+
+  return (next: MachineState): MachineState => ({
+    ...next,
+    scan: next.scan.state !== "running" && next.scan.startedAt === oldScan
+      ? { state: "idle", startedAt: null, progress: null, error: null } : next.scan,
+    report: next.report?.scanId === oldReport ? null : next.report,
+    plan: next.plan?.token === oldToken ? null : next.plan,
+    run: next.run?.runId === oldRun ? null : next.run,
+  });
+}
+
 export type ScanView =
   | { kind: "never" }
   | { kind: "running"; progress: string | null; startedAt: number | null; hasPrevious: boolean }

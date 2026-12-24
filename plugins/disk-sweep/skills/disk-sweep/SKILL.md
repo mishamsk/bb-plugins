@@ -9,7 +9,8 @@ description: Read a machine's disk report with the Disk Sweep plugin (bb disk-sw
 - A scan is read-only, but it runs dust over caches and the home folder and can take minutes. Run it only when asked.
 - There is no cleanup command. Point the user to the Disk Sweep page to select items, review the dry run and confirm. Do not call the plugin's page RPCs (`dryRun`, `apply`) yourself: a cleanup is the user's decision.
 - After an upgrade, suggest a fresh scan before selecting actions. Saved reports retain the older action list.
-- A held review has no time limit. It is single-use and stays in server memory until applied, discarded, replaced or invalidated by a new scan or restart. Native mise prune chooses candidates again at Apply, including linked versions. Risky VS Code releases require individual selection and extra confirmation.
+- On page or machine entry, the page resumes reports, reviews and results less than 15 minutes old. Running work stays visible and open screens do not expire. Back to scan keeps the machine selected and waits for a manual scan.
+- A held review is single-use and stays in server memory until applied, discarded, replaced or invalidated by a new scan or restart. Native mise prune chooses candidates again at Apply, including linked versions. Risky VS Code releases require individual selection and extra confirmation.
 - Snapshot size is a lower bound of space only those snapshots hold; never add it to free space.
 - If dust or dysk is missing, the scan stops and says so. Tools from mise may need a launcher in settings.
 - Per-machine settings (`bb plugin config disk-sweep`): `machines` JSON with `shell`, `binaries` (absolute path or fixed launcher list such as `["/path/to/mise","x","--","dust"]`) and `disabled` tools. Change them only when the user asks.

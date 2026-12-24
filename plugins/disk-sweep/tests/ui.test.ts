@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { Item, Report, ReviewedPlan, ThreadLink } from "../src/shared/model.ts";
+import type { Item, MachineState, Report, ReviewedPlan, Run, ThreadLink } from "../src/shared/model.ts";
 import {
   adoptPlanSelection, activeShortcut, applyArchivedShortcut, applyRequest, archivedCounts, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes,
-  clearItems, gainText, reconcileSelection, platformName, planView, runSummary, sections, selectAll, selectionTotals, threadState, toggleItem,
+  clearItems, gainText, reconcileSelection, platformName, planView, runSummary, sections, selectAll, selectionTotals, stateForVisit, threadState, toggleItem,
 } from "../ui/logic.ts";
 
 const thread = (threadId: string, archived: boolean, status: string | null = "idle"): ThreadLink =>
@@ -102,17 +102,43 @@ test("unverified releases require individual selection in every scope", () => {
   assert.equal(selectionTotals(scan, chosen).risky, 1);
 });
 
+test("entry hides stale inventory and errors across refresh and failed rescans", () => {
+  const previous: MachineState = {
+    machineId: "machine-a", report: report([]), plan: null, run: null,
+    scan: { state: "failed", startedAt: 1000, progress: null, error: "Old failure" },
+  };
+  const now = 1000 + 15 * 60_000;
+  const open = stateForVisit(previous, now - 1);
+  const reenter = stateForVisit(previous, now);
+  assert.deepEqual(open(previous), previous);
+  assert.deepEqual(reenter(structuredClone(previous)), {
+    ...previous, report: null, scan: { state: "idle", startedAt: null, progress: null, error: null },
+  });
+  const retry = { ...previous, scan: { ...previous.scan, startedAt: now, error: "New failure" } };
+  assert.deepEqual(reenter(retry), { ...retry, report: null });
+  const fresh = { ...report([]), scanId: "scan-2", finishedAt: now + 1 };
+  assert.equal(reenter({ ...previous, report: fresh }).report, fresh);
+});
+
 test("a held plan restores operations and refusals on return and still requires matching confirmation", () => {
   const cache = item("caches", "npm");
   const scan = report([cache, item("versions", "zed-1")]);
   const plan: ReviewedPlan = {
-    token: "token-1", machineId: "machine-a", scanId: "scan-1", createdAt: 0,
+    token: "token-1", machineId: "machine-a", scanId: "scan-1", createdAt: 2_000_000,
     operations: [{ id: "caches:npm#remove", itemId: "caches:npm", source: "caches", actionId: "remove", title: "Clean npm", effects: "Removes the cache.",
       steps: [{ type: "remove", root: "/fixture/caches", paths: ["/fixture/caches/npm"] }], gain: { kind: "exact", bytes: 1000 },
       measurePaths: ["/fixture/caches/npm"], extraConfirm: "Sure?", fingerprint: "f", digest: "d" }],
     refused: [{ itemId: "versions:zed-1", actionId: "remove", status: "preview-only", reason: "Preview only" }],
     totals: { operations: 1, exactBytes: 1000, aboutBytes: 0, upToBytes: 0, unknownCount: 0 },
   };
+  const reviewing: MachineState = { machineId: "machine-a", report: scan, plan, run: null,
+    scan: { state: "done", startedAt: 0, progress: null, error: null } };
+  const visit = stateForVisit(reviewing, plan.createdAt);
+  assert.equal(visit(reviewing).plan, plan);
+  assert.equal(visit({ ...reviewing, plan: null }).report, scan);
+  const later = stateForVisit(reviewing, plan.createdAt + 15 * 60_000);
+  assert.equal(later(reviewing).plan, null);
+  assert.equal(later(reviewing).report, null);
   const same = new Map([["caches:npm", "remove"], ["versions:zed-1", "remove"]]);
   const view = planView(plan, scan, same, "machine-a");
   assert.equal(view.blocker, null);
@@ -144,11 +170,18 @@ test("a held plan restores operations and refusals on return and still requires 
   assert.deepEqual(totals.sum, { count: 2, exactBytes: 1000, aboutBytes: 0, upToBytes: 0, unknownCount: 0 });
   assert.equal(totals.covered, 1);
 
-  assert.deepEqual(runSummary({ runId: "r", planToken: "token-1", machineId: "machine-a", state: "done", startedAt: 0, finishedAt: 1, freeBefore: 10_000, freeAfter: 10_900,
+  const run: Run = { runId: "r", planToken: "token-1", machineId: "machine-a", state: "done", startedAt: plan.createdAt, finishedAt: 4_000_000, freeBefore: 10_000, freeAfter: 10_900,
     outcomes: [
       { operationId: "a", status: "done", reason: null, beforeBytes: 1000, afterBytes: 100, output: "" },
       { operationId: "b", status: "skipped", reason: "Busy", beforeBytes: null, afterBytes: null, output: "" },
-    ] }), { done: 1, skipped: 1, failed: 0, measured: 900, unmeasured: 1, freeChange: 900 });
+    ] };
+  assert.deepEqual(runSummary(run), { done: 1, skipped: 1, failed: 0, measured: 900, unmeasured: 1, freeChange: 900 });
+  const finished = { ...reviewing, plan: null, run };
+  const active = { ...finished, run: { ...run, state: "running" as const, finishedAt: null } };
+  assert.equal(stateForVisit(active, 4_000_000)(active).run, active.run);
+  assert.equal(visit(finished).run, run);
+  assert.equal(stateForVisit(finished, 4_000_000)(finished).run, run);
+  assert.equal(stateForVisit(finished, 5_000_000)(finished).run, null);
 });
 
 test("group selection and clear stay scoped and skip protected releases", () => {

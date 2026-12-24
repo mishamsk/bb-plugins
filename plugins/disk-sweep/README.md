@@ -20,10 +20,12 @@ Fold sections or individual groups to keep their counts and controls in view. Se
 
 1. **Scan** (read-only). Disk Sweep asks each tool on the chosen machine where its data lives, using that machine's shell environment, and measures the paths with dust.
 2. **Dry run** opens **Review and apply** for the selected machine. Check each operation, including the full command line, working folder and environment changes, or the exact paths to remove. Sizes are labelled exact, about, up to or unknown.
-   **Back to selection** discards the dry run and keeps your choices. If you leave the page instead, choose the same machine to resume a held review, even days later. The server holds the review in memory. A new scan, a replacement review or a server restart invalidates it.
+   **Back to selection** discards the dry run and keeps your choices. The server holds the review in memory. A new scan, a replacement review or a server restart invalidates it.
 3. **Apply** opens a confirmation for the reviewed operations. Only the person who requested the dry run can apply it, once. Operations with a warning (such as saved thread files) need their own tick. Before each operation Disk Sweep reads the machine again and derives the operation anew, measures it, and checks once more right before the change; it skips changed commands or targets and reports why. Native cache tools choose candidates at execution time, so the list may differ from the preview. Disk Sweep itself never stops processes or asks for elevated privileges; bb's own worktree removal and storage clearing stop processes working inside the folder they remove, as they do anywhere in bb.
 
-The outcome shows progress, skipped items and measured changes. Return to selection and scan again before the next review.
+The outcome shows progress, skipped items and measured changes. When cleanup finishes, **Back to scan** returns to the scan controls with the same machine selected. Start a new scan when you're ready.
+
+When you reopen the page and choose a machine, or switch machines, Disk Sweep resumes a report, review or result less than 15 minutes old. The page uses the scan finish, review creation or cleanup finish time for that screen. Older screens open at a blank scan form. This check runs only on entry. Open screens stay available, running work stays visible, and nothing is cleared on the server or in other tabs.
 
 ## What each cleanup does
 

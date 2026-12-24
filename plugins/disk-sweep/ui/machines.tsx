@@ -36,8 +36,8 @@ export function MachinePicker({ machines, loading, error, selected, onSelect }: 
 }
 
 
-export function ScanControl({ machine, state, busy, now, onScan, onCancel }: {
-  machine: Machine | null; state: MachineState | null; busy: boolean; now: number; onScan: () => void; onCancel: () => void;
+export function ScanControl({ buttonRef, machine, state, busy, now, onScan, onCancel }: {
+  buttonRef: React.Ref<HTMLButtonElement>; machine: Machine | null; state: MachineState | null; busy: boolean; now: number; onScan: () => void; onCancel: () => void;
 }) {
   const view = scanView(state);
   const report = state?.report ?? null;
@@ -47,7 +47,7 @@ export function ScanControl({ machine, state, busy, now, onScan, onCancel }: {
     <div className="flex flex-wrap items-center gap-3">
       {running
         ? <Button variant="outline" onClick={onCancel} disabled={busy}><Icon name="Square" />Cancel scan</Button>
-        : <Button onClick={onScan} disabled={busy || disabledReason !== null} aria-describedby="disk-sweep-scan-hint">
+        : <Button ref={buttonRef} className="scroll-my-4" onClick={onScan} disabled={busy || disabledReason !== null} aria-describedby="disk-sweep-scan-hint">
           <Icon name="ScanSearch" />{report ? "Scan again" : "Scan"}
         </Button>}
       <p id="disk-sweep-scan-hint" className="text-xs text-muted-foreground">

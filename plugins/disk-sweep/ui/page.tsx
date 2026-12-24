@@ -2,13 +2,15 @@
 // `stateChannel` realtime signal. Nothing scans, plans or applies without a click.
 import { experimental_useRpcQuery as useRpcQuery, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Button } from "../components/ui/button.tsx";
+import { Icon } from "../components/ui/icon.tsx";
 import { cn } from "../lib/utils.ts";
 import { stateChannel, uiContract } from "../src/shared/contract.ts";
 import type { Item, Machine, MachineState, Operation } from "../src/shared/model.ts";
 import { limits } from "../src/shared/settings.ts";
 import { ItemSections } from "./items.tsx";
 import {
-  adoptPlanSelection, applyArchivedShortcut, chooseAction, clearItems, overlaps, planView, reconcileSelection, scanView, selectAll, selectionTotals, toggleItem, toSelections,
+  adoptPlanSelection, applyArchivedShortcut, chooseAction, clearItems, overlaps, planView, reconcileSelection, scanView, selectAll, selectionTotals, stateForVisit, toggleItem, toSelections,
   type ApplyRequest, type ArchivedShortcut, type SelectionMap,
 } from "./logic.ts";
 import { MachinePicker, ScanControl } from "./machines.tsx";
@@ -46,18 +48,30 @@ export function DiskSweepPage() {
   current.current = machineId;
 
   const revision = useRef(0);
+  const visit = useRef<{ enteredAt: number; filter?: ReturnType<typeof stateForVisit> }>({ enteredAt: 0 });
+  const selectMachine = (id: string) => {
+    ++revision.current;
+    visit.current = { enteredAt: Date.now() };
+    setMachineId(id); setState(null); setStateError(null); setActionError(null); setBusy(null);
+    setSelection(new Map()); setApplied(new Map()); setHiddenRun(null);
+  };
+  const accept = useCallback((next: MachineState) => {
+    const entry = visit.current;
+    entry.filter ??= stateForVisit(next, entry.enteredAt);
+    setState(entry.filter(next));
+    setStateError(null);
+  }, []);
   const load = useCallback(async (id: string) => {
     const request = ++revision.current;
     try {
       const next = await rpc.call("state", { machineId: id });
-      if (request === revision.current && current.current === id) { setState(next); setStateError(null); }
+      if (request === revision.current && current.current === id) accept(next);
     } catch (error) {
       if (request === revision.current && current.current === id) setStateError(message(error));
     }
-  }, [rpc]);
+  }, [rpc, accept]);
 
   useEffect(() => {
-    setState(null); setStateError(null); setActionError(null); setSelection(new Map());
     if (machineId) void load(machineId);
   }, [machineId, load]);
 
@@ -88,21 +102,22 @@ export function DiskSweepPage() {
 
   const run = async (kind: NonNullable<typeof busy>, call: () => Promise<MachineState | null>) => {
     if (!machineId) return;
+    const entry = visit.current;
     const request = ++revision.current;
     setBusy(kind); setActionError(null);
     try {
       const next = await call();
-      if (next && current.current === machineId) {
+      if (next && visit.current === entry) {
         // A realtime update may already have replaced the response (even consumed its token).
-        if (request === revision.current) setState(next);
+        if (request === revision.current) accept(next);
         else await load(machineId);
       }
     } catch (error) {
-      if (current.current === machineId) {
+      if (visit.current === entry) {
         setActionError({ kind, text: message(error) });
         void load(machineId);
       }
-    } finally { setBusy(null); }
+    } finally { if (visit.current === entry) setBusy(null); }
   };
 
   const onScan = () => run("scan", () => rpc.call("startScan", { machineId: machineId! }));
@@ -131,7 +146,7 @@ export function DiskSweepPage() {
 
   return <DiskSweepView
     machines={machines.data?.machines} machinesLoading={machines.isLoading} machinesError={machines.error?.message ?? null}
-    machineId={machineId} machine={machine} onSelectMachine={setMachineId}
+    machineId={machineId} machine={machine} onSelectMachine={selectMachine}
     state={state} stateError={stateError} busy={busy} actionError={actionError} now={now}
     selection={selection} setSelection={setSelection} applied={applied}
     hiddenRun={hiddenRun} onHideRun={setHiddenRun}
@@ -156,9 +171,10 @@ export function DiskSweepView(props: DiskSweepViewProps) {
   const report = state?.report ?? null;
   const scan = scanView(state);
   const scanning = scan.kind === "running";
-  const running = state?.run?.state === "running";
+  const run = state?.run;
+  const running = run?.state === "running";
   // The server retains the last run even across subsequent scans.
-  const consumed = !!state?.run && !!report && state.run.startedAt >= report.finishedAt && !state.plan;
+  const consumed = !!run && !!report && run.startedAt >= report.finishedAt && !state?.plan;
   const locked = scanning || running || (busy !== null && busy !== "discard") || consumed;
   const totals = useMemo(() => selectionTotals(report, selection), [report, selection]);
   const overlap = useMemo(() => overlaps(report?.items.filter(item => selection.has(item.id)) ?? []), [report, selection]);
@@ -176,20 +192,25 @@ export function DiskSweepView(props: DiskSweepViewProps) {
     onOpenThread: props.onOpenThread,
   };
   const step = !props.machineId ? 1 : !report ? 2 : 3;
-  const outcome = !plan && (running || consumed) && state?.run?.runId !== props.hiddenRun ? state?.run : null;
+  // A recent result can outlive its report. A later scan takes precedence even if it failed.
+  const showResult = run && !plan && !scanning && run.runId !== props.hiddenRun
+    && run.startedAt >= (state?.scan.startedAt ?? 0) && (!report || consumed);
+  const outcome = running || showResult ? run : null;
   const screen = plan?.plan.token ?? outcome?.runId ?? null;
   const inventory = useRef<HTMLDivElement>(null);
+  const scanButton = useRef<HTMLButtonElement>(null);
   const detail = useRef<HTMLDivElement>(null);
   const returnTo = useRef<{ top: number; focus: HTMLElement | null } | null>(null);
   useLayoutEffect(() => {
     if (screen && detail.current) {
-      if (!returnTo.current || outcome) returnTo.current = { top: 0, focus: null };
+      if (!returnTo.current || outcome) returnTo.current = { top: 0, focus: outcome ? scanButton.current : null };
       detail.current.scrollTop = 0;
       detail.current.querySelector("h2")?.focus({ preventScroll: true });
     } else if (returnTo.current && inventory.current) {
       inventory.current.scrollTop = returnTo.current.top;
       const button = returnTo.current.focus;
       (button?.isConnected && !button.matches(":disabled") ? button : inventory.current).focus({ preventScroll: true });
+      if (button === scanButton.current) button?.scrollIntoView({ block: "nearest" });
       returnTo.current = null;
     }
   }, [screen]);
@@ -199,13 +220,23 @@ export function DiskSweepView(props: DiskSweepViewProps) {
   };
   const viewport = cn("@container h-full min-w-0 w-full overflow-y-auto", wrapAnywhere);
   return <>
-    {screen ? <div ref={detail} className={viewport}>
-      <div className="mx-auto w-full max-w-4xl space-y-4 px-3 py-4 @min-[40rem]:px-6">
-        {props.stateError ? <Banner tone="critical" title="Could not refresh this machine">{props.stateError}</Banner> : null}
-        {plan ? <PlanReview key={plan.plan.token} view={plan} report={report} machineId={props.machineId} machine={props.machine}
-          busy={busy !== null || running || scanning} error={props.actionError?.text ?? null}
-          onApply={props.onApply} onDiscard={props.onDiscard} onDryRunAgain={canDryRun ? props.onDryRun : null} /> : null}
-        {outcome ? <RunOutcome run={outcome} machine={props.machine} operations={props.applied} now={now} onDismiss={() => props.onHideRun(outcome.runId)} /> : null}
+    {screen ? <div className="@container flex h-full min-w-0 w-full flex-col">
+      {!running ? <div className="mx-auto flex w-full max-w-4xl shrink-0 flex-wrap items-center gap-2 px-3 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))] @min-[40rem]:px-6">
+        <Button className="min-h-11 w-full @min-[32rem]:w-auto" variant={plan ? "outline" : "default"}
+          disabled={!!plan && (busy !== null || scanning)}
+          onClick={outcome ? () => props.onHideRun(outcome.runId) : props.onDiscard}>
+          <Icon name="ArrowLeft" />{plan ? "Back to selection" : "Back to scan"}
+        </Button>
+        {plan ? <p className="text-xs text-muted-foreground">Discards this dry run and keeps your choices.</p> : null}
+      </div> : null}
+      <div ref={detail} className="min-h-0 flex-1 overflow-y-auto pb-[env(safe-area-inset-bottom)]">
+        <div className={cn("mx-auto w-full max-w-4xl space-y-4 px-3 pb-4 pt-2 @min-[40rem]:px-6", wrapAnywhere)}>
+          {props.stateError ? <Banner tone="critical" title="Could not refresh this machine">{props.stateError}</Banner> : null}
+          {plan ? <PlanReview key={plan.plan.token} view={plan} report={report} machineId={props.machineId} machine={props.machine}
+            busy={busy !== null || running || scanning} error={props.actionError?.text ?? null}
+            onApply={props.onApply} onDryRunAgain={canDryRun ? props.onDryRun : null} /> : null}
+          {outcome ? <RunOutcome run={outcome} machine={props.machine} operations={props.applied} now={now} /> : null}
+        </div>
       </div>
     </div> : null}
     <div ref={inventory} hidden={!!screen} tabIndex={-1} aria-label="Disk Sweep selection" className={viewport}>
@@ -218,14 +249,14 @@ export function DiskSweepView(props: DiskSweepViewProps) {
           <Steps current={step} />
         </header>
 
-        {consumed ? <Banner tone="info" title="Scan again before another dry run." /> : null}
         <section aria-label="Machine and scan" className="space-y-4 rounded-xl border border-border bg-card p-4 @min-[40rem]:p-5">
           <MachinePicker machines={props.machines} loading={props.machinesLoading} error={props.machinesError} selected={props.machineId} onSelect={props.onSelectMachine} />
-          {props.machineId ? <ScanControl machine={props.machine} state={state} busy={busy === "scan"} now={now} onScan={props.onScan} onCancel={props.onCancel} /> : null}
+          {props.machineId ? <ScanControl buttonRef={scanButton} machine={props.machine} state={state} busy={busy === "scan"} now={now} onScan={props.onScan} onCancel={props.onCancel} /> : null}
           {props.stateError ? <Banner tone="critical" title="Could not read this machine's state">{props.stateError}</Banner> : null}
           {props.actionError?.kind === "scan" ? <Banner tone="critical" title="The scan did not start">{props.actionError.text}</Banner> : null}
         </section>
 
+        {consumed ? <Banner tone="info" title="Scan again before another dry run." /> : null}
         {props.machineId && !report && scan.kind !== "running" && !props.stateError && state ? <EmptyScan /> : null}
 
         {report ? <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 @min-[60rem]:grid-cols-[minmax(0,1fr)_19rem]">
@@ -247,7 +278,7 @@ export function DiskSweepView(props: DiskSweepViewProps) {
 
 function EmptyScan() {
   return <div className="rounded-xl border border-dashed border-border px-6 py-10 text-center">
-    <p className="text-sm font-medium text-foreground">No scan yet for this machine</p>
+    <p className="text-sm font-medium text-foreground">Ready to scan</p>
     <p className="mt-1 text-xs text-muted-foreground">Press Scan when you are ready. Nothing is scanned automatically.</p>
   </div>;
 }
