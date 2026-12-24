@@ -102,22 +102,35 @@ test("unverified releases require individual selection in every scope", () => {
   assert.equal(selectionTotals(scan, chosen).risky, 1);
 });
 
-test("entry hides stale inventory and errors across refresh and failed rescans", () => {
+test("an empty first response cannot expose late stale inventory or errors on refresh or failed rescans", () => {
   const previous: MachineState = {
     machineId: "machine-a", report: report([]), plan: null, run: null,
     scan: { state: "failed", startedAt: 1000, progress: null, error: "Old failure" },
   };
   const now = 1000 + 15 * 60_000;
-  const open = stateForVisit(previous, now - 1);
-  const reenter = stateForVisit(previous, now);
+  const open = stateForVisit(now - 1);
+  const reenter = stateForVisit(now);
   assert.deepEqual(open(previous), previous);
-  assert.deepEqual(reenter(structuredClone(previous)), {
+  const empty: MachineState = {
     ...previous, report: null, scan: { state: "idle", startedAt: null, progress: null, error: null },
-  });
+  };
+  assert.deepEqual(reenter(empty), empty);
+  assert.deepEqual(reenter(previous), empty);
   const retry = { ...previous, scan: { ...previous.scan, startedAt: now, error: "New failure" } };
   assert.deepEqual(reenter(retry), { ...retry, report: null });
   const fresh = { ...report([]), scanId: "scan-2", finishedAt: now + 1 };
   assert.equal(reenter({ ...previous, report: fresh }).report, fresh);
+});
+
+test("a long scan already running on entry can still report a new failure", () => {
+  const visit = stateForVisit(2_000_000);
+  const active: MachineState = {
+    machineId: "machine-a", report: null, plan: null, run: null,
+    scan: { state: "running", startedAt: 1000, progress: "Measuring", error: null },
+  };
+  assert.equal(visit(active).scan.state, "running");
+  const failed = { ...active.scan, state: "failed" as const, error: "New failure", progress: null };
+  assert.equal(visit({ ...active, scan: failed }).scan, failed);
 });
 
 test("a held plan restores operations and refusals on return and still requires matching confirmation", () => {
@@ -133,10 +146,15 @@ test("a held plan restores operations and refusals on return and still requires 
   };
   const reviewing: MachineState = { machineId: "machine-a", report: scan, plan, run: null,
     scan: { state: "done", startedAt: 0, progress: null, error: null } };
-  const visit = stateForVisit(reviewing, plan.createdAt);
-  assert.equal(visit(reviewing).plan, plan);
-  assert.equal(visit({ ...reviewing, plan: null }).report, scan);
-  const later = stateForVisit(reviewing, plan.createdAt + 15 * 60_000);
+  // Return to this machine while a review of an older report is still being prepared.
+  const visit = stateForVisit(plan.createdAt - 1);
+  const withoutPlan = { ...reviewing, plan: null };
+  assert.equal(visit(withoutPlan).report, null);
+  const arrived = visit(reviewing);
+  assert.equal(arrived.plan, plan);
+  assert.equal(arrived.report, scan);
+  assert.equal(visit(withoutPlan).report, scan, "Back keeps the reviewed inventory");
+  const later = stateForVisit(plan.createdAt + 15 * 60_000);
   assert.equal(later(reviewing).plan, null);
   assert.equal(later(reviewing).report, null);
   const same = new Map([["caches:npm", "remove"], ["versions:zed-1", "remove"]]);
@@ -146,7 +164,7 @@ test("a held plan restores operations and refusals on return and still requires 
   assert.deepEqual(view.needsAcknowledgement, ["caches:npm#remove"]);
   assert.equal(view.previews.length, 1);
   assert.equal(planView(plan, scan, new Map([["caches:npm", "remove"]]), "machine-a").selectionChanged, true);
-  const restored = adoptPlanSelection(new Map(), plan, scan, "machine-a");
+  const restored = adoptPlanSelection(new Map(), arrived.plan, arrived.report, "machine-a");
   assert.deepEqual(restored, same);
   assert.equal(planView(plan, scan, restored, "machine-a").blocker, null);
   assert.equal(adoptPlanSelection(new Map(), plan, scan, "machine-b").size, 0);
@@ -178,10 +196,10 @@ test("a held plan restores operations and refusals on return and still requires 
   assert.deepEqual(runSummary(run), { done: 1, skipped: 1, failed: 0, measured: 900, unmeasured: 1, freeChange: 900 });
   const finished = { ...reviewing, plan: null, run };
   const active = { ...finished, run: { ...run, state: "running" as const, finishedAt: null } };
-  assert.equal(stateForVisit(active, 4_000_000)(active).run, active.run);
+  assert.equal(stateForVisit(4_000_000)(active).run, active.run);
   assert.equal(visit(finished).run, run);
-  assert.equal(stateForVisit(finished, 4_000_000)(finished).run, run);
-  assert.equal(stateForVisit(finished, 5_000_000)(finished).run, null);
+  assert.equal(stateForVisit(4_000_000)(finished).run, run);
+  assert.equal(stateForVisit(5_000_000)(finished).run, null);
 });
 
 test("group selection and clear stay scoped and skip protected releases", () => {

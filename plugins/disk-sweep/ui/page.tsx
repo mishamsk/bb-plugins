@@ -48,17 +48,16 @@ export function DiskSweepPage() {
   current.current = machineId;
 
   const revision = useRef(0);
-  const visit = useRef<{ enteredAt: number; filter?: ReturnType<typeof stateForVisit> }>({ enteredAt: 0 });
+  const visit = useRef<ReturnType<typeof stateForVisit> | null>(null);
   const selectMachine = (id: string) => {
     ++revision.current;
-    visit.current = { enteredAt: Date.now() };
+    visit.current = stateForVisit(Date.now());
     setMachineId(id); setState(null); setStateError(null); setActionError(null); setBusy(null);
     setSelection(new Map()); setApplied(new Map()); setHiddenRun(null);
   };
   const accept = useCallback((next: MachineState) => {
-    const entry = visit.current;
-    entry.filter ??= stateForVisit(next, entry.enteredAt);
-    setState(entry.filter(next));
+    if (!visit.current) return;
+    setState(visit.current(next));
     setStateError(null);
   }, []);
   const load = useCallback(async (id: string) => {

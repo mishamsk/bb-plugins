@@ -344,28 +344,30 @@ export function allocatedTotal(items: readonly Item[]): { bytes: number; unmeasu
 
 // ── Scan, plan and run state ──────────────────────────────────────────────────────────────────
 
-/** Decide once on entry. Later responses can still carry the same report and run, even
- * after a failed scan. Match those by identity without aging the open page. */
-export function stateForVisit(initial: MachineState, now: number) {
-  const cutoff = now - 15 * 60_000;
-  const { scan, report, plan, run } = initial;
-  const oldToken = plan && plan.createdAt <= cutoff ? plan.token : null;
-  // A recent review needs its original inventory, including on Back to selection.
-  const reviewing = plan && plan.token !== oldToken && plan.scanId === report?.scanId;
-  const oldReport = report && !reviewing && report.finishedAt <= cutoff ? report.scanId : null;
-  const oldRun = run && run.state !== "running" && (run.finishedAt ?? run.startedAt) <= cutoff ? run.runId : null;
-  // Failed and cancelled scans have no finish time.
-  const scanTime = scan.state === "done" ? report?.finishedAt : scan.startedAt;
-  const oldScan = scan.state !== "running" && (scanTime ?? 0) <= cutoff ? scan.startedAt : undefined;
+/** Reports and reviews can arrive after the first response. Use the same entry cutoff
+ * for every response so nothing ages out while the machine stays open. */
+export function stateForVisit(enteredAt: number) {
+  const cutoff = enteredAt - 15 * 60_000;
+  let reviewedScanId: string | undefined;
+  let runningScanStart: number | null | undefined;
 
-  return (next: MachineState): MachineState => ({
-    ...next,
-    scan: next.scan.state !== "running" && next.scan.startedAt === oldScan
-      ? { state: "idle", startedAt: null, progress: null, error: null } : next.scan,
-    report: next.report?.scanId === oldReport ? null : next.report,
-    plan: next.plan?.token === oldToken ? null : next.plan,
-    run: next.run?.runId === oldRun ? null : next.run,
-  });
+  return (next: MachineState): MachineState => {
+    const { scan, report, run } = next;
+    const plan = next.plan && next.plan.createdAt > cutoff ? next.plan : null;
+    // Keep this inventory available after Back to selection drops the plan.
+    if (plan && plan.machineId === next.machineId) reviewedScanId = plan.scanId;
+    const inventory = report && (report.finishedAt > cutoff || report.scanId === reviewedScanId) ? report : null;
+
+    // Failed and cancelled scans only have a start time. Keep the outcome of a scan seen running.
+    if (scan.state === "running") runningScanStart = scan.startedAt;
+    const showScan = scan.state === "done" ? !!inventory
+      : scan.state === "running" || scan.startedAt === runningScanStart || (scan.startedAt ?? 0) > cutoff;
+    return {
+      ...next, plan, report: inventory,
+      scan: showScan ? scan : { state: "idle", startedAt: null, progress: null, error: null },
+      run: run && (run.state === "running" || (run.finishedAt ?? run.startedAt) > cutoff) ? run : null,
+    };
+  };
 }
 
 export type ScanView =
