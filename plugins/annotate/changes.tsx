@@ -12,10 +12,10 @@ import { FileTree, FileTreeProvider } from "bb-file-tree";
 import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { formatNotes, type Note } from "./annotations";
 import { button, Editor, ExportButtons, showDialog } from "./editor";
-import { comparison, git, matchingPaths, patchKey, type ChangedFile, type Target } from "./git";
+import { comparison, git, matchingPaths, patchKey, treePath, type ChangedFile, type ChangeSet, type Target } from "./git";
 import { collectReview, reviewDraft, type FileNotes } from "./review";
 
-type Request = { threadId: string; environmentId: string; path?: string };
+type Request = { threadId: string; environmentId: string; source?: { path: string; patch: string } };
 type Scope = { environmentId: string; target: Target };
 
 // The overlay outlives any expanded patch, even when bb collapses a Viewed file.
@@ -40,11 +40,11 @@ export function ChangesOverlay() {
   if (!review) return null;
   return <dialog ref={showDialog} onClose={close} aria-label="Annotate changes"
     className="m-auto h-[94dvh] max-h-dvh w-[96vw] max-w-[100vw] flex-col overflow-hidden rounded-xl border border-border bg-background p-0 text-foreground shadow-xl backdrop:bg-black/50 open:flex max-md:h-dvh max-md:w-screen max-md:rounded-none">
-    <Changes key={JSON.stringify(review)} {...review} />
+    <Changes key={JSON.stringify([review.threadId, review.environmentId, review.source?.path])} {...review} />
   </dialog>;
 }
 
-function Changes({ threadId, environmentId, path }: Request) {
+function Changes({ threadId, environmentId, source }: Request) {
   const status = useKeyedQuery({ ...git, method: "status", keys: [environmentId] });
   const row = status.data?.[environmentId];
   const base = row?.outcome === "available" ? row.workspace.mergeBase : null;
@@ -93,7 +93,7 @@ function Changes({ threadId, environmentId, path }: Request) {
       {(!row || row.outcome !== "available" || status.error) &&
         <Warning retry={status.refetch}>Could not refresh the merge base.</Warning>}
       <Comparison key={JSON.stringify(target)} threadId={threadId} environmentId={environmentId}
-        target={target} path={path} />
+        target={target} source={source} />
     </>}
   </>;
 }
@@ -109,7 +109,43 @@ function Message({ children }: { children: ReactNode }) {
   return <div role="status" className="m-auto p-4 text-center text-sm text-muted-foreground">{children}</div>;
 }
 
-function Comparison({ threadId, environmentId, target, path }: Request & Scope) {
+// bb's renderer receives the name inside the patch, without the repository
+// label that files, patches and Viewed use. Resolve against all files before
+// filtering Viewed. A partial or duplicate patch match needs a user choice.
+function useOpeningPath(scope: Scope, data: ChangeSet | null, source: Request["source"]) {
+  const { candidates, unique } = useMemo(() => {
+    if (!data || !source || data.truncated || data.repos.some(repo => repo.error)) return { candidates: [], unique: null };
+    const paths = new Set([source.path]);
+    for (const { label } of data.repos) if (label) paths.add(`${label}/${source.path}`);
+    // With no repository labels, a sibling ID can still rule out a unique
+    // main-file match. Don't infer a repository by stripping parent segments.
+    const candidates = data.files.filter(({ path }) => paths.has(path) ||
+      (paths.size === 1 && path.startsWith("../") && path.endsWith("/" + source.path)));
+    const unique = candidates.length === 1 && paths.has(candidates[0].path) ? candidates[0].path : null;
+    return { candidates, unique };
+  }, [data, source]);
+  const initial = new Map(data?.initialPatches.map(patch => [patch.path, patch]));
+  const keys = !unique && source?.patch ? candidates
+    .filter(file => !initial.has(file.path) && !file.binary && file.loadMode !== "too_large")
+    .map(file => patchKey(scope.environmentId, scope.target, file)) : [];
+  // bb--git accepts at most 50 patch keys per request.
+  const query = useKeyedQuery({ ...git, method: "patches", keys: keys.length <= 50 ? keys : [] });
+  if (unique) return unique;
+  if (query.isLoading) return undefined;
+  if (!source?.patch) return null;
+  let match: string | null = null;
+  for (const file of candidates) {
+    const row = query.data?.[patchKey(scope.environmentId, scope.target, file)];
+    const patch = initial.get(file.path) ?? (row?.outcome === "available" ? row.patch : null);
+    if (!patch || patch.path !== file.path || patch.truncated) return null;
+    if (patch.patch !== source.patch) continue;
+    if (match) return null;
+    match = file.path;
+  }
+  return match;
+}
+
+function Comparison({ threadId, environmentId, target, source }: Request & Scope) {
   const sdk = useSdk();
   const [draft] = useState(() => reviewDraft(sdk.threads, threadId, environmentId, target,
     message => showErrorToast({ error: new Error(message), fallbackMessage: message })));
@@ -122,7 +158,7 @@ function Comparison({ threadId, environmentId, target, path }: Request & Scope) 
   const [viewError, setViewError] = useState(false);
   const [reveal, setReveal] = useState(false);
   const [browse, setBrowse] = useState(false);
-  const [selected, select] = useState(path);
+  const [selected, select] = useState<string>();
   const [confirm, setConfirm] = useState(false);
   const composer = useComposers().find(({ scope }) => scope.kind === "thread"
     && scope.threadId === threadId && scope.environmentId === environmentId);
@@ -133,12 +169,15 @@ function Comparison({ threadId, environmentId, target, path }: Request & Scope) 
   const viewedPaths = useMemo(() => matchingPaths(files ?? [], viewed.data?.files ?? []), [files, viewed.data]);
   const visible = useMemo(() => files?.filter(file => reveal || !viewedPaths.has(file.path)) ?? [],
     [files, reveal, viewedPaths]);
-  const file = visible.find(file => file.path === selected) ?? visible[0];
+  const opening = useOpeningPath(scope, data, selected ? undefined : source);
+  const file = selected || !source ? visible.find(file => file.path === selected) ?? visible[0]
+    : visible.find(file => file.path === opening);
   const edit = useCallback((update: (current: Note[]) => Note[]) => {
     if (file) draft.edit(file, update);
   }, [draft, file]);
 
   async function toggleViewed(file: ChangedFile) {
+    select(file.path);
     setViewError(false);
     try {
       if (viewedPaths.has(file.path)) await clear.mutate({ ...scope, path: file.path });
@@ -170,7 +209,7 @@ function Comparison({ threadId, environmentId, target, path }: Request & Scope) 
     {error && <Warning retry={draft.retry}>{error}</Warning>}
     {older.length > 0 && <EarlierNotes entries={older} />}
     {data && <div className="flex flex-wrap items-center gap-3 border-b border-border px-3 py-1.5 text-xs">
-      <button type="button" aria-expanded={browse} disabled={!file} className={button + " md:hidden"}
+      <button type="button" aria-expanded={browse || !file} disabled={!file} className={button + " md:hidden"}
         onClick={() => setBrowse(!browse)}>{browse ? "Back to diff" : `Files (${visible.length})`}</button>
       <strong className="max-md:hidden">{visible.length} of {total} files</strong>
       <label className="flex cursor-pointer items-center gap-1.5">
@@ -179,12 +218,17 @@ function Comparison({ threadId, environmentId, target, path }: Request & Scope) 
       </label>
       <span className="ml-auto text-muted-foreground max-lg:hidden">Click or drag + beside a line to comment.</span>
     </div>}
+    {!file && visible.length > 0 && <div role="status" className="border-b border-border bg-muted px-3 py-2 text-xs">
+      {opening === undefined ? "Matching the opened patch…"
+        : opening ? "The opened file is hidden. Turn on Show viewed or select another file."
+        : "Couldn’t identify one matching file in this comparison. Choose a file in the tree."}
+    </div>}
     <div className="flex min-h-0 flex-1">
-      {!data ? <Message>Comparison unavailable.</Message> : file ? <>
-        <aside aria-label="Changed files" className={`w-[clamp(13rem,23vw,22rem)] shrink-0 border-r border-border max-md:w-full ${browse ? "" : "max-md:hidden"}`}>
-          <Tree files={visible} selected={file.path} onSelect={path => { select(path); setBrowse(false); }} />
+      {!data ? <Message>Comparison unavailable.</Message> : visible.length ? <>
+        <aside aria-label="Changed files" className={`w-[clamp(13rem,23vw,22rem)] shrink-0 border-r border-border max-md:w-full ${browse || !file ? "" : "max-md:hidden"}`}>
+          <Tree files={visible} selected={file?.path} onSelect={path => { select(path); setBrowse(false); }} />
         </aside>
-        <section className={`flex min-w-0 flex-1 flex-col ${browse ? "max-md:hidden" : ""}`}>
+        {file && <section className={`flex min-w-0 flex-1 flex-col ${browse ? "max-md:hidden" : ""}`}>
           <Patch key={JSON.stringify([file.path, file.revision])} scope={scope} file={file}
             initial={data.initialPatches.find(patch => patch.path === file.path)}
             notes={current.get(file.path) ?? []} setNotes={edit}
@@ -193,7 +237,7 @@ function Comparison({ threadId, environmentId, target, path }: Request & Scope) 
                 disabled={!viewed.data || !!viewed.error || mark.isPending || clear.isPending || viewed.isFetching}
                 onChange={() => toggleViewed(file)} /> Viewed
             </label>} />
-        </section>
+        </section>}
       </> : <Message>{total ? "All files are viewed. Turn on Show viewed to see them." : "No files changed in this comparison."}</Message>}
     </div>
     <footer className="flex flex-wrap items-center gap-2 border-t border-border bg-card px-3 py-2 text-xs">
@@ -219,14 +263,23 @@ function Comparison({ threadId, environmentId, target, path }: Request & Scope) 
   </>;
 }
 
-function Tree({ files, selected, onSelect }: { files: ChangedFile[]; selected: string; onSelect: (path: string) => void }) {
-  const paths = useMemo(() => files.map(file => file.path), [files]);
-  const gitStatus = useMemo(() => files.map(({ path, changeKind, origin }): GitStatusEntry => ({
-    path, status: origin === "untracked" ? "untracked" : changeKind === "copied" ? "added"
-      : changeKind === "type_changed" ? "modified" : changeKind,
-  })), [files]);
+function Tree({ files, selected, onSelect }: { files: ChangedFile[]; selected?: string; onSelect: (path: string) => void }) {
+  const { paths, byLabel, gitStatus } = useMemo(() => {
+    const byLabel = new Map<string, string>();
+    const gitStatus = files.map(({ path, changeKind, origin }): GitStatusEntry => {
+      const label = treePath(path);
+      byLabel.set(label, path);
+      return { path: label, status: origin === "untracked" ? "untracked" : changeKind === "copied" ? "added"
+        : changeKind === "type_changed" ? "modified" : changeKind };
+    });
+    return { paths: [...byLabel.keys()], byLabel, gitStatus };
+  }, [files]);
   return <FileTreeProvider value={Pierre}>
-    <FileTree paths={paths} selectedPath={selected} onSelect={onSelect} gitStatus={gitStatus} />
+    <FileTree paths={paths} selectedPath={selected && treePath(selected)} gitStatus={gitStatus}
+      onSelect={label => {
+        const path = byLabel.get(label);
+        if (path !== undefined) onSelect(path);
+      }} />
   </FileTreeProvider>;
 }
 

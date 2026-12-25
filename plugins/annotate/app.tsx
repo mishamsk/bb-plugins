@@ -77,23 +77,23 @@ function ViewerWithAnnotate(viewer: PluginSourceCodeRendererProps | PluginDiffRe
   // Pin the action below bb's file header when a chat link scrolls to a line.
   return <div className={source ? "flex h-full min-h-0 flex-col" : undefined}>
     <div className={source ? "sticky top-9 z-10 shrink-0 max-md:pointer-coarse:top-12" : undefined}>
-      <AnnotateButton load={() => viewer} diffPath={source ? undefined : viewer.path} />
+      <AnnotateButton load={() => viewer} diff={source ? undefined : viewer} />
     </div>
     <Original />
   </div>;
 }
 
-function ChangesButton({ path }: { path: string }) {
+function ChangesButton({ path, patch }: Pick<PluginDiffRendererProps, "path" | "patch">) {
   // In a split view the panel's composer identifies its owner. The focused
   // route can belong to another thread. The renderer supplies no Git target.
   const { scope } = useComposer();
   if (scope.kind !== "thread" || !scope.environmentId) return null;
   const { threadId, environmentId } = scope;
   return <button type="button" className={button} title="Review this thread’s changes with saved notes"
-    onClick={() => openChanges({ threadId, environmentId, path })}>Annotate changes</button>;
+    onClick={() => openChanges({ threadId, environmentId, source: { path, patch } })}>Annotate changes</button>;
 }
 
-function AnnotateButton({ load, diffPath }: { load: () => Viewer | Promise<Viewer>; diffPath?: string }) {
+function AnnotateButton({ load, diff }: { load: () => Viewer | Promise<Viewer>; diff?: PluginDiffRendererProps }) {
   const [snapshot, setSnapshot] = useState<Viewer | null>(null);
   async function open() {
     try {
@@ -104,7 +104,7 @@ function AnnotateButton({ load, diffPath }: { load: () => Viewer | Promise<Viewe
   }
   return <div className="flex shrink-0 flex-wrap justify-end gap-1 bg-background px-2 py-1">
     <button type="button" className={button} title="Annotate this file until the dialog closes" onClick={open}>Annotate</button>
-    {diffPath !== undefined && <ChangesButton path={diffPath} />}
+    {diff && <ChangesButton path={diff.path} patch={diff.patch} />}
     {snapshot && <Review viewer={snapshot} close={() => setSnapshot(null)} />}
   </div>;
 }

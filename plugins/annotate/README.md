@@ -4,7 +4,7 @@ Review Changes across files or annotate one file in bb. Export comments as [revd
 
 ## Review Changes
 
-1. Choose **Annotate changes** in the thread header (in the thread menu on narrow screens). You can also expand a patch in **Changes** and click **Annotate changes** beside **Annotate**. This starts on the clicked path when it's visible in the review.
+1. Choose **Annotate changes** in the thread header (in the thread menu on narrow screens). You can also expand a patch in **Changes** and click **Annotate changes** beside **Annotate**. If several repositories have the same path, Annotate matches the patch or asks you to select the file. The tree shows parent folders as **↑**. Notes and exports keep bb’s original paths.
 2. Check **Comparison**. bb keeps the Changes tab's selection private. The review opens **All changes** against the environment's merge base, or **Uncommitted changes** if there is no usable base. Choose uncommitted, committed branch changes, a listed commit, or enter a commit SHA. The review includes whitespace changes.
 3. Select a path in the [shared Pierre tree](../../packages/file-tree). On narrow screens use **Files** to switch files. **Viewed** marks or unmarks that revision in bb. Opening a file leaves its mark alone. **Show viewed** reveals files hidden by the default filter.
 4. Click **+** beside a line number or drag it across a range on one side. **Comment on file** adds one file-level note, including for binary, unavailable or truncated patches. Edit any comment in place or choose **Remove**. Empty comments are skipped.

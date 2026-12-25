@@ -76,6 +76,20 @@ export const git = {
   }),
 };
 
+export type ChangeSet = Extract<z.infer<typeof git.contract.files.output>, { outcome: "available" }>;
+
+// Git paths are opaque IDs. Give Pierre safe, stable segments even for a
+// sibling repository (../other). Escape the escape character and literal ↑
+// so a real directory with the same display name can coexist with it.
+export function treePath(path: string) {
+  return path.split("/").map(part => {
+    if (part === "..") return "↑";
+    if (part === ".") return "%002e";
+    if (!part) return "%";
+    return part.replace(/[%↑:\\\0\p{Surrogate}]/gu, c => "%" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+  }).join("/");
+}
+
 export function comparison(base: MergeBase | null, choice: string): Target {
   if (choice === "all" || choice === "branch_committed") {
     if (base?.baseRef) return { type: choice, mergeBaseBranch: base.mergeBaseBranch };
