@@ -134,6 +134,7 @@ function Review({ threadId, environmentId, source }: Request) {
         <Warning retry={status.refetch}>Could not refresh the merge base.</Warning>}
       <Comparison key={JSON.stringify(target)} threadId={threadId} environmentId={environmentId}
         headSha={!status.error && row?.outcome === "available" ? row.workspace.checkout?.headSha : null}
+        refreshingHead={!noMainRepo && target.type !== "commit" && status.isFetching}
         target={target} source={source} selected={selected} select={select} />
     </> : <Files threadId={threadId} environmentId={environmentId} selection={selection}
       onSelect={next => { setMode("Files"); selectFile(next); }} close={close} />}
@@ -173,8 +174,8 @@ function useOpeningPath(scope: Scope, data: ChangeSet | null, source: Request["s
   return match;
 }
 
-function Comparison({ threadId, environmentId, target, headSha, source, selected, select }: Request & Scope & {
-  headSha?: string | null; selected?: string; select: (path: string) => void;
+function Comparison({ threadId, environmentId, target, headSha, refreshingHead, source, selected, select }: Request & Scope & {
+  headSha?: string | null; refreshingHead: boolean; selected?: string; select: (path: string) => void;
 }) {
   const { draft, entries, error } = useDraft({ threadId, environmentId }, target);
   const scope = { environmentId, target };
@@ -216,6 +217,9 @@ function Comparison({ threadId, environmentId, target, headSha, source, selected
   // Even an unavailable comparison (e.g. a commit lost after a rebase)
   // should let the reviewer recover or clear notes without exporting stale lines.
   const { current, output, older } = collectReview(entries, files ?? []);
+  // Files and HEAD refresh independently. Keep cached notes editable, but
+  // don't export them with a different revision while either read settles.
+  const refreshing = changes.isFetching || refreshingHead;
   const count = [...current.values()].flat().filter(note => note.comment.trim()).length;
   const total = files?.length ?? 0;
   const repoErrors = data?.repos.filter(repo => repo.error) ?? [];
@@ -223,7 +227,8 @@ function Comparison({ threadId, environmentId, target, headSha, source, selected
     {!data ? <Warning retry={changes.refetch}>
       {result?.outcome === "unavailable" ? result.failure.message
         : result?.outcome === "not_applicable" ? result.message : "Could not load changed files."}
-    </Warning> : changes.error && <Warning retry={changes.refetch}>Refresh failed. Showing the last comparison.</Warning>}
+    </Warning> : refreshing ? <div role="status" className="px-3 py-1 text-xs">Refreshing comparison… Export paused.</div>
+      : changes.error && <Warning retry={changes.refetch}>Refresh failed. Retry to export the latest comparison.</Warning>}
     {data?.truncated && <Warning>bb truncated the file list. Notes on omitted files are listed separately.</Warning>}
     {repoErrors.length > 0 && <Warning>Some repositories are unavailable. {repoErrors.map(repo => repo.error).join(" ")}</Warning>}
     {viewed.error && <Warning retry={viewed.refetch}>Could not refresh Viewed marks.</Warning>}
@@ -263,7 +268,8 @@ function Comparison({ threadId, environmentId, target, headSha, source, selected
       </> : <Message>{total ? "All files are viewed. Turn on Show viewed to see them." : "No files changed in this comparison."}</Message>}
     </div>
     <ReviewFooter threadId={threadId} environmentId={environmentId} draft={draft}
-      count={count} context={changesContext(target, data, headSha)} output={output} close={close} />
+      count={count} context={changesContext(target, data, headSha)}
+      output={refreshing || changes.error ? "" : output} close={close} />
   </>;
 }
 

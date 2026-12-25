@@ -45,6 +45,13 @@ function openReview(t, paths, identical = false, labels = ["", "../other"]) {
     loadMode: "auto", previousPath: null, additions: 1, deletions: 0, binary: false,
   }));
   const repos = labels.map(label => ({ label, source: label ? "folder" : "main", error: null }));
+  const repo = {
+    headSha: "fed987",
+    files: () => ({ outcome: "available", files, truncated: false, repos, mergeBaseRef: "ace456",
+      initialPatches: paths.includes("b.ts") ? [
+        { path: "b.ts", patch: patch(identical ? "sibling" : "main"), truncated: false },
+      ] : [] }),
+  };
   const metadata = {};
   let viewed = [];
   const slot = renderSlot(app.appOverlays[0], {}, {
@@ -59,13 +66,10 @@ function openReview(t, paths, identical = false, labels = ["", "../other"]) {
     } },
     experimental_rpcContract: git.contract,
     rpc: {
-      status: () => ({ env: { outcome: "available", workspace: { checkout: { kind: "detached", headSha: "fed987" }, mergeBase: {
+      status: () => ({ env: { outcome: "available", workspace: { checkout: { kind: "detached", headSha: repo.headSha }, mergeBase: {
         mergeBaseBranch: "trunk", baseRef: "abc123", commits: [],
       } } } }),
-      files: () => ({ outcome: "available", files, truncated: false, repos, mergeBaseRef: "ace456",
-        initialPatches: paths.includes("b.ts") ? [
-          { path: "b.ts", patch: patch(identical ? "sibling" : "main"), truncated: false },
-        ] : [] }),
+      files: () => repo.files(),
       viewed: () => ({ files: viewed }),
       markViewed: ({ path, revision }) => { viewed = [{ path, revision }]; return { ok: true }; },
       clearViewed: ({ path }) => { viewed = viewed.filter(file => file.path !== path); return { ok: true }; },
@@ -84,8 +88,39 @@ function openReview(t, paths, identical = false, labels = ["", "../other"]) {
   reopen();
   const row = label => slot.container.querySelector("file-tree-container")?.shadowRoot
     .querySelector(`[data-bb-file="${label}"]`);
-  return { slot, metadata, viewed: () => viewed, row, reopen };
+  return { slot, repo, metadata, viewed: () => viewed, row, reopen };
 }
+
+test("cached Changes notes remain editable but cannot export under a new HEAD until files refresh", async t => {
+  const { slot, repo } = openReview(t, ["b.ts"], true, [""]);
+  fireEvent.click(await slot.findByText("Comment on file"));
+  const edit = value => fireEvent.change(slot.getByLabelText("Comment on b.ts (file-level)"), { target: { value } });
+  const checkExports = disabled => {
+    for (const name of ["Copy to clipboard", "Share as file", "Send to composer"]) {
+      assert.equal(slot.getByText(name).disabled, disabled, name);
+    }
+  };
+  edit("Original");
+  checkExports(false);
+  repo.headSha = "abc456";
+  const files = repo.files();
+  repo.files = () => { throw new Error("Files unavailable"); };
+  await slot.behavior.experimental_invalidateRpc(["status:env", "files:env"], "bb--git");
+  await slot.findByText(/Refresh failed/);
+  edit("While stale");
+  checkExports(true);
+
+  const retry = Promise.withResolvers();
+  repo.files = () => retry.promise;
+  fireEvent.click(slot.getByText("Retry"));
+  await slot.findByText(/Refreshing comparison/);
+  checkExports(true);
+  await act(async () => retry.resolve(files));
+  await waitFor(() => checkExports(false));
+  fireEvent.click(slot.getByText("Copy to clipboard"));
+  await slot.findByText("Copied");
+  assert.match(slot.inspection.experimental_clipboardWrites[0].text, /HEAD abc456[\s\S]*While stale/);
+});
 
 test("expanded sibling diff opens its own patch and appends hidden notes to the owning draft", async t => {
   const { slot, metadata, viewed, row, reopen } = openReview(t, ["b.ts", sibling]);
