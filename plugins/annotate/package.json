@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-annotate",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "author": "mishamsk",
   "license": "MIT",
@@ -16,7 +16,7 @@
   },
   "bb": {
     "name": "Annotate",
-    "description": "Comment on a file or diff inline and send the notes to your thread composer or clipboard in revdiff format.",
+    "description": "Review Changes across files or annotate one file inline. Export notes to your thread draft or clipboard in revdiff format.",
     "branding": { "icon": "MessageSquare" },
     "server": "./server.ts",
     "app": "./app.tsx"
@@ -26,12 +26,19 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test",
+    "test": "node --preserve-symlinks --import tsx --test *.test.ts *.test.mjs",
     "build": "bb plugin build"
+  },
+  "dependencies": {
+    "@pierre/trees": "1.5.0",
+    "bb-file-tree": "file:../../packages/file-tree",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.255",
     "@pierre/diffs": "~1.7.2",
+    "@tanstack/react-query": "^5.108.4",
+    "@testing-library/react": "^16.3.3",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
@@ -39,6 +46,10 @@
     "better-sqlite3": "^13.0.3",
     "cron-parser": "^5.5.0",
     "hono": "^4.11.9",
+    "jsdom": "^27.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.16",
     "typescript": "^5.7.0"
   }
 }

@@ -1,3 +1,5 @@
-Open a text file or expand a diff and click **Annotate** above the code. Click or drag the **+** beside a line number to leave an inline comment, or comment on the whole file.
+Choose **Annotate changes** in a thread header or above an expanded patch. Check the comparison, pick a file, then click or drag **+** beside a line number or choose **Comment on file**. Viewed files are hidden until you turn on **Show viewed**.
 
-**Send to composer** adds the notes to your thread draft in revdiff format. **Copy to clipboard** lets you take them elsewhere. Closing the dialog clears its notes.
+Notes save with the thread. **Send to composer** appends all current comments to the draft in revdiff format, including comments on hidden files. **Copy to clipboard** leaves the review open. **Clear all** clears just that comparison after confirmation.
+
+For a temporary review of one file or patch, use **Annotate**. Closing that dialog discards its notes.

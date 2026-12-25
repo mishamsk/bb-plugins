@@ -1,15 +1,28 @@
 # Annotate
 
-Add comments to one file or diff in bb. Export them as [revdiff Markdown](https://github.com/umputun/revdiff#output-format). You don't need the revdiff CLI.
+Review Changes across files or annotate one file in bb. Export comments as [revdiff Markdown](https://github.com/umputun/revdiff#output-format). You don't need the revdiff CLI.
 
-## Use
+## Review Changes
 
-1. Click a file link in chat. In the side panel, click **Annotate** below the file path for source code or above the **Preview / Raw** controls for Markdown. For a diff, open **Changes**, expand one file with the chevron beside its name, then click **Annotate** above the patch.
-2. Hover beside a line number and click **+** or drag it across a range on one side. **Comment on file** adds a single file-level note.
-3. Type directly in any comment to edit it. **Remove** deletes it. Empty comments are skipped.
-4. **Send to composer** appends the notes to the thread draft and closes the dialog. You decide when to submit. **Copy to clipboard** leaves the dialog open.
+1. Choose **Annotate changes** in the thread header (in the thread menu on narrow screens). You can also expand a patch in **Changes** and click **Annotate changes** beside **Annotate**. This starts on the clicked path when it's visible in the review.
+2. Check **Comparison**. bb keeps the Changes tab's selection private. The review opens **All changes** against the environment's merge base, or **Uncommitted changes** if there is no usable base. Choose uncommitted, committed branch changes, a listed commit, or enter a commit SHA. The review includes whitespace changes.
+3. Select a path in the [shared Pierre tree](../../packages/file-tree). On narrow screens use **Files** to switch files. **Viewed** marks or unmarks that revision in bb. Opening a file leaves its mark alone. **Show viewed** reveals files hidden by the default filter.
+4. Click **+** beside a line number or drag it across a range on one side. **Comment on file** adds one file-level note, including for binary, unavailable or truncated patches. Edit any comment in place or choose **Remove**. Empty comments are skipped.
+5. **Copy to clipboard** copies all current notes in path order, including notes on hidden files. **Send to composer** appends the same text to this thread's draft and closes the review. You decide when to submit. This action needs the matching thread composer on screen.
 
-The dialog uses bb's source text or patch. A link to a line opens the dialog at that line. For live Markdown files, **Annotate** reads the current source on click, so line numbers refer to the Markdown source. The dialog has no revision picker and only shows the lines present in the patch. Closing it discards its notes.
+### Saving and clearing
+
+Closing or exporting keeps your review. Annotate saves notes in bb thread plugin metadata, scoped to the environment, comparison and file revision. Patches stay out of metadata. Saved comments follow the thread's access rules. Avoid secrets.
+
+If a file changes or disappears, open **Earlier notes** to copy comments from that revision. Those comments stay separate from the current patch and export. **Clear all** asks for confirmation and removes the selected comparison's notes, including earlier revisions and hidden files. Other comparisons and bb Viewed marks stay intact.
+
+The thread has a 256 KiB limit for Annotate metadata across comparisons. If saving fails, retry or copy the notes before reloading or leaving the window. Shorten comments or clear an unneeded comparison to free space. Edit a review in one window at a time. Concurrent saves to the same comparison can overwrite one another.
+
+## Annotate one file
+
+Open a file link in chat and click **Annotate** below the file path or above **Preview / Raw** for Markdown. For a single patch, expand the file in **Changes** and click **Annotate**. Use the same comment and export controls. This dialog is temporary. Closing it discards its notes.
+
+The single-file dialog uses bb's source text or supplied patch. A link to a line opens at that line. For live Markdown files, **Annotate** reads the source on click so line numbers refer to the Markdown source.
 
 ## Output
 

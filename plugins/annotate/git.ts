@@ -1,0 +1,95 @@
+import { defineRpcContract } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+
+// The subset of bb--git's public RPC contract used by the review.
+const target = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("all"), mergeBaseBranch: z.string() }),
+  z.object({ type: z.literal("branch_committed"), mergeBaseBranch: z.string() }),
+  z.object({ type: z.literal("uncommitted") }),
+  z.object({ type: z.literal("commit"), sha: z.string().regex(/^[0-9a-f]{4,40}$/i) }),
+]);
+export type Target = z.infer<typeof target>;
+
+const base = z.object({
+  mergeBaseBranch: z.string(),
+  baseRef: z.string().nullable(),
+  commits: z.array(z.object({ sha: z.string(), shortSha: z.string(), subject: z.string() })),
+});
+export type MergeBase = z.infer<typeof base>;
+
+const keys = z.object({ keys: z.array(z.string()) });
+const scope = z.object({ environmentId: z.string(), target });
+const path = z.string().min(1);
+const revision = z.string().min(1);
+const file = z.object({
+  path, revision,
+  previousPath: z.string().nullable(),
+  additions: z.number(), deletions: z.number(),
+  binary: z.boolean(),
+  origin: z.enum(["tracked", "untracked"]),
+  loadMode: z.enum(["auto", "on_demand", "too_large"]),
+  changeKind: z.enum(["added", "modified", "deleted", "renamed", "copied", "type_changed"]),
+});
+export type ChangedFile = z.infer<typeof file>;
+const patch = z.object({ path, patch: z.string(), truncated: z.boolean() });
+const available = z.object({ outcome: z.literal("available") });
+const unavailable = z.object({ outcome: z.literal("unavailable"), failure: z.object({ message: z.string() }) });
+const notApplicable = z.object({ outcome: z.literal("not_applicable"), message: z.string() });
+const ok = z.object({ ok: z.literal(true) });
+
+export const git = {
+  pluginId: "bb--git",
+  contract: defineRpcContract({
+    status: {
+      input: keys,
+      keyTags: id => [`status:${id}`],
+      output: z.record(z.string(), z.discriminatedUnion("outcome", [
+        available.extend({ workspace: z.object({ mergeBase: base.nullable() }) }),
+        unavailable, notApplicable, z.object({ outcome: z.literal("failed"), message: z.string() }),
+      ])),
+    },
+    files: {
+      input: scope.extend({ ignoreWhitespace: z.boolean() }),
+      tags: ({ environmentId }) => [`files:${environmentId}`],
+      output: z.discriminatedUnion("outcome", [
+        available.extend({
+          files: z.array(file), initialPatches: z.array(patch), truncated: z.boolean(),
+          repos: z.array(z.object({ label: z.string(), error: z.string().nullable() })),
+        }),
+        unavailable, notApplicable,
+      ]),
+    },
+    patches: {
+      input: keys,
+      output: z.record(z.string(), z.discriminatedUnion("outcome", [
+        available.extend({ patch }), unavailable, notApplicable,
+      ])),
+    },
+    viewed: {
+      input: scope,
+      tags: ({ environmentId }) => [`viewed:${environmentId}`],
+      output: z.object({ files: z.array(z.object({ path, revision })) }),
+    },
+    markViewed: { input: scope.extend({ path, revision }), output: ok },
+    // Always require a path here. Omitting it would clear every Viewed mark.
+    clearViewed: { input: scope.extend({ path }), output: ok },
+  }),
+};
+
+export function comparison(base: MergeBase | null, choice: string): Target {
+  if (choice === "all" || choice === "branch_committed") {
+    if (base?.baseRef) return { type: choice, mergeBaseBranch: base.mergeBaseBranch };
+    return { type: "uncommitted" };
+  }
+  return choice === "uncommitted" ? { type: choice } : { type: "commit", sha: choice };
+}
+
+// gitPatchKey includes ignoreWhitespace, which must match the files read.
+export function patchKey(environmentId: string, target: Target, file: ChangedFile) {
+  return JSON.stringify([environmentId, target, false, file.path, file.revision]);
+}
+
+export function matchingPaths(files: Pick<ChangedFile, "path" | "revision">[], viewed: { path: string; revision: string }[]) {
+  const revisions = new Map(viewed.map(entry => [entry.path, entry.revision]));
+  return new Set(files.filter(file => revisions.get(file.path) === file.revision).map(file => file.path));
+}

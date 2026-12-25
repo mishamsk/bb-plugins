@@ -1,28 +1,35 @@
 import {
   definePluginApp,
-  experimental_copyToClipboard as copyToClipboard,
+  experimental_THREAD_ACTION_GROUPS as groups,
   experimental_showErrorToast as showErrorToast,
-  experimental_useCodeTheme as useCodeTheme,
   useComposer,
   useSdk,
   type PluginDiffRendererProps,
   type PluginFileOpenerProps,
   type PluginSourceCodeRendererProps,
 } from "@get-bb/plugin-sdk/app";
-import { getSingularPatch, type LineAnnotation, type SelectedLineRange } from "@pierre/diffs";
-import { File, FileDiff } from "@pierre/diffs/react";
-import { createContext, useCallback, useContext, useMemo, useState } from "react";
-import { formatNotes, lineNote, location, type Note } from "./annotations";
-
-type Viewer = Omit<PluginSourceCodeRendererProps, "Original"> | PluginDiffRendererProps;
+import { createContext, useContext, useState } from "react";
+import { formatNotes, type Note } from "./annotations";
+import { button, Editor, ExportButtons, showDialog, type Viewer } from "./editor";
+import { ChangesOverlay, openChanges } from "./changes";
 
 export default definePluginApp(app => {
   app.slots.experimental_sourceCodeRenderer({ id: "source", title: "Annotate", component: ViewerWithAnnotate });
   app.slots.experimental_diffRenderer({ id: "diff", title: "Annotate", component: ViewerWithAnnotate });
   app.slots.fileOpener({ id: "markdown", title: "Annotate", extensions: ["md", "markdown"], component: MarkdownOpener });
+  app.slots.experimental_threadAction({
+    id: "annotate-changes", title: "Annotate changes", icon: "MessageSquare",
+    group: groups.open, placement: "header",
+    item: ({ thread }) => {
+      const environmentId = thread.environment?.id;
+      return environmentId ? {
+        label: "Annotate changes", icon: "MessageSquare",
+        run: () => openChanges({ threadId: thread.id, environmentId }),
+      } : null;
+    },
+  });
+  app.slots.experimental_appOverlay({ id: "changes", component: ChangesOverlay });
 });
-
-const button = "cursor-pointer rounded-md border border-border bg-card px-2 py-1 text-xs font-medium text-foreground hover:bg-state-hover disabled:cursor-default disabled:opacity-50";
 
 // Markdown Preview bypasses the source renderer. Keep bb's preview (including
 // its links and quote action) and load the Markdown source only on Annotate.
@@ -70,13 +77,23 @@ function ViewerWithAnnotate(viewer: PluginSourceCodeRendererProps | PluginDiffRe
   // Pin the action below bb's file header when a chat link scrolls to a line.
   return <div className={source ? "flex h-full min-h-0 flex-col" : undefined}>
     <div className={source ? "sticky top-9 z-10 shrink-0 max-md:pointer-coarse:top-12" : undefined}>
-      <AnnotateButton load={() => viewer} />
+      <AnnotateButton load={() => viewer} diffPath={source ? undefined : viewer.path} />
     </div>
     <Original />
   </div>;
 }
 
-function AnnotateButton({ load }: { load: () => Viewer | Promise<Viewer> }) {
+function ChangesButton({ path }: { path: string }) {
+  // In a split view the panel's composer identifies its owner. The focused
+  // route can belong to another thread. The renderer supplies no Git target.
+  const { scope } = useComposer();
+  if (scope.kind !== "thread" || !scope.environmentId) return null;
+  const { threadId, environmentId } = scope;
+  return <button type="button" className={button} title="Review this thread’s changes with saved notes"
+    onClick={() => openChanges({ threadId, environmentId, path })}>Annotate changes</button>;
+}
+
+function AnnotateButton({ load, diffPath }: { load: () => Viewer | Promise<Viewer>; diffPath?: string }) {
   const [snapshot, setSnapshot] = useState<Viewer | null>(null);
   async function open() {
     try {
@@ -85,112 +102,26 @@ function AnnotateButton({ load }: { load: () => Viewer | Promise<Viewer> }) {
       showErrorToast({ error, fallbackMessage: "Could not open file for annotation" });
     }
   }
-  return <div className="flex shrink-0 justify-end bg-background px-2 py-1">
-    <button type="button" className={button} onClick={open}>Annotate</button>
+  return <div className="flex shrink-0 flex-wrap justify-end gap-1 bg-background px-2 py-1">
+    <button type="button" className={button} title="Annotate this file until the dialog closes" onClick={open}>Annotate</button>
+    {diffPath !== undefined && <ChangesButton path={diffPath} />}
     {snapshot && <Review viewer={snapshot} close={() => setSnapshot(null)} />}
   </div>;
 }
 
-function showDialog(dialog: HTMLDialogElement | null) {
-  dialog?.showModal();
-}
-
 function Review({ viewer, close }: { viewer: Viewer; close: () => void }) {
   const composer = useComposer();
-  const theme = useCodeTheme();
   const [notes, setNotes] = useState<Note[]>([]);
-  const target = "content" in viewer ? viewer.highlightedLines : null;
-  const [selection, setSelection] = useState<SelectedLineRange | null>(target);
-  const revealTarget = useCallback((node: HTMLElement, _instance: unknown, phase: string) => {
-    if (target && phase === "mount") requestAnimationFrame(() => {
-      node.shadowRoot?.querySelector(`[data-line="${target.start}"]`)?.scrollIntoView({ block: "center" });
-    });
-  }, [target]);
-  const [status, setStatus] = useState("");
-  const diff = useMemo(() => "patch" in viewer ? getSingularPatch(viewer.patch) : undefined, [viewer]);
-  const output = formatNotes(viewer.path, notes);
-
-  const add = useCallback((note: Note | null) => {
-    setSelection(null);
-    if (!note) {
-      setStatus("Choose a range on one side of the diff.");
-      return;
-    }
-    setStatus("");
-    setNotes(current => {
-      const existing = current.find(item => item.start === note.start && item.mark === note.mark);
-      return existing
-        ? current.map(item => item === existing ? { ...note, comment: item.comment } : item)
-        : [...current, note];
-    });
-  }, []);
-
-  const options = {
-    theme: theme.name,
-    themeType: theme.mode,
-    overflow: viewer.overflow,
-    disableFileHeader: true,
-    enableLineSelection: true,
-    enableGutterUtility: true,
-    onLineSelectionStart: setSelection,
-    onLineSelectionChange: setSelection,
-    onPostRender: revealTarget,
-    onGutterUtilityClick: useCallback((range: SelectedLineRange) => add(lineNote(range, diff)), [add, diff]),
-  };
-
-  function editor(note: Note) {
-    return <div className="flex items-start gap-2 border-y border-border bg-card p-2 font-sans text-xs text-foreground">
-      <span className="pt-1 font-mono">{note.start ? location(note).slice(1) : "File"}</span>
-      <textarea autoFocus rows={2} aria-label={`Comment on ${viewer.path}${location(note)}`}
-        className="min-w-0 flex-1 resize-y rounded-md border border-border bg-background p-2 text-sm"
-        placeholder="Add a comment…" value={note.comment}
-        onChange={event => {
-          setStatus("");
-          setNotes(notes.map(item => item === note ? { ...item, comment: event.target.value } : item));
-        }} />
-      <button type="button" className={button} onClick={() => {
-        setStatus("");
-        setNotes(notes.filter(item => item !== note));
-      }}>Remove</button>
-    </div>;
-  }
-
-  const lines = notes.filter(note => note.start > 0);
-  const fileNote = notes.find(note => note.start === 0);
-  const renderAnnotation = ({ metadata }: LineAnnotation<Note>) => editor(metadata);
-  const props = { options, selectedLines: selection, renderAnnotation };
   return <dialog ref={showDialog} onClose={close} aria-label={`Annotate ${viewer.path}`}
     className="m-auto h-[90dvh] w-[94vw] max-w-6xl flex-col overflow-hidden rounded-xl border border-border bg-background p-0 text-foreground shadow-xl backdrop:bg-black/50 open:flex">
-    <header className="flex flex-wrap items-center gap-2 border-b border-border p-3">
-      <strong className="min-w-0 flex-1 truncate font-mono text-sm" title={viewer.path}>{viewer.path}</strong>
-      {!fileNote && <button type="button" className={button}
-        onClick={() => add({ start: 0, end: 0, mark: " ", comment: "" })}>Comment on file</button>}
-      <button type="button" className={button} onClick={close}>Close</button>
-    </header>
-    {fileNote && editor(fileNote)}
-    <div className="min-h-0 flex-1 overflow-auto">
-      {"content" in viewer
-        ? <File {...props} file={{ name: viewer.path, contents: viewer.content }}
-            lineAnnotations={lines.map(metadata => ({ lineNumber: metadata.end, metadata }))} />
-        : diff && <FileDiff {...props} fileDiff={diff} options={{ ...options, diffStyle: viewer.view }}
-            lineAnnotations={lines.map(metadata => ({
-              lineNumber: metadata.end, side: metadata.mark === "-" ? "deletions" : "additions", metadata,
-            }))} />}
-    </div>
+    <Editor viewer={viewer} notes={notes} setNotes={setNotes}
+      actions={<button type="button" className={button} onClick={close}>Close</button>} />
     <footer className="flex flex-wrap items-center gap-2 border-t border-border p-3">
-      <span role="status" className="flex-1 text-xs text-muted-foreground">
-        {status || "Click or drag + in the gutter to comment. Closing clears your notes."}
+      <span className="flex-1 text-xs text-muted-foreground">
+        Click or drag + in the gutter to comment. Closing clears your notes.
       </span>
-      <button type="button" className={button} disabled={!output}
-        onClick={async () => setStatus(await copyToClipboard({ text: output }) ? "Copied." : "Copy failed.")}>
-        Copy to clipboard
-      </button>
-      <button type="button" className="cursor-pointer rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:cursor-default disabled:opacity-50"
-        disabled={!output || composer.scope.kind !== "thread"} onClick={() => {
-          composer.insert(output, { at: "end", block: true });
-          close();
-          composer.focus();
-        }}>Send to composer</button>
+      <ExportButtons output={formatNotes(viewer.path, notes)} close={close}
+        composer={composer.scope.kind === "thread" ? composer : undefined} />
     </footer>
   </dialog>;
 }
