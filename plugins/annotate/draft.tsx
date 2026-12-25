@@ -4,7 +4,7 @@ import { formatNotes } from "./annotations";
 import { button, ExportButtons, showDialog } from "./editor";
 import { reviewDraft, type FileNotes, type ReviewTarget } from "./review";
 
-export type Context = { threadId: string; environmentId: string | null };
+export type Context = { threadId: string; environmentId: string };
 
 // The caller keys the review by context and target.
 export function useDraft({ threadId, environmentId }: Context, target: ReviewTarget) {

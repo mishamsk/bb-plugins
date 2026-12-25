@@ -25,14 +25,16 @@ import { FileBrowser, FileTreeProvider } from "bb-file-tree";
 
 - `FileBrowser` uses bb's `useSdk()` to list, search and refresh the workspace,
   configured additional folders and thread storage. A null `environmentId`
-  browses just thread storage. Changing either ID resets the listing.
+  shows an unavailable message because thread storage needs an environment
+  host. Changing either ID resets the listing.
 - The parent owns selection. Pass the optional `selected` live file target
   or `null`. `onSelect(target, label)` receives an `ExperimentalLiveFileTarget`
   from `@get-bb/plugin-sdk/app` and a root-qualified display path such as
   `Workspace/docs/guide.md`. Use the complete target for identity. The label
   can change when folders change and is only for display.
-- Optional `onRefresh()` runs when the user requests a refresh, so the parent
-  can reload the selected file. Search alone does not invoke it.
+- Optional `onRefresh()` runs when the user requests a refresh. Clear a
+  selected host target before reusing its label, as configured folders can
+  change. Search alone does not invoke it.
 
 ## Supply a list of paths
 

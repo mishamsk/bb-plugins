@@ -13,7 +13,11 @@ export interface FileBrowserProps {
 }
 
 export function FileBrowser(props: FileBrowserProps) {
-  return <Browser key={JSON.stringify([props.threadId, props.environmentId])} {...props} />;
+  const { threadId, environmentId } = props;
+  if (!environmentId) return <p role="status" style={{ padding: 12 }}>
+    Files and thread storage are unavailable because this thread has no environment.
+  </p>;
+  return <Browser key={JSON.stringify([threadId, environmentId])} {...props} environmentId={environmentId} />;
 }
 
 type Listing = Awaited<ReturnType<typeof listFiles>>;
@@ -47,7 +51,7 @@ const styles = `
   }
 `;
 
-function Browser({ threadId, environmentId, selected, onSelect, onRefresh }: FileBrowserProps) {
+function Browser({ threadId, environmentId, selected, onSelect, onRefresh }: FileBrowserProps & { environmentId: string }) {
   const sdk = useSdk();
   const [query, setQuery] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -94,7 +98,7 @@ function Browser({ threadId, environmentId, selected, onSelect, onRefresh }: Fil
         selectedPath={selectedPath} initialExpansion={query ? "open" : "closed"}
         onSelect={path => {
           const target = current.targets.get(path);
-          if (target) onSelect(target, label(path));
+          if (target && !loading) onSelect(target, label(path));
         }} />}
     </div>
     <div role="status">

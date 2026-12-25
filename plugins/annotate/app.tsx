@@ -21,10 +21,13 @@ export default definePluginApp(app => {
   app.slots.experimental_threadAction({
     id: "annotate-changes", title: "Annotate", icon: "MessageSquare",
     group: groups.open, placement: "header",
-    item: ({ thread }) => ({
-      label: "Annotate", icon: "MessageSquare",
-      run: () => openAnnotate({ threadId: thread.id, environmentId: thread.environment?.id ?? null }),
-    }),
+    item: ({ thread }) => {
+      const environmentId = thread.environment?.id;
+      return environmentId ? {
+        label: "Annotate", icon: "MessageSquare",
+        run: () => openAnnotate({ threadId: thread.id, environmentId }),
+      } : null;
+    },
   });
   app.slots.experimental_appOverlay({ id: "changes", component: AnnotateOverlay });
 });

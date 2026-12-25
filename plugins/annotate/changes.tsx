@@ -41,32 +41,26 @@ export function AnnotateOverlay() {
   if (!review) return null;
   return <dialog ref={showDialog} onClose={close} aria-label="Annotate"
     className="m-auto h-[94dvh] max-h-dvh w-[96vw] max-w-[100vw] flex-col overflow-hidden rounded-xl border border-border bg-background p-0 text-foreground shadow-xl backdrop:bg-black/50 open:flex max-md:h-dvh max-md:w-screen max-md:rounded-none">
-    {review.environmentId
-      ? <EnvironmentReview key={JSON.stringify([review.threadId, review.environmentId, review.source?.path])}
-          {...review} environmentId={review.environmentId} />
-      : <Review key={review.threadId} {...review} nonGit />}
+    <Review key={JSON.stringify([review.threadId, review.environmentId, review.source?.path])} {...review} />
   </dialog>;
 }
 
-function EnvironmentReview(props: Request & { environmentId: string }) {
-  const { environment } = useEnvironment(props.environmentId);
-  return <Review {...props} nonGit={environment?.isGitRepo === false} />;
-}
-
-function Review({ threadId, environmentId, source, nonGit }: Request & { nonGit: boolean }) {
+function Review({ threadId, environmentId, source }: Request) {
   const sdk = useSdk();
-  const status = useKeyedQuery({ ...git, method: "status", keys: environmentId && !nonGit ? [environmentId] : [] });
-  const row = environmentId && !nonGit ? status.data?.[environmentId] : undefined;
+  const { environment } = useEnvironment(environmentId);
+  const nonGit = environment?.isGitRepo === false;
+  const status = useKeyedQuery({ ...git, method: "status", keys: nonGit ? [] : [environmentId] });
+  const row = nonGit ? undefined : status.data?.[environmentId];
   const noMainRepo = nonGit || row?.outcome === "not_applicable"
     || (row?.outcome === "unavailable" && row.failure.code === "not_git_repo");
   // Like bb's Changes tab, allow reviews of extra repositories even when
   // the workspace isn't a repo. An expanded patch already establishes this.
   const [extraRepos, setExtraRepos] = useState(false);
   useEffect(() => {
-    if (!environmentId || !noMainRepo || source) return;
+    if (!noMainRepo || source) return;
     const controller = new AbortController();
     const { signal } = controller;
-    async function checkRepos(environmentId: string) {
+    async function checkRepos() {
       try {
         const { repos } = await sdk.environments.experimental_repos({ environmentId, signal });
         if (!signal.aborted) setExtraRepos(repos.length > 0);
@@ -74,7 +68,7 @@ function Review({ threadId, environmentId, source, nonGit }: Request & { nonGit:
         // Repository discovery is optional. Files stays available.
       }
     }
-    void checkRepos(environmentId);
+    void checkRepos();
     return () => controller.abort();
   }, [sdk, environmentId, noMainRepo, source]);
   const [mode, setMode] = useState<"Changes" | "Files">();
@@ -89,7 +83,9 @@ function Review({ threadId, environmentId, source, nonGit }: Request & { nonGit:
   // A keyed query's first render can precede its loading flag. Wait for the
   // status row before opening any review, including the fallback.
   const loading = !noMainRepo && !row && !status.error;
-  const canReview = row?.outcome === "available" || (noMainRepo && extraRepos) || (!!source && !loading);
+  // Git status can fail even when uncommitted changes and saved notes are available.
+  const canReview = !loading && (!!source || (noMainRepo ? extraRepos
+    : row?.outcome === "available" || environment?.isGitRepo === true));
   const changes = canReview && (mode ? mode === "Changes" : !!source || !noMainRepo);
   return <>
     <header className="flex flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
@@ -133,7 +129,7 @@ function Review({ threadId, environmentId, source, nonGit }: Request & { nonGit:
       <button className={button}>Review</button>
       <button type="button" className={button} onClick={() => setEnterSha(false)}>Cancel</button>
     </form>}
-    {loading && mode !== "Files" ? <Message>Finding the comparison…</Message> : changes && environmentId ? <>
+    {loading && mode !== "Files" ? <Message>Finding the comparison…</Message> : changes ? <>
       {!noMainRepo && (status.error || row?.outcome !== "available") &&
         <Warning retry={status.refetch}>Could not refresh the merge base.</Warning>}
       <Comparison key={JSON.stringify(target)} threadId={threadId} environmentId={environmentId}

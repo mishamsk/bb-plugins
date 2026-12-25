@@ -102,12 +102,9 @@ test("Files searches and previews exact targets across roots", async t => {
   await slot.findByText("No matching files.");
   assert.equal(slot.queryByRole("alert"), null);
 
-  stored = [row()];
+  const before = calls.length;
   slot.lifecycle.rerender(React.createElement(tab.component, { threadId: "thread-two", environment: null }));
-  await slot.findByText("1 file");
-  assert.equal(request("threads.storagePaths").query, undefined);
-  await expand(storage);
-  await expand("docs");
-  fireEvent.click(await file(storage));
-  assert.deepEqual(previews().at(-1), { kind: "thread-storage", threadId: "thread-two", path });
+  await slot.findByText(/this thread has no environment/);
+  assert.equal(slot.queryByRole("searchbox"), null);
+  assert.equal(calls.length, before);
 });

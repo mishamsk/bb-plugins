@@ -167,10 +167,10 @@ const nonGit = { outcome: "not_applicable", reason: "non_git_environment", messa
 const storage = "Thread storage · outside workspace";
 const text = content => ({ contentEncoding: "utf8", content });
 
-function openFiles(t, status = nonGit, { environment, clipboard = true } = {}) {
-  const metadata = {};
+function openFiles(t, status = nonGit, { environment, clipboard = true, metadata = {} } = {}) {
   const row = { kind: "file", path: "note.txt", folderPath: null };
   const files = {
+    folder: "/data/Extra",
     Workspace: text("workspace source"), [storage]: text("stored source"), Extra: text("extra source"),
   };
   const slot = renderSlot(app.appOverlays[0], {}, {
@@ -185,7 +185,7 @@ function openFiles(t, status = nonGit, { environment, clipboard = true } = {}) {
     },
     sdk: {
       environments: {
-        paths: () => ({ paths: [row, { ...row, folderPath: "/data/Extra" }] }),
+        paths: () => ({ paths: [row, { ...row, folderPath: files.folder }] }),
         get: () => ({ id: "env", hostId: "machine", projectId: "project" }),
         experimental_repos: () => ({ repos: [] }),
       },
@@ -201,7 +201,7 @@ function openFiles(t, status = nonGit, { environment, clipboard = true } = {}) {
       },
       files: { read: ({ hostId, path, rootPath }) => {
         if (hostId === "store" && path === "/store/note.txt" && rootPath === "/store") return files[storage];
-        if (hostId === "machine" && path === "/data/Extra/note.txt") return files.Extra;
+        if (hostId === "machine" && ["/data/Extra/note.txt", "/other/Extra/note.txt"].includes(path)) return files.Extra;
         throw Error("Wrong target");
       } },
     },
@@ -225,6 +225,10 @@ function openFiles(t, status = nonGit, { environment, clipboard = true } = {}) {
   };
   return { slot, files, select, metadata };
 }
+
+test("Annotate requires a thread environment", () => {
+  assert.equal(app.threadActions[0].item({ thread: { id: scope.threadId, environment: null } }), null);
+});
 
 test("non-Git opens Files, isolates same-name drafts and rechecks the source before export", async t => {
   const { slot, files, select, metadata } = openFiles(t);
@@ -261,17 +265,49 @@ test("Git defaults to Changes and keeps the selected source across mode switches
   const { slot, select, files } = openFiles(t, { outcome: "available", workspace: { mergeBase: null } });
   await slot.findByText("No files changed in this comparison.");
   fireEvent.click(slot.getByText("Files"));
-  await select("Extra");
-  await slot.findByText("Extra/note.txt");
+  await select("Workspace");
+  await slot.findByText("Workspace/note.txt");
   fireEvent.click(slot.getByText("Changes"));
   await slot.findByText("No files changed in this comparison.");
   fireEvent.click(slot.getByText("Files"));
-  await slot.findByText("Extra/note.txt");
-  files.Extra = { contentEncoding: "base64", content: "AA==" };
+  await slot.findByText("Workspace/note.txt");
+  files.Workspace = { contentEncoding: "base64", content: "AA==" };
   await slot.findByText("3 files");
   fireEvent.click(slot.getByLabelText("Refresh files"));
   await slot.findByText(/Choose a UTF-8 text file/);
   assert.equal(slot.queryByText("Comment on file"), null);
+});
+
+test("refresh drops a replaced extra folder even with identical labels and contents", async t => {
+  const { slot, select, files, metadata } = openFiles(t);
+  await select("Extra");
+  fireEvent.click(await slot.findByText("Comment on file"));
+  fireEvent.change(slot.getByLabelText("Comment on Extra/note.txt (file-level)"), { target: { value: "Original" } });
+  files.folder = "/other/Extra";
+  fireEvent.click(slot.getByLabelText("Refresh files"));
+  await slot.findByText("3 files");
+  assert.equal(slot.queryByText("Send to composer"), null);
+  await select("Extra");
+  await slot.findByText("Comment on file");
+  assert.equal(slot.getByText("Send to composer").disabled, true);
+  assert.match(JSON.stringify(metadata), /Original/);
+  assert.deepEqual(slot.inspection.sdkCalls.filter(call => call.method === "files.read").map(call => call.args[0].path),
+    ["/data/Extra/note.txt", "/other/Extra/note.txt"]);
+});
+
+test("failed Git status keeps the uncommitted draft and comparison picker available", async t => {
+  const { slot } = openFiles(t, { outcome: "failed", message: "Status failed" }, {
+    environment: { isGitRepo: true },
+    metadata: { 'review.v1.["env",{"type":"uncommitted"}]': [{
+      path: "old.txt", revision: "previous", notes: [{ start: 0, end: 0, mark: " ", comment: "Saved" }],
+    }] },
+  });
+  assert.match((await slot.findByLabelText("Earlier notes on old.txt")).value, /Saved/);
+  const picker = slot.getByLabelText("Comparison");
+  assert.equal(picker.value, "uncommitted");
+  assert.equal(slot.getByText("Changes").disabled, false);
+  fireEvent.change(picker, { target: { value: "sha" } });
+  assert.ok(slot.getByLabelText("Commit SHA"));
 });
 
 test("known non-Git skips Git RPCs and switching files cancels an in-flight export", async t => {

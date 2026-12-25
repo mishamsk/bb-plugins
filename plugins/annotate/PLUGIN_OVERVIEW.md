@@ -1,4 +1,4 @@
-Choose **Annotate** in a thread header. Git workspaces open **Changes**. Other threads open **Files**. Choose **Comment on file** or click or drag **+** beside a line number.
+Choose **Annotate** in the header of a thread with an environment. Git workspaces open **Changes**. Non-Git workspaces open **Files**. Choose **Comment on file** or click or drag **+** beside a line number.
 
 In **Files**, search the workspace, additional folders and thread storage. Select one text file to review. You can also select line numbers and choose **Comment on selection**. Export and clear apply only to this file. If the source changes, find previous comments in **Earlier notes**.
 

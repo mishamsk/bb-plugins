@@ -6,10 +6,12 @@ preview with your configured file opener. With the tree focused, use the
 arrow keys to navigate and expand folders. Enter or Space opens a file.
 
 - **Workspace** contains files from the current environment's main folder.
-- **Thread storage · outside workspace** contains this thread's files,
-  even when the thread has no environment. An empty root has no children.
+- **Thread storage · outside workspace** contains this thread's files.
+  An empty root has no children.
 - Configured additional folders appear by name when bb returns files from
   them. A parent name or number distinguishes folders with identical names.
+
+All roots require a thread environment, including thread storage. Git is optional.
 
 **Refresh files** repeats the current search or listing. Search expands
 matching paths and keeps known roots visible. If a listing fails, you can

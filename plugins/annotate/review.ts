@@ -54,7 +54,7 @@ const drafts = new Map<string, ReturnType<typeof createDraft>>();
 
 export type ReviewTarget = Target | { type: "file"; id: string };
 
-export function reviewDraft(threads: Metadata, threadId: string, environmentId: string | null, target: ReviewTarget,
+export function reviewDraft(threads: Metadata, threadId: string, environmentId: string, target: ReviewTarget,
   onBackgroundError: (message: string) => void) {
   const key = "review.v1." + JSON.stringify([environmentId, target]);
   const id = JSON.stringify([threadId, key]);

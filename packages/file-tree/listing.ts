@@ -58,7 +58,7 @@ export function sameTarget(a: ExperimentalLiveFileTarget, b: ExperimentalLiveFil
   }
 }
 
-export async function listFiles(sdk: Sdk, threadId: string, environmentId: string | null,
+export async function listFiles(sdk: Sdk, threadId: string, environmentId: string,
   query: string, signal: AbortSignal, known?: Roots) {
   // Both endpoints search beyond their own first 10,000 results.
   const options = { includeFiles: true, includeDirectories: false, limit: 10_000, query: query || undefined, signal };
@@ -68,7 +68,6 @@ export async function listFiles(sdk: Sdk, threadId: string, environmentId: strin
   let truncated = false;
 
   async function loadEnvironment() {
-    if (!environmentId) return;
     const result = await sdk.environments.paths({ ...options, environmentId });
     truncated ||= result.truncated;
     const folders = new Set<string>();
@@ -107,7 +106,7 @@ export async function listFiles(sdk: Sdk, threadId: string, environmentId: strin
   const [environment, thread] = await Promise.allSettled([loadEnvironment(), loadStorage()]);
   const roots: string[] = [];
   if (environment.status === "rejected") errors.push("Could not load workspace files.");
-  else if (environmentId) roots.push(workspace);
+  else roots.push(workspace);
   if (thread.status === "rejected") errors.push("Could not load thread storage.");
   else roots.push(storage);
   for (const root of extras.values()) roots.push(root.label);

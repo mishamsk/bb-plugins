@@ -11,7 +11,7 @@ import { digest, fileId, readSource } from "./source";
 export type Selection = { target: ExperimentalLiveFileTarget; label: string };
 
 export function Files({ selection, onSelect, close, ...context }: Context & {
-  selection?: Selection; onSelect: (selection: Selection) => void; close: () => void;
+  selection?: Selection; onSelect: (selection: Selection | undefined) => void; close: () => void;
 }) {
   const [browse, setBrowse] = useState(false);
   const [generation, refresh] = useState(0);
@@ -22,7 +22,11 @@ export function Files({ selection, onSelect, close, ...context }: Context & {
       {selection && <button type="button" className={button + " mx-2 mt-2 md:hidden"}
         onClick={() => setBrowse(false)}>Back to file</button>}
       <div className="min-h-0 flex-1"><FileTreeProvider value={Pierre}>
-        <FileBrowser {...context} selected={selection?.target} onRefresh={reload}
+        <FileBrowser {...context} selected={selection?.target} onRefresh={() => {
+            // The same label may now point to a different configured folder.
+            if (selection?.target.kind === "host") onSelect(undefined);
+            else reload();
+          }}
           onSelect={(target, label) => {
             onSelect({ target, label });
             reload();

@@ -1,6 +1,6 @@
 Open **Files** in a thread's side panel to browse **Workspace**, configured
-additional folders and **Thread storage · outside workspace**. Thread storage
-is available even without a workspace.
+additional folders and **Thread storage · outside workspace**. The thread
+needs an environment. Git is optional.
 
 Search by path across all folders. Click or tap a file to open it in bb's
 preview, or use the arrow keys and press Enter. **Refresh files** reloads
