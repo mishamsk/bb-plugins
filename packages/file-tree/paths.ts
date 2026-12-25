@@ -1,7 +1,9 @@
 // Keep the SDK's exact relative path. Never trim, decode, or resolve a path
 // supplied by a diff or reinterpret a literal backslash as a folder.
 export function isFilePath(path: string) {
-  return path.length > 0 && !/^(?:[\\/]|[a-z]:[\\/])|[\0\p{Surrogate}]|\/\/|\/$|(?:^|[\\/])\.{1,2}(?:[\\/]|$)/iu.test(path);
+  if (typeof path !== "string" || !path || /[\0\p{Surrogate}]/u.test(path)) return false;
+  if (/^(?:[a-z]:)?[\\/]/i.test(path) || path.endsWith("/") || path.includes("//")) return false;
+  return !/(?:^|[\\/])\.{1,2}(?:[\\/]|$)/.test(path);
 }
 
 export function parents(path: string) {
@@ -28,17 +30,22 @@ export function treePaths(paths: string[]) {
     const name = label(path);
     byPath.set(path, name);
     byLabel.set(name, path);
-    for (const parent of parents(name)) directories.add(parent.slice(0, -1));
+    // Stop at the first known ancestor in a shared directory chain.
+    for (let end = name.lastIndexOf("/"); end >= 0; end = name.lastIndexOf("/", end - 1)) {
+      const directory = name.slice(0, end + 1);
+      if (directories.has(directory)) break;
+      directories.add(directory);
+    }
   }
   // A diff can replace a file with a directory (or vice versa). Pierre
   // requires distinct names, even when the old file is marked deleted.
   for (const [path, name] of byPath) {
-    if (!directories.has(name)) continue;
+    if (!directories.has(name + "/")) continue;
     let alias = name + " (file)";
-    while (directories.has(alias) || byLabel.has(alias)) alias += " (file)";
+    while (directories.has(alias + "/") || byLabel.has(alias)) alias += " (file)";
     byLabel.delete(name);
     byLabel.set(alias, path);
     byPath.set(path, alias);
   }
-  return { byPath, byLabel, paths: [...byLabel.keys()] };
+  return { byPath, byLabel, paths: [...byLabel.keys()], directories };
 }

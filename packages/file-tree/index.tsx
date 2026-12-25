@@ -29,7 +29,7 @@ const theme = {
   "--trees-selected-bg-override": "var(--accent, Highlight)",
   "--trees-selected-fg-override": "var(--accent-foreground, HighlightText)",
   "--trees-focus-ring-color-override": "var(--ring, Highlight)",
-  "--trees-level-gap-override": "10px",
+  "--trees-level-gap-override": "4px",
   "--trees-scrollbar-gutter-override": "0px",
 } as CSSProperties;
 
@@ -41,15 +41,31 @@ export function FileTree({ paths, selectedPath, onSelect, gitStatus, initialExpa
   const { model } = useFileTree({
     paths: files.paths,
     density: "compact",
-    initialExpansion,
+    initialExpansion: "closed",
+    initialExpandedPaths: initialExpansion === "open" ? [...files.directories] : [],
     flattenEmptyDirectories: true,
     flattenedSegmentsTruncation: "keep-last",
+    // Keep the nearest guides and reserve room for the name at any depth.
+    unsafeCSS: `
+      [data-item-section="spacing"] {
+        max-width: 32%;
+        overflow: hidden;
+        justify-content: flex-end;
+      }
+    `,
     getRowAttributes: row => row.kind === "file" ? { "data-bb-file": row.path } : null,
   });
   const previous = useRef(files);
   useLayoutEffect(() => {
     if (previous.current !== files) {
-      model.resetPaths(files.paths, { initialExpandedPaths: model.getExpandedPaths() });
+      // Preserve manual collapses when a review filter or refresh changes the list.
+      const expanded = [...model.getExpandedPaths()];
+      if (initialExpansion === "open") {
+        for (const dir of files.directories) {
+          if (!previous.current.directories.has(dir)) expanded.push(dir);
+        }
+      }
+      model.resetPaths(files.paths, { initialExpandedPaths: expanded });
       previous.current = files;
     }
     const path = selectedPath && files.byPath.get(selectedPath);
@@ -60,7 +76,7 @@ export function FileTree({ paths, selectedPath, onSelect, gitStatus, initialExpa
     } else {
       model.restoreSelection([], null);
     }
-  }, [model, files, selectedPath]);
+  }, [model, files, selectedPath, initialExpansion]);
 
   useLayoutEffect(() => {
     model.setGitStatus(gitStatus?.flatMap(entry => {
