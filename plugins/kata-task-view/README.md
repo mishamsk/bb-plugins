@@ -203,7 +203,9 @@ Reply writes as Resolve does, with these differences:
    parent or caller. It checks the live thread, then verifies the card, round,
    requester, answer, actor and settings again before sending. A missing,
    invalid, archived or changed requester, or a creator that differs from the
-   route, leaves the answer in Kata with a warning.
+   route, leaves the answer in Kata with a warning. Except for a changed
+   requester, a retry cannot help, so once both clears are verified the card
+   offers no delivery retry.
 5. The requester gets `[decision] r:<id> <qualified-ref>`, the quoted answer
    from Kata including notes, and instructions to check the question, current
    round, sole matching answer and any `applied r:<id>` before acting.

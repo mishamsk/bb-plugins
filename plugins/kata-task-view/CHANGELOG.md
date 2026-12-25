@@ -3,9 +3,9 @@
 ## 0.9.0
 
 - **Upgrade note:** the `decisionNotifyThread` and `decisionNotifyProvider` settings are removed. Remove them from the plugin config after installing. Reply now always delivers when writes are on, without a setting to turn it off.
-- Reply delivers the answer and notes once to the thread that created the card, the route recorded in the card's `threadKey` metadata, and only there. There is no receipt, copy or fallback to the owner, a parent, a link or any other thread. When Kata's `author` for the card is a bb thread id, it must equal that route or nothing is sent and the answer stays on the card. An author that is not a thread id (a legacy actor) keeps the recorded route. A missing, invalid or archived creator leaves the answer on the card, as before.
+- Reply delivers the answer and notes once to the thread that created the card, the route recorded in the card's `threadKey` metadata, and only there. There is no receipt, copy or fallback to the owner, a parent, a link or any other thread. When Kata's `author` for the card is a bb thread id, it must equal that route or nothing is sent and the answer stays on the card. An author that is not a thread id (a legacy actor) keeps the recorded route. A missing, invalid or archived creator leaves the answer on the card, as before. In each of these cases, once both clears are verified, the card offers no delivery retry.
 - The reply result no longer includes `receipt` or `receiptQueuedUntil`. Only the requester's own usage limit can delay its message.
-- Reply proofs stored by an earlier version (for an answer posted but not yet delivered or cleared) bind the removed settings, so they may no longer verify. Check such cards and their threads by hand and finish them in Kata.
+- Reply proofs stored by an earlier version (for an answer posted but not yet delivered or cleared) bind the removed settings, so they may no longer verify. Check such cards and their threads by hand and finish them in Kata. Answers that Reply posted under 0.8 with delivery off, whose flag or message is not yet cleared, can no longer be finished from the page. Clear them in Kata by hand.
 
 ## 0.8.0
 

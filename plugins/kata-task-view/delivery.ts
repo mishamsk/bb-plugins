@@ -260,8 +260,20 @@ export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteR
   const short = ref.slice(ref.indexOf("#") + 1);
   const id = `${short}.r${round}`;
   const skipped = (reason: string): WriteResult => ({ ...result, notified: "failed", message: `${result.message} ${reason}` });
-  if (!requester || !THREAD_ID.test(requester)) return skipped("No valid requester on the card. The answer stays in Kata.");
-  if (creatorDiffers(route.show.issue, requester)) return skipped("The card's creator and route differ. Nothing was sent. The answer stays in Kata.");
+  // A skip that a retry cannot change leaves the answer on the card. Once a fresh read verifies
+  // both clears, retire the guard so the card offers no delivery recovery. While a clear is left,
+  // keep it for Finish, which reaches this skip again. A possibly dispatched send keeps it too.
+  const undeliverable = async (reason: string): Promise<WriteResult> => {
+    try {
+      const show = await kata.show(ref);
+      const record = uid && show.issue.uid === uid ? await submission(route.kv, show, config) : null;
+      if (record?.cleared && !record.saved.pending) await removeGuard(route.kv, record.key);
+    } catch { /* The guard stays. The answer is on the card either way. */ }
+    route.invalidate();
+    return skipped(reason);
+  };
+  if (!requester || !THREAD_ID.test(requester)) return await undeliverable("No valid requester on the card. The answer stays in Kata.");
+  if (creatorDiffers(route.show.issue, requester)) return await undeliverable("The card's creator and route differ. Nothing was sent. The answer stays in Kata.");
   if (result.wroteAs || !route.expected) return skipped("Check the answer and its author in Kata. Nothing was sent.");
   const stale = "The card, requester or settings changed. Nothing was sent.";
   const already = (): WriteResult => ({ ...result, message: `${result.message} Already routed or applied. Nothing resent.` });
@@ -273,7 +285,7 @@ export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteR
   try {
     if (!await route.current()) return skipped(stale);
     const thread = await liveThread(sdk, requester);
-    if (!thread) return skipped("The requester is missing or archived. The answer stays in Kata.");
+    if (!thread) return await undeliverable("The requester is missing or archived. The answer stays in Kata.");
     const target = await requesterTarget(sdk, thread);
     provider = thread.providerId;
     sendAt = await schedule(sdk, target);

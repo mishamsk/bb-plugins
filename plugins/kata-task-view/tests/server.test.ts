@@ -997,11 +997,12 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply to th
   }
   archived = false;
   // Kata's author is the verified creator. When it is a thread other than the card's route,
-  // neither thread gets anything and the answer stays on the card.
+  // neither thread gets anything and the answer stays on the card, with no delivery to retry.
   reflag(revision, "1", { author: "thr_creator9" });
   const differs = await reply({ requestId: "req-creator1", revision: revision++, scope: await live() });
-  assert.deepEqual([differs.status, differs.posted, differs.notified, (await detailOf("plans#d1")).decision!.answered],
-    ["ok", "yes", "failed", true]);
+  const settled = (await detailOf("plans#d1")).decision!;
+  assert.deepEqual([differs.status, differs.posted, differs.notified, settled.answered, settled.recovery],
+    ["ok", "yes", "failed", true, undefined]);
   assert.match(differs.message, /creator and route differ/);
   assert.equal(attempts.length, beforeRaces);
 
