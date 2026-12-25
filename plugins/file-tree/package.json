@@ -1,0 +1,50 @@
+{
+  "name": "bb-plugin-file-tree",
+  "version": "0.1.0",
+  "type": "module",
+  "keywords": [
+    "bb-plugin"
+  ],
+  "engines": {
+    "bb": ">=0.52",
+    "bbPluginSdk": ">=0.6.255"
+  },
+  "bb": {
+    "name": "Files",
+    "description": "Browse files in the current thread’s environment and open them in bb.",
+    "branding": {
+      "icon": "FolderOpen"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "bbMarketplace": {
+    "category": "thread-content"
+  },
+  "dependencies": {
+    "@pierre/trees": "1.5.0",
+    "bb-file-tree": "file:../../packages/file-tree"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
+    "@testing-library/react": "^16.3.3",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "better-sqlite3": "^13.0.3",
+    "cron-parser": "^5.5.0",
+    "hono": "^4.11.9",
+    "jsdom": "^27.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.16",
+    "typescript": "^5.7.0"
+  },
+  "license": "MIT",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --preserve-symlinks --import tsx --test tests/*.test.mjs ../../packages/file-tree/paths.test.mjs",
+    "build": "bb plugin build"
+  }
+}

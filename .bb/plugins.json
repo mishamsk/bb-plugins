@@ -7,6 +7,7 @@
     { "name": "mission-control", "source": "./plugins/mission-control" },
     { "name": "kata-task-view", "source": "./plugins/kata-task-view" },
     { "name": "disk-sweep", "source": "./plugins/disk-sweep" },
+    { "name": "file-tree", "source": "./plugins/file-tree" },
     { "name": "annotate", "source": "./plugins/annotate" }
   ]
 }
