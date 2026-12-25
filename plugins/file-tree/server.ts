@@ -1,2 +1,2 @@
-// The Files tab uses bb's environment and navigation APIs in the client.
+// The Files tab uses bb's listing and navigation APIs in the client.
 export default function plugin() {}

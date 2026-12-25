@@ -1,13 +1,40 @@
 # bb-file-tree
 
-A virtualized Pierre tree for relative file paths. Give the parent a height
-and set `min-height: 0` when it is a flex child. The tree fills that space.
+A virtualized Pierre tree and a file browser for bb plugins. Give the parent
+a height and set `min-height: 0` when it is a flex child. Both components fill
+that space.
 
 Add `"bb-file-tree": "file:../../packages/file-tree"` and
 `"@pierre/trees": "1.5.0"` to the consuming plugin's `dependencies`. Use
 `"preserveSymlinks": true` in its TypeScript compiler options, then run
 `npm install --include=dev` in the plugin. bb follows the symlink when it
 bundles source, so the plugin imports Pierre and provides it to the tree.
+
+## Browse the current thread
+
+```tsx
+import * as Pierre from "@pierre/trees/react";
+import { FileBrowser, FileTreeProvider } from "bb-file-tree";
+
+<FileTreeProvider value={Pierre}>
+  <FileBrowser threadId={threadId} environmentId={environment?.id ?? null}
+    selected={current} onSelect={(target, label) => open(target, label)}
+    onRefresh={reloadCurrentFile} />
+</FileTreeProvider>
+```
+
+- `FileBrowser` uses bb's `useSdk()` to list, search and refresh the workspace,
+  configured additional folders and thread storage. A null `environmentId`
+  browses just thread storage. Changing either ID resets the listing.
+- The parent owns selection. Pass the optional `selected` live file target
+  or `null`. `onSelect(target, label)` receives an `ExperimentalLiveFileTarget`
+  from `@get-bb/plugin-sdk/app` and a root-qualified display path such as
+  `Workspace/docs/guide.md`. Use the complete target for identity. The label
+  can change when folders change and is only for display.
+- Optional `onRefresh()` runs when the user requests a refresh, so the parent
+  can reload the selected file. Search alone does not invoke it.
+
+## Supply a list of paths
 
 ```tsx
 import * as Pierre from "@pierre/trees/react";

@@ -16,7 +16,7 @@ export function parents(path: string) {
 
 // Escape invisible controls and direction overrides in labels only. Escaping
 // the escape character keeps e.g. a literal "\u000a" distinct from a newline.
-function label(path: string) {
+export function label(path: string) {
   return path.replace(/[\\\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, c =>
     c === "\\" ? "\\\\" : "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 }

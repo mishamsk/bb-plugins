@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-file-tree",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "keywords": [
     "bb-plugin"
@@ -11,7 +11,7 @@
   },
   "bb": {
     "name": "Files",
-    "description": "Browse files in the current thread’s environment and open them in bb.",
+    "description": "Browse and preview files from the workspace, additional folders and thread storage.",
     "branding": {
       "icon": "FolderOpen"
     },
