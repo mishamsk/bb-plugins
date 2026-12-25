@@ -33,8 +33,8 @@ const file = z.object({
 export type ChangedFile = z.infer<typeof file>;
 const patch = z.object({ path, patch: z.string(), truncated: z.boolean() });
 const available = z.object({ outcome: z.literal("available") });
-const unavailable = z.object({ outcome: z.literal("unavailable"), failure: z.object({ message: z.string() }) });
-const notApplicable = z.object({ outcome: z.literal("not_applicable"), message: z.string() });
+const unavailable = z.object({ outcome: z.literal("unavailable"), failure: z.object({ code: z.string(), message: z.string() }) });
+const notApplicable = z.object({ outcome: z.literal("not_applicable"), reason: z.literal("non_git_environment"), message: z.string() });
 const ok = z.object({ ok: z.literal(true) });
 
 export const git = {

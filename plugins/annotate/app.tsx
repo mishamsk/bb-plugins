@@ -11,24 +11,22 @@ import {
 import { createContext, useContext, useState } from "react";
 import { formatNotes, type Note } from "./annotations";
 import { button, Editor, ExportButtons, showDialog, type Viewer } from "./editor";
-import { ChangesOverlay, openChanges } from "./changes";
+import { AnnotateOverlay, openAnnotate } from "./changes";
+import { readSource } from "./source";
 
 export default definePluginApp(app => {
   app.slots.experimental_sourceCodeRenderer({ id: "source", title: "Annotate", component: ViewerWithAnnotate });
   app.slots.experimental_diffRenderer({ id: "diff", title: "Annotate", component: ViewerWithAnnotate });
   app.slots.fileOpener({ id: "markdown", title: "Annotate", extensions: ["md", "markdown"], component: MarkdownOpener });
   app.slots.experimental_threadAction({
-    id: "annotate-changes", title: "Annotate changes", icon: "MessageSquare",
+    id: "annotate-changes", title: "Annotate", icon: "MessageSquare",
     group: groups.open, placement: "header",
-    item: ({ thread }) => {
-      const environmentId = thread.environment?.id;
-      return environmentId ? {
-        label: "Annotate changes", icon: "MessageSquare",
-        run: () => openChanges({ threadId: thread.id, environmentId }),
-      } : null;
-    },
+    item: ({ thread }) => ({
+      label: "Annotate", icon: "MessageSquare",
+      run: () => openAnnotate({ threadId: thread.id, environmentId: thread.environment?.id ?? null }),
+    }),
   });
-  app.slots.experimental_appOverlay({ id: "changes", component: ChangesOverlay });
+  app.slots.experimental_appOverlay({ id: "changes", component: AnnotateOverlay });
 });
 
 // Markdown Preview bypasses the source renderer. Keep bb's preview (including
@@ -48,9 +46,7 @@ function MarkdownOpener({ path, source, experimental_lineRange: range, Original 
     }
     if (kind === "host") return sdk.files.read({ hostId, path });
     if (kind === "thread-storage" && threadId) {
-      const storage = await sdk.threads.storageLocation({ threadId });
-      const rootPath = storage.storageRootPath;
-      return sdk.files.read({ hostId: storage.hostId, rootPath, path: `${rootPath}/${path}` });
+      return readSource(sdk, { kind, threadId, path });
     }
     throw new Error("File location unavailable");
   }
@@ -90,7 +86,7 @@ function ChangesButton({ path, patch }: Pick<PluginDiffRendererProps, "path" | "
   if (scope.kind !== "thread" || !scope.environmentId) return null;
   const { threadId, environmentId } = scope;
   return <button type="button" className={button} title="Review this thread’s changes with saved notes"
-    onClick={() => openChanges({ threadId, environmentId, source: { path, patch } })}>Annotate changes</button>;
+    onClick={() => openAnnotate({ threadId, environmentId, source: { path, patch } })}>Annotate changes</button>;
 }
 
 function AnnotateButton({ load, diff }: { load: () => Viewer | Promise<Viewer>; diff?: PluginDiffRendererProps }) {

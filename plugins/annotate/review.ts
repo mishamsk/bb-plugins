@@ -52,7 +52,9 @@ const limit = "Notes exceed the thread’s 256 KiB limit. Copy or shorten them b
 // shares the writer, including edits made while an older write is in flight.
 const drafts = new Map<string, ReturnType<typeof createDraft>>();
 
-export function reviewDraft(threads: Metadata, threadId: string, environmentId: string, target: Target,
+export type ReviewTarget = Target | { type: "file"; id: string };
+
+export function reviewDraft(threads: Metadata, threadId: string, environmentId: string | null, target: ReviewTarget,
   onBackgroundError: (message: string) => void) {
   const key = "review.v1." + JSON.stringify([environmentId, target]);
   const id = JSON.stringify([threadId, key]);

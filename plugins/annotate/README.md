@@ -1,24 +1,33 @@
 # Annotate
 
-Review Changes across files or annotate one file in bb. Export comments as [revdiff Markdown](https://github.com/umputun/revdiff#output-format). You don't need the revdiff CLI.
+Choose **Annotate** in the thread header or thread menu to save notes in bb. Git workspaces open **Changes**. Other threads open **Files**. Export comments as [revdiff Markdown](https://github.com/umputun/revdiff#output-format). You don't need the revdiff CLI.
+
+## Review one file in Files
+
+1. Choose **Files** and search or expand **Workspace**, a configured additional folder or **Thread storage · outside workspace**. Without an environment you can still browse thread storage.
+2. Choose a UTF-8 text file to open its full source. On narrow screens use **Browse** to switch files. **Refresh files** reloads the tree and the open file.
+3. Choose **Comment on file**, click or drag **+** in the gutter, or select line numbers and choose **Comment on selection**. On touch screens, tap a line number or drag across several.
+4. **Copy to clipboard** and **Send to composer** include only the open file's current notes. The heading includes the root name. Annotate checks the content again before export. If the file changed, review the new source and recover previous comments under **Earlier notes**. If clipboard access fails, select and copy the text manually.
+
+**Clear all** asks for confirmation and clears just this file, including earlier revisions. Other files and Changes reviews stay intact. Files has no Viewed marks.
 
 ## Review Changes
 
-1. Choose **Annotate changes** in the thread header (in the thread menu on narrow screens). You can also expand a patch in **Changes** and click **Annotate changes** beside **Annotate**. If several repositories have the same path, Annotate matches the patch or asks you to select the file. The tree shows parent folders as **↑**. Notes and exports keep bb’s original paths.
+1. Choose **Changes** in Annotate, or expand a patch in bb’s **Changes** and click **Annotate changes** beside **Annotate**. If several repositories have the same path, Annotate matches the patch or asks you to select the file. The tree shows parent folders as **↑**. Notes and exports keep bb’s original paths.
 2. Check **Comparison**. bb keeps the Changes tab's selection private. The review opens **All changes** against the environment's merge base, or **Uncommitted changes** if there is no usable base. Choose uncommitted, committed branch changes, a listed commit, or enter a commit SHA. The review includes whitespace changes.
-3. Select a path in the [shared Pierre tree](../../packages/file-tree). On narrow screens use **Files** to switch files. **Viewed** marks or unmarks that revision in bb. Opening a file leaves its mark alone. **Show viewed** reveals files hidden by the default filter.
+3. Select a path in the [shared Pierre tree](../../packages/file-tree). On narrow screens use **Browse** to switch files. **Viewed** marks or unmarks that revision in bb. Opening a file leaves its mark alone. **Show viewed** reveals files hidden by the default filter.
 4. Click **+** beside a line number or drag it across a range on one side. **Comment on file** adds one file-level note, including for binary, unavailable or truncated patches. Edit any comment in place or choose **Remove**. Empty comments are skipped.
 5. **Copy to clipboard** copies all current notes in path order, including notes on hidden files. **Send to composer** appends the same text to this thread's draft and closes the review. You decide when to submit. This action needs the matching thread composer on screen.
 
-### Saving and clearing
+## Saving and clearing
 
-Closing or exporting keeps your review. Annotate saves notes in bb thread plugin metadata, scoped to the environment, comparison and file revision. Patches stay out of metadata. Saved comments follow the thread's access rules. Avoid secrets.
+Closing or exporting keeps your review. Annotate saves notes in bb thread plugin metadata, scoped to the environment and either a Git comparison or a single file. Files identifies the file by its source and path and the revision by a hash of its content. Source text and patches stay out of metadata. Saved comments follow the thread's access rules. Avoid secrets.
 
-If a file changes or disappears, open **Earlier notes** to copy comments from that revision. Those comments stay separate from the current patch and export. **Clear all** asks for confirmation and removes the selected comparison's notes, including earlier revisions and hidden files. Other comparisons and bb Viewed marks stay intact.
+In Changes, if a file changes or disappears, open **Earlier notes** to copy comments from that revision. Those comments stay separate from the current patch and export. **Clear all** asks for confirmation and removes the selected comparison's notes, including earlier revisions and hidden files. Other comparisons and bb Viewed marks stay intact.
 
-The thread has a 256 KiB limit for Annotate metadata across comparisons. If saving fails, retry or copy the notes before reloading or leaving the window. Shorten comments or clear an unneeded comparison to free space. Edit a review in one window at a time. Concurrent saves to the same comparison can overwrite one another.
+The thread has a 256 KiB limit for Annotate metadata across both modes. If saving fails, retry or copy the notes before reloading or leaving the window. Shorten comments or clear an unneeded review to free space. Edit a review in one window at a time. Concurrent saves to the same review can overwrite one another.
 
-## Annotate one file
+## Temporary file and patch reviews
 
 Open a file link in chat and click **Annotate** below the file path or above **Preview / Raw** for Markdown. For a single patch, expand the file in **Changes** and click **Annotate**. Use the same comment and export controls. This dialog is temporary. Closing it discards its notes.
 

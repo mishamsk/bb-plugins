@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-annotate",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "author": "mishamsk",
   "license": "MIT",
@@ -16,7 +16,7 @@
   },
   "bb": {
     "name": "Annotate",
-    "description": "Review Changes across files or annotate one file inline. Export notes to your thread draft or clipboard in revdiff format.",
+    "description": "Save notes across Git changes or on one text file, with or without Git. Export notes to your thread draft or clipboard in revdiff format.",
     "branding": { "icon": "MessageSquare" },
     "server": "./server.ts",
     "app": "./app.tsx"
@@ -30,6 +30,7 @@
     "build": "bb plugin build"
   },
   "dependencies": {
+    "@noble/hashes": "^2.5.1",
     "@pierre/trees": "1.5.0",
     "bb-file-tree": "file:../../packages/file-tree",
     "zod": "^4.6.7"

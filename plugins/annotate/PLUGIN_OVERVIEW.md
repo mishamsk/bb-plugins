@@ -1,5 +1,11 @@
-Choose **Annotate changes** in a thread header or above an expanded patch. Check the comparison, pick a file, then click or drag **+** beside a line number or choose **Comment on file**. Viewed files are hidden until you turn on **Show viewed**.
+Choose **Annotate** in a thread header. Git workspaces open **Changes**. Other threads open **Files**. Choose **Comment on file** or click or drag **+** beside a line number.
 
-Notes save with the thread. **Send to composer** appends all current comments to the draft in revdiff format, including comments on hidden files. **Copy to clipboard** leaves the review open. **Clear all** clears just that comparison after confirmation.
+In **Files**, search the workspace, additional folders and thread storage. Select one text file to review. You can also select line numbers and choose **Comment on selection**. Export and clear apply only to this file. If the source changes, find previous comments in **Earlier notes**.
 
-For a temporary review of one file or patch, use **Annotate**. Closing that dialog discards its notes.
+In **Changes**, check the comparison and pick a file. Viewed files are hidden until you turn on **Show viewed**. You can also start here with **Annotate changes** above an expanded patch.
+
+In a Changes review, export includes comments on hidden files. **Clear all** clears just that comparison after confirmation.
+
+Both modes save notes with the thread. **Send to composer** appends comments to the draft in revdiff format. **Copy to clipboard** leaves the review open.
+
+For a temporary review, use **Annotate** on a file preview or patch. Closing that dialog discards its notes.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Open **Annotate** from the thread header. Start in **Changes** for Git workspaces or **Files** without Git.
+- Browse the workspace, additional folders and thread storage in the shared Files tree. Annotate one text file at a time, with autosave, earlier revisions and file-specific clear and export.
+- Recheck the source before export, comment on selected lines on touch screens and copy manually when clipboard access fails.
+
 ## 0.2.0
 
 - Open **Annotate changes** from the thread header or an expanded diff. Browse one comparison in the shared Pierre tree, reveal Viewed files, and update their marks in bb.

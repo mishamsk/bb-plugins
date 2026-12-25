@@ -1,21 +1,22 @@
 import {
-  experimental_showErrorToast as showErrorToast,
   experimental_useRpcKeyedQuery as useKeyedQuery,
   experimental_useRpcMutation as useMutation,
   experimental_useRpcQuery as useQuery,
-  useComposers,
+  experimental_useEnvironment as useEnvironment,
   useSdk,
 } from "@get-bb/plugin-sdk/app";
 import type { GitStatusEntry } from "@pierre/trees";
 import * as Pierre from "@pierre/trees/react";
 import { FileTree, FileTreeProvider } from "bb-file-tree";
-import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { formatNotes, type Note } from "./annotations";
-import { button, Editor, ExportButtons, showDialog } from "./editor";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { Note } from "./annotations";
+import { button, Editor, showDialog } from "./editor";
 import { comparison, git, matchingPaths, patchKey, treePath, type ChangedFile, type ChangeSet, type Target } from "./git";
-import { collectReview, reviewDraft, type FileNotes } from "./review";
+import { collectReview } from "./review";
+import { EarlierNotes, Message, ReviewFooter, useDraft, Warning, type Context } from "./draft";
+import { Files, type Selection } from "./files";
 
-type Request = { threadId: string; environmentId: string; source?: { path: string; patch: string } };
+type Request = Context & { source?: { path: string; patch: string } };
 type Scope = { environmentId: string; target: Target };
 
 // The overlay outlives any expanded patch, even when bb collapses a Viewed file.
@@ -26,27 +27,59 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
-export function openChanges(next: Request | null) {
+export function openAnnotate(next: Request | null) {
   request = next;
   for (const listener of listeners) listener();
 }
 
 function close() {
-  openChanges(null);
+  openAnnotate(null);
 }
 
-export function ChangesOverlay() {
+export function AnnotateOverlay() {
   const review = useSyncExternalStore(subscribe, () => request);
   if (!review) return null;
-  return <dialog ref={showDialog} onClose={close} aria-label="Annotate changes"
+  return <dialog ref={showDialog} onClose={close} aria-label="Annotate"
     className="m-auto h-[94dvh] max-h-dvh w-[96vw] max-w-[100vw] flex-col overflow-hidden rounded-xl border border-border bg-background p-0 text-foreground shadow-xl backdrop:bg-black/50 open:flex max-md:h-dvh max-md:w-screen max-md:rounded-none">
-    <Changes key={JSON.stringify([review.threadId, review.environmentId, review.source?.path])} {...review} />
+    {review.environmentId
+      ? <EnvironmentReview key={JSON.stringify([review.threadId, review.environmentId, review.source?.path])}
+          {...review} environmentId={review.environmentId} />
+      : <Review key={review.threadId} {...review} nonGit />}
   </dialog>;
 }
 
-function Changes({ threadId, environmentId, source }: Request) {
-  const status = useKeyedQuery({ ...git, method: "status", keys: [environmentId] });
-  const row = status.data?.[environmentId];
+function EnvironmentReview(props: Request & { environmentId: string }) {
+  const { environment } = useEnvironment(props.environmentId);
+  return <Review {...props} nonGit={environment?.isGitRepo === false} />;
+}
+
+function Review({ threadId, environmentId, source, nonGit }: Request & { nonGit: boolean }) {
+  const sdk = useSdk();
+  const status = useKeyedQuery({ ...git, method: "status", keys: environmentId && !nonGit ? [environmentId] : [] });
+  const row = environmentId && !nonGit ? status.data?.[environmentId] : undefined;
+  const noMainRepo = nonGit || row?.outcome === "not_applicable"
+    || (row?.outcome === "unavailable" && row.failure.code === "not_git_repo");
+  // Like bb's Changes tab, allow reviews of extra repositories even when
+  // the workspace isn't a repo. An expanded patch already establishes this.
+  const [extraRepos, setExtraRepos] = useState(false);
+  useEffect(() => {
+    if (!environmentId || !noMainRepo || source) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function checkRepos(environmentId: string) {
+      try {
+        const { repos } = await sdk.environments.experimental_repos({ environmentId, signal });
+        if (!signal.aborted) setExtraRepos(repos.length > 0);
+      } catch {
+        // Repository discovery is optional. Files stays available.
+      }
+    }
+    void checkRepos(environmentId);
+    return () => controller.abort();
+  }, [sdk, environmentId, noMainRepo, source]);
+  const [mode, setMode] = useState<"Changes" | "Files">();
+  const [selection, selectFile] = useState<Selection>();
+  const [selected, select] = useState<string>();
   const base = row?.outcome === "available" ? row.workspace.mergeBase : null;
   const [choice, choose] = useState("all");
   const [enterSha, setEnterSha] = useState(false);
@@ -55,15 +88,25 @@ function Changes({ threadId, environmentId, source }: Request) {
   const value = target.type === "commit" ? target.sha : target.type;
   // A keyed query's first render can precede its loading flag. Wait for the
   // status row before opening any review, including the fallback.
-  const loading = !row && !status.error;
+  const loading = !noMainRepo && !row && !status.error;
+  const canReview = row?.outcome === "available" || (noMainRepo && extraRepos) || (!!source && !loading);
+  const changes = canReview && (mode ? mode === "Changes" : !!source || !noMainRepo);
   return <>
     <header className="flex flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
-      <h2 className="text-sm font-semibold">Annotate changes</h2>
-      {!loading && <select aria-label="Comparison" className={button + " min-w-0 max-w-[50vw] max-sm:order-last max-sm:w-full max-sm:max-w-full"}
+      <h2 className="text-sm font-semibold max-sm:hidden">Annotate</h2>
+      <div role="group" aria-label="Review mode" className="flex gap-1">
+        {(["Changes", "Files"] as const).map(name => <button key={name} type="button"
+          className={button + " aria-pressed:bg-primary aria-pressed:text-primary-foreground"}
+          aria-pressed={name === "Changes" ? changes : !changes && (!loading || mode === "Files")}
+          disabled={name === "Changes" && !canReview} onClick={() => setMode(name)}>{name}</button>)}
+      </div>
+      {!loading && !canReview && !noMainRepo &&
+        <button type="button" className={button} onClick={status.refetch}>Retry Git</button>}
+      {changes && <select aria-label="Comparison" className={button + " min-w-0 max-w-[50vw] max-sm:order-last max-sm:w-full max-sm:max-w-full"}
         value={value} onChange={event => {
           const next = event.target.value;
           setEnterSha(next === "sha");
-          if (next !== "sha") choose(next);
+          if (next !== "sha") { choose(next); select(undefined); }
         }}>
         {base?.baseRef && <>
           <option value="all">All changes · vs {base.mergeBaseBranch}</option>
@@ -77,11 +120,12 @@ function Changes({ threadId, environmentId, source }: Request) {
       </select>}
       <button type="button" className={button + " ml-auto"} onClick={close}>Close</button>
     </header>
-    {enterSha && <form className="flex items-center gap-2 border-b border-border px-3 py-2" onSubmit={event => {
+    {changes && enterSha && <form className="flex items-center gap-2 border-b border-border px-3 py-2" onSubmit={event => {
       event.preventDefault();
       const sha = String(new FormData(event.currentTarget).get("sha")).toLowerCase();
       const matches = commits.filter(commit => commit.sha.startsWith(sha));
       choose(matches.length === 1 ? matches[0].sha : sha);
+      select(undefined);
       setEnterSha(false);
     }}>
       <input autoFocus required name="sha" aria-label="Commit SHA" pattern="[0-9a-fA-F]{4,40}" placeholder="Commit SHA"
@@ -89,24 +133,14 @@ function Changes({ threadId, environmentId, source }: Request) {
       <button className={button}>Review</button>
       <button type="button" className={button} onClick={() => setEnterSha(false)}>Cancel</button>
     </form>}
-    {loading ? <Message>Finding the comparison…</Message> : <>
-      {(!row || row.outcome !== "available" || status.error) &&
+    {loading && mode !== "Files" ? <Message>Finding the comparison…</Message> : changes && environmentId ? <>
+      {!noMainRepo && (status.error || row?.outcome !== "available") &&
         <Warning retry={status.refetch}>Could not refresh the merge base.</Warning>}
       <Comparison key={JSON.stringify(target)} threadId={threadId} environmentId={environmentId}
-        target={target} source={source} />
-    </>}
+        target={target} source={source} selected={selected} select={select} />
+    </> : <Files threadId={threadId} environmentId={environmentId} selection={selection}
+      onSelect={next => { setMode("Files"); selectFile(next); }} close={close} />}
   </>;
-}
-
-function Warning({ children, retry }: { children: ReactNode; retry?: () => void }) {
-  return <div role="alert" className="flex items-center gap-2 border-b border-border bg-muted px-3 py-1.5 text-xs">
-    <span className="min-w-0 flex-1 break-words">{children}</span>
-    {retry && <button type="button" className={button} onClick={retry}>Retry</button>}
-  </div>;
-}
-
-function Message({ children }: { children: ReactNode }) {
-  return <div role="status" className="m-auto p-4 text-center text-sm text-muted-foreground">{children}</div>;
 }
 
 // bb's renderer receives the name inside the patch, without the repository
@@ -142,11 +176,10 @@ function useOpeningPath(scope: Scope, data: ChangeSet | null, source: Request["s
   return match;
 }
 
-function Comparison({ threadId, environmentId, target, source }: Request & Scope) {
-  const sdk = useSdk();
-  const [draft] = useState(() => reviewDraft(sdk.threads, threadId, environmentId, target,
-    message => showErrorToast({ error: new Error(message), fallbackMessage: message })));
-  const { entries, saving, error } = useSyncExternalStore(draft.subscribe, draft.snapshot);
+function Comparison({ threadId, environmentId, target, source, selected, select }: Request & Scope & {
+  selected?: string; select: (path: string) => void;
+}) {
+  const { draft, entries, error } = useDraft({ threadId, environmentId }, target);
   const scope = { environmentId, target };
   const changes = useQuery({ ...git, method: "files", input: { ...scope, ignoreWhitespace: false } });
   const viewed = useQuery({ ...git, method: "viewed", input: scope });
@@ -155,11 +188,6 @@ function Comparison({ threadId, environmentId, target, source }: Request & Scope
   const [viewError, setViewError] = useState(false);
   const [reveal, setReveal] = useState(false);
   const [browse, setBrowse] = useState(false);
-  const [selected, select] = useState<string>();
-  const [confirm, setConfirm] = useState(false);
-  const composer = useComposers().find(({ scope }) => scope.kind === "thread"
-    && scope.threadId === threadId && scope.environmentId === environmentId);
-
   const result = changes.data;
   const data = result?.outcome === "available" ? result : null;
   const files = data?.files;
@@ -207,7 +235,7 @@ function Comparison({ threadId, environmentId, target, source }: Request & Scope
     {older.length > 0 && <EarlierNotes entries={older} />}
     {data && <div className="flex flex-wrap items-center gap-3 border-b border-border px-3 py-1.5 text-xs">
       <button type="button" aria-expanded={browse || !file} disabled={!file} className={button + " md:hidden"}
-        onClick={() => setBrowse(!browse)}>{browse ? "Back to diff" : `Files (${visible.length})`}</button>
+        onClick={() => setBrowse(!browse)}>{browse ? "Back to diff" : `Browse (${visible.length})`}</button>
       <strong className="max-md:hidden">{visible.length} of {total} files</strong>
       <label className="flex cursor-pointer items-center gap-1.5">
         <input type="checkbox" className="size-4" checked={reveal} onChange={event => setReveal(event.target.checked)} />
@@ -237,26 +265,8 @@ function Comparison({ threadId, environmentId, target, source }: Request & Scope
         </section>}
       </> : <Message>{total ? "All files are viewed. Turn on Show viewed to see them." : "No files changed in this comparison."}</Message>}
     </div>
-    <footer className="flex flex-wrap items-center gap-2 border-t border-border bg-card px-3 py-2 text-xs">
-      <span role="status" className="mr-auto text-muted-foreground">{count} {count === 1 ? "note" : "notes"} · {error ? "Unsaved" : saving ? "Saving…" : entries.length ? "Saved" : "Autosave on"}</span>
-      <button type="button" className={button} disabled={!entries.length} onClick={() => setConfirm(true)}>Clear all</button>
-      <ExportButtons output={output} composer={composer} close={close} />
-    </footer>
-    {confirm && <dialog ref={showDialog} onClose={event => {
-      event.stopPropagation();
-      setConfirm(false);
-    }} aria-label="Clear all notes"
-      className="m-auto max-w-sm rounded-xl border border-border bg-background p-4 text-sm text-foreground shadow-xl backdrop:bg-black/50">
-      <strong>Clear all notes in this comparison?</strong>
-      <p className="my-3">This includes hidden files and earlier revisions. Viewed marks and other comparisons stay unchanged.</p>
-      <div className="flex justify-end gap-2">
-        <button type="button" autoFocus className={button} onClick={() => setConfirm(false)}>Cancel</button>
-        <button type="button" className={button + " text-destructive"} onClick={() => {
-          setConfirm(false);
-          draft.clear();
-        }}>Clear all</button>
-      </div>
-    </dialog>}
+    <ReviewFooter threadId={threadId} environmentId={environmentId} draft={draft}
+      count={count} output={output} close={close} />
   </>;
 }
 
@@ -305,17 +315,4 @@ function Patch({ scope, file, initial, notes, setNotes, actions }: {
       </span>}
       {actions}
     </>} />;
-}
-
-function EarlierNotes({ entries }: { entries: FileNotes[] }) {
-  return <details className="max-h-[35dvh] overflow-auto border-b border-border bg-muted px-3 py-2 text-xs">
-    <summary className="cursor-pointer font-medium">
-      Earlier notes on changed or missing files ({entries.length}) · excluded from export
-    </summary>
-    <p className="my-2">Select and copy these notes before clearing the review.</p>
-    {entries.map(({ path, revision, notes }) =>
-      <textarea key={JSON.stringify([path, revision])} aria-label={`Earlier notes on ${path}`} readOnly
-        className="mb-1 w-full resize-y rounded-md border border-border bg-background p-2 font-mono"
-        rows={4} onFocus={event => event.currentTarget.select()} value={formatNotes(path, notes)} />)}
-  </details>;
 }

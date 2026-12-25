@@ -162,3 +162,147 @@ test("identical patches require a choice even with a literal ↑ directory", asy
   fireEvent.click(row("b.ts"));
   await slot.findByText("b.ts");
 });
+
+const nonGit = { outcome: "not_applicable", reason: "non_git_environment", message: "No Git" };
+const storage = "Thread storage · outside workspace";
+const text = content => ({ contentEncoding: "utf8", content });
+
+function openFiles(t, status = nonGit, { environment, clipboard = true } = {}) {
+  const metadata = {};
+  const row = { kind: "file", path: "note.txt", folderPath: null };
+  const files = {
+    Workspace: text("workspace source"), [storage]: text("stored source"), Extra: text("extra source"),
+  };
+  const slot = renderSlot(app.appOverlays[0], {}, {
+    composer: { scope },
+    experimental_copyToClipboard: async () => clipboard,
+    environments: environment && { env: { status: "ready", environment } },
+    experimental_rpcContract: git.contract,
+    rpc: {
+      status: () => ({ env: status }),
+      files: () => ({ outcome: "available", files: [], initialPatches: [], repos: [], truncated: false }),
+      viewed: () => ({ files: [] }),
+    },
+    sdk: {
+      environments: {
+        paths: () => ({ paths: [row, { ...row, folderPath: "/data/Extra" }] }),
+        get: () => ({ id: "env", hostId: "machine", projectId: "project" }),
+        experimental_repos: () => ({ repos: [] }),
+      },
+      projects: { fileContent: () => files.Workspace },
+      threads: {
+        storagePaths: () => ({ paths: [row] }),
+        storageLocation: () => ({ hostId: "store", storageRootPath: "/store" }),
+        getPluginMetadata: () => metadata,
+        updatePluginMetadata: ({ set, remove }) => {
+          for (const key of remove ?? []) delete metadata[key];
+          return Object.assign(metadata, set);
+        },
+      },
+      files: { read: ({ hostId, path, rootPath }) => {
+        if (hostId === "store" && path === "/store/note.txt" && rootPath === "/store") return files[storage];
+        if (hostId === "machine" && path === "/data/Extra/note.txt") return files.Extra;
+        throw Error("Wrong target");
+      } },
+    },
+  });
+  t.after(() => {
+    const close = slot.queryByText("Close");
+    if (close) fireEvent.click(close);
+    slot.lifecycle.unmount();
+  });
+  const action = app.threadActions[0].item({ thread: { id: scope.threadId, environment: { id: "env" } } });
+  assert.equal(action.label, "Annotate");
+  act(() => action.run());
+  const select = async root => {
+    await slot.findByText("3 files");
+    const tree = () => slot.container.querySelector("file-tree-container").shadowRoot;
+    const folder = [...tree().querySelectorAll("button")].find(item => item.textContent === root);
+    if (folder.getAttribute("aria-expanded") === "false") fireEvent.click(folder);
+    const file = () => tree().querySelector(`[data-bb-file="${root}/note.txt"]`);
+    await waitFor(() => assert.ok(file()));
+    fireEvent.click(file());
+  };
+  return { slot, files, select, metadata };
+}
+
+test("non-Git opens Files, isolates same-name drafts and rechecks the source before export", async t => {
+  const { slot, files, select, metadata } = openFiles(t);
+  await select("Workspace");
+  assert.deepEqual(slot.inspection.rpcCalls.map(call => call.method), ["status"]);
+  assert.equal(slot.queryByRole("alert"), null);
+  assert.equal(slot.queryByLabelText("Viewed"), null);
+  const comment = async (root, value) => {
+    fireEvent.click(await slot.findByText("Comment on file"));
+    fireEvent.change(slot.getByLabelText(`Comment on ${root}/note.txt (file-level)`), { target: { value } });
+  };
+  await comment("Workspace", "First");
+  await select("Extra");
+  await comment("Extra", "Second");
+  await select(storage);
+  await comment(storage, "Third");
+  fireEvent.click(slot.getByText("Copy to clipboard"));
+  await slot.findByText("Copied");
+  assert.equal(slot.inspection.experimental_clipboardWrites[0].text, `## ${storage}/note.txt (file-level)\nThird\n`);
+  files[storage] = text("new source");
+  fireEvent.click(slot.getByText("Send to composer"));
+  assert.match((await slot.findByLabelText(`Earlier notes on ${storage}/note.txt`)).value, /Third/);
+  assert.equal(slot.inspection.composer.text, "");
+  assert.equal(slot.getByText("Send to composer").disabled, true);
+  fireEvent.click(slot.getByText("Clear all"));
+  fireEvent.click(within(slot.getByRole("dialog", { name: "Clear all notes" })).getByText("Clear all"));
+  await select("Workspace");
+  assert.equal((await slot.findByLabelText("Comment on Workspace/note.txt (file-level)")).value, "First");
+  assert.match(JSON.stringify(metadata), /Second/);
+  assert.doesNotMatch(JSON.stringify(metadata), /Third|source|\/data\/|\/store\/|Workspace/);
+});
+
+test("Git defaults to Changes and keeps the selected source across mode switches", async t => {
+  const { slot, select, files } = openFiles(t, { outcome: "available", workspace: { mergeBase: null } });
+  await slot.findByText("No files changed in this comparison.");
+  fireEvent.click(slot.getByText("Files"));
+  await select("Extra");
+  await slot.findByText("Extra/note.txt");
+  fireEvent.click(slot.getByText("Changes"));
+  await slot.findByText("No files changed in this comparison.");
+  fireEvent.click(slot.getByText("Files"));
+  await slot.findByText("Extra/note.txt");
+  files.Extra = { contentEncoding: "base64", content: "AA==" };
+  await slot.findByText("3 files");
+  fireEvent.click(slot.getByLabelText("Refresh files"));
+  await slot.findByText(/Choose a UTF-8 text file/);
+  assert.equal(slot.queryByText("Comment on file"), null);
+});
+
+test("known non-Git skips Git RPCs and switching files cancels an in-flight export", async t => {
+  const { slot, select, files } = openFiles(t, nonGit, { environment: { isGitRepo: false }, clipboard: false });
+  await select("Workspace");
+  assert.deepEqual(slot.inspection.rpcCalls, []);
+  fireEvent.click(await slot.findByText("Comment on file"));
+  fireEvent.change(slot.getByLabelText("Comment on Workspace/note.txt (file-level)"), { target: { value: "Verify" } });
+  fireEvent.click(slot.getByText("Copy to clipboard"));
+  assert.match((await slot.findByLabelText("Notes to copy")).value, /Verify/);
+  fireEvent.click(slot.getByText("Done"));
+  const pending = Promise.withResolvers();
+  files.Workspace = pending.promise;
+  fireEvent.click(slot.getByText("Send to composer"));
+  await slot.findByText("Checking file…");
+  await select(storage);
+  await slot.findByText(storage + "/note.txt");
+  await act(async () => pending.resolve(text("workspace source")));
+  assert.equal(slot.inspection.composer.text, "");
+  assert.ok(slot.getByText(storage + "/note.txt"));
+});
+
+test("unavailable Git still lets Files append notes to the owning composer", async t => {
+  const { slot, select } = openFiles(t, {
+    outcome: "unavailable", failure: { code: "not_git_repo", workspacePath: "/repo", message: "Missing Git" },
+  });
+  await select("Extra");
+  assert.equal(slot.queryByRole("alert"), null);
+  fireEvent.click(await slot.findByText("Comment on file"));
+  fireEvent.change(slot.getByLabelText("Comment on Extra/note.txt (file-level)"), { target: { value: "Check" } });
+  fireEvent.click(slot.getByText("Send to composer"));
+  await waitFor(() => assert.match(slot.inspection.composer.text, /^## Extra\/note.txt \(file-level\)\nCheck/));
+  assert.deepEqual(slot.inspection.composer.submits, []);
+});

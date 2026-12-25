@@ -14,7 +14,7 @@ import { lineNote, location, type Note } from "./annotations";
 export type Viewer = Omit<PluginSourceCodeRendererProps, "Original">
   | Pick<PluginDiffRendererProps, "path" | "patch" | "overflow" | "view">;
 
-export const button = "cursor-pointer rounded-md border border-border bg-card px-2 py-1 text-xs font-medium text-foreground hover:bg-state-hover disabled:cursor-default disabled:opacity-50";
+export const button = "cursor-pointer rounded-md border border-border bg-card px-2 py-1 text-xs font-medium text-foreground hover:bg-state-hover disabled:cursor-default disabled:opacity-50 pointer-coarse:min-h-10";
 
 export function showDialog(dialog: HTMLDialogElement | null) {
   dialog?.showModal();
@@ -102,6 +102,8 @@ export function Editor({ viewer, notes, setNotes, actions, unavailable }: {
       <strong className="min-w-0 flex-1 truncate font-mono text-sm max-sm:basis-full" title={viewer.path}>{viewer.path}</strong>
       {!fileNote && <button type="button" className={button}
         onClick={() => add({ start: 0, end: 0, mark: " ", comment: "" })}>Comment on file</button>}
+      {"content" in viewer && selection && <button type="button" className={button}
+        onClick={() => add(lineNote(selection))}>Comment on selection</button>}
       {actions}
     </header>
     {status && <p role="status" className="px-3 py-1 text-xs">{status}</p>}
@@ -124,27 +126,39 @@ export function Editor({ viewer, notes, setNotes, actions, unavailable }: {
   </>;
 }
 
-export function ExportButtons({ output, composer, close }: {
-  output: string; composer?: PluginComposerApi; close: () => void;
+export function ExportButtons({ output, composer, close, validate }: {
+  output: string; composer?: PluginComposerApi; close: () => void; validate?: () => Promise<boolean>;
 }) {
   const [copied, setCopied] = useState("");
+  const [manual, setManual] = useState(false);
   async function copy() {
+    if (validate && !await validate()) return;
     try {
       if (!await copyToClipboard({ text: output })) throw new Error("Copy failed.");
       setCopied(output);
-    } catch (error) {
-      showErrorToast({ error, fallbackMessage: "Could not copy notes" });
+    } catch {
+      // Some browsers require a fresh gesture after an async file check.
+      setManual(true);
     }
   }
   return <>
+    {manual && <dialog ref={showDialog} aria-label="Copy notes manually"
+      onClose={event => { event.stopPropagation(); setManual(false); }}
+      className="m-auto w-[90vw] max-w-lg rounded-xl border border-border bg-background p-4 text-sm text-foreground shadow-xl backdrop:bg-black/50">
+      <p>Clipboard unavailable. Select the notes and copy them manually.</p>
+      <textarea readOnly autoFocus aria-label="Notes to copy" value={output} rows={8}
+        onFocus={event => event.currentTarget.select()} className="my-3 w-full border border-border bg-card p-2 font-mono" />
+      <button type="button" className={button} onClick={() => setManual(false)}>Done</button>
+    </dialog>}
     <button type="button" className={button} disabled={!output} onClick={copy}>
       {output && copied === output ? "Copied" : "Copy to clipboard"}
     </button>
-    <button type="button" className="cursor-pointer rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:cursor-default disabled:opacity-50"
+    <button type="button" className="cursor-pointer rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:cursor-default disabled:opacity-50 pointer-coarse:min-h-10"
       title={composer ? "Append to the draft without sending" : "Open this thread to use its composer"}
-      disabled={!output || !composer} onClick={() => {
+      disabled={!output || !composer} onClick={async () => {
         if (!composer) return;
         try {
+          if (validate && !await validate()) return;
           composer.insert(output, { at: "end", block: true });
           close();
           composer.focus();
