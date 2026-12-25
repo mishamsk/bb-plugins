@@ -1,6 +1,6 @@
 import {
   definePluginApp, experimental_Icon as Icon, useBbNavigate, useSdk,
-  type ExperimentalThreadTabProps,
+  type ExperimentalLiveFileTarget, type ExperimentalThreadTabProps,
 } from "@get-bb/plugin-sdk/app";
 import * as Pierre from "@pierre/trees/react";
 import { FileTree, FileTreeProvider, isFilePath } from "bb-file-tree";
@@ -22,8 +22,62 @@ function FilesTab({ threadId, environment }: ExperimentalThreadTabProps) {
 
 interface Listing {
   paths: string[];
+  targets: Map<string, ExperimentalLiveFileTarget>;
   truncated: boolean;
   query: string;
+}
+
+// bb returns slash-separated paths relative to each root. Keep the host
+// path separate from the display label, including for same-named folders.
+function extraRoot(folder: string) {
+  const windows = /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(folder);
+  if (!windows && !folder.startsWith("/")) return;
+  const parts = folder.split(windows ? /[\\/]/ : "/").filter(Boolean);
+  if (/[\0\p{Surrogate}]/u.test(folder) || parts.some(p => p === "." || p === "..")) return;
+  const separator = windows ? "\\" : "/";
+  const prefix = windows ? folder.replaceAll("/", "\\") : folder;
+  const base = prefix.endsWith(separator) ? prefix : prefix + separator;
+  return {
+    label: parts.at(-1) || "Root",
+    parent: parts.slice(0, -1).reverse().join(" ‹ "),
+    absolute: (path: string) => base + (windows ? path.replaceAll("/", "\\") : path),
+  };
+}
+
+type PathRow = { folderPath: string | null; path: string };
+
+function fileTargets(rows: PathRow[], environmentId: string, hostId?: string) {
+  const roots = new Map<string, NonNullable<ReturnType<typeof extraRoot>>>();
+  const names = new Set(["Main"]);
+  const duplicates = new Set<string>();
+  for (const { folderPath } of rows) {
+    if (!hostId || !folderPath || roots.has(folderPath)) continue;
+    const root = extraRoot(folderPath);
+    if (!root) continue;
+    if (names.has(root.label)) duplicates.add(root.label);
+    names.add(root.label);
+    roots.set(folderPath, root);
+  }
+  const used = new Set(["Main"]);
+  for (const root of roots.values()) {
+    if (duplicates.has(root.label) || /^[a-z]:$/i.test(root.label)) {
+      root.label += " ‹ " + (root.parent || "Root");
+    }
+    while (used.has(root.label)) root.label += " (extra)";
+    used.add(root.label);
+  }
+  const targets = new Map<string, ExperimentalLiveFileTarget>();
+  for (const { folderPath, path } of rows) {
+    if (folderPath === null) {
+      targets.set(roots.size ? "Main/" + path : path, { kind: "workspace", environmentId, path });
+    } else {
+      const root = roots.get(folderPath);
+      if (root && hostId) targets.set(root.label + "/" + path, {
+        kind: "host", hostId, path: root.absolute(path),
+      });
+    }
+  }
+  return targets;
 }
 
 function Files({ environmentId }: { environmentId: string }) {
@@ -46,14 +100,17 @@ function Files({ environmentId }: { environmentId: string }) {
     const timer = setTimeout(async () => {
       try {
         const result = await sdk.environments.paths({
-          environmentId, folders: "main", includeFiles: true, includeDirectories: false,
+          environmentId, includeFiles: true, includeDirectories: false,
           limit: 10_000, query: query || undefined, signal,
         });
         if (signal.aborted) return;
-        const paths = result.paths
-          .filter(row => row.kind === "file" && row.folderPath === null && isFilePath(row.path))
-          .map(row => row.path);
-        setListing({ paths, truncated: result.truncated, query });
+        const files = result.paths.filter(row => row.kind === "file" && isFilePath(row.path));
+        const environment = files.some(row => row.folderPath !== null)
+          ? await sdk.environments.get({ environmentId, signal }) : null;
+        if (signal.aborted) return;
+        const hostId = environment?.id === environmentId ? environment.hostId : undefined;
+        const targets = fileTargets(files, environmentId, hostId);
+        setListing({ paths: [...targets.keys()], targets, truncated: result.truncated, query });
       } catch (cause) {
         if (signal.aborted) return;
         setError(cause instanceof Error ? cause.message : "Could not load files. Try refreshing.");
@@ -68,15 +125,17 @@ function Files({ environmentId }: { environmentId: string }) {
   }, [environmentId, sdk, query, refresh]);
 
   function open(path: string) {
-    const opened = navigate.experimental_openFilePreview({
-      target: { kind: "workspace", environmentId, path }, location: null,
-    });
-    if (opened) setSelected(path);
+    const target = current?.targets.get(path);
+    if (!target) return;
+    const opened = navigate.experimental_openFilePreview({ target, location: null });
+    if (opened) setSelected(target.path);
     setError(opened ? undefined : "bb could not open this file. Refresh the list and try again.");
   }
 
   const current = listing?.query === query ? listing : undefined;
   const count = current?.paths.length ?? 0;
+  // A search can change the visible set of roots and their labels.
+  const selectedPath = selected && current?.paths.find(path => current.targets.get(path)?.path === selected);
   return <div className="flex h-full min-h-0 min-w-0 flex-col bg-background text-xs text-foreground">
     <div className="flex shrink-0 items-center gap-1 border-b border-border p-2">
       <input type="search" aria-label="Search files" placeholder="Search files" value={query} maxLength={256}
@@ -91,7 +150,7 @@ function Files({ environmentId }: { environmentId: string }) {
     {error && <p role="alert" className="break-words p-3 text-destructive">{error}</p>}
     {current && count > 0 && <div className="min-h-0 flex-1 py-1">
       <FileTreeProvider value={Pierre}>
-        <FileTree paths={current.paths} selectedPath={selected} onSelect={open}
+        <FileTree paths={current.paths} selectedPath={selectedPath} onSelect={open}
           initialExpansion={query ? "open" : "closed"} />
       </FileTreeProvider>
     </div>}
