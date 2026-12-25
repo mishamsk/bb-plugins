@@ -1,6 +1,6 @@
 import { useSdk, type ExperimentalLiveFileTarget } from "@get-bb/plugin-sdk/app";
 import * as Pierre from "@pierre/trees/react";
-import { FileBrowser, FileTreeProvider } from "bb-file-tree";
+import { FileBrowser, FileTreeProvider, isCurrentExtraFile } from "bb-file-tree";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { formatNotes, type Note } from "./annotations";
 import { EarlierNotes, Message, ReviewFooter, useDraft, Warning, type Context } from "./draft";
@@ -22,7 +22,11 @@ export function Files({ selection, onSelect, close, ...context }: Context & {
       {selection && <button type="button" className={button + " mx-2 mt-2 md:hidden"}
         onClick={() => setBrowse(false)}>Back to file</button>}
       <div className="min-h-0 flex-1"><FileTreeProvider value={Pierre}>
-        <FileBrowser {...context} selected={selection?.target} onRefresh={() => {
+        <FileBrowser {...context} selected={selection?.target}
+          onSelectedPath={label => {
+            if (selection && label !== selection.label) onSelect(label ? { ...selection, label } : undefined);
+          }}
+          onRefresh={() => {
             // The same label may now point to a different configured folder.
             if (selection?.target.kind === "host") onSelect(undefined);
             else reload();
@@ -57,13 +61,17 @@ function FileReview({ threadId, environmentId, target, label, close, reload }: C
   const [changed, setChanged] = useState(false);
   const load = useCallback(async (signal: AbortSignal): Promise<Source> => {
     try {
+      if (target.kind === "host" && !await isCurrentExtraFile(sdk, environmentId, target, signal)) {
+        return { error: "Could not confirm this file in the current folders. Refresh and select it again." };
+      }
+      signal.throwIfAborted();
       const { content, contentEncoding } = await readSource(sdk, target, signal);
       if (contentEncoding !== "utf8" || content.includes("\0")) return { error: "Choose a UTF-8 text file." };
       return { content, revision: digest(content) };
     } catch {
       return { error: "Could not read this file. Refresh or choose another file." };
     }
-  }, [sdk, target]);
+  }, [sdk, environmentId, target]);
   const active = useRef<AbortSignal | null>(null);
   useLayoutEffect(() => {
     const controller = new AbortController();

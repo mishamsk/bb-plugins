@@ -185,7 +185,11 @@ function openFiles(t, status = nonGit, { environment, clipboard = true, metadata
     },
     sdk: {
       environments: {
-        paths: () => ({ paths: [row, { ...row, folderPath: files.folder }] }),
+        paths: ({ query, folders }) => ({
+          paths: query && !row.path.includes(query) ? [] :
+            [...(folders === "extra" ? [] : [row]), { ...row, folderPath: files.folder }],
+          truncated: false,
+        }),
         get: () => ({ id: "env", hostId: "machine", projectId: "project" }),
         experimental_repos: () => ({ repos: [] }),
       },
@@ -278,21 +282,53 @@ test("Git defaults to Changes and keeps the selected source across mode switches
   assert.equal(slot.queryByText("Comment on file"), null);
 });
 
-test("refresh drops a replaced extra folder even with identical labels and contents", async t => {
-  const { slot, select, files, metadata } = openFiles(t);
+for (const action of ["refresh", "switch modes", "clear search"]) {
+  test(`a replaced folder with the same label and contents loses selection on ${action}`, async t => {
+    const { slot, select, files, metadata } = openFiles(t, { outcome: "available", workspace: { mergeBase: null } });
+    await slot.findByText("No files changed in this comparison.");
+    fireEvent.click(slot.getByText("Files"));
+    await select("Extra");
+    fireEvent.click(await slot.findByText("Comment on file"));
+    fireEvent.change(slot.getByLabelText("Comment on Extra/note.txt (file-level)"), { target: { value: "Original" } });
+    if (action === "switch modes") fireEvent.click(slot.getByText("Changes"));
+    if (action === "clear search") {
+      fireEvent.change(slot.getByRole("searchbox"), { target: { value: "absent" } });
+      await slot.findByText("1 file");
+      assert.equal(slot.getByLabelText("Comment on Extra/note.txt (file-level)").value, "Original");
+    }
+    files.folder = "/other/Extra";
+    if (action === "switch modes") fireEvent.click(slot.getByText("Files"));
+    if (action === "clear search") fireEvent.change(slot.getByRole("searchbox"), { target: { value: "" } });
+    if (action === "refresh") fireEvent.click(slot.getByLabelText("Refresh files"));
+    await slot.findByText("3 files");
+    assert.equal(slot.queryByText("Send to composer"), null);
+    await select("Extra");
+    await slot.findByText("Comment on file");
+    assert.equal(slot.getByText("Send to composer").disabled, true);
+    assert.match(JSON.stringify(metadata), /Original/);
+    assert.deepEqual(slot.inspection.sdkCalls.filter(call => call.method === "files.read").map(call => call.args[0].path),
+      ["/data/Extra/note.txt", "/other/Extra/note.txt"]);
+  });
+}
+
+test("an extra file exports while filtered out but not after replacement between listings", async t => {
+  const { slot, select, files } = openFiles(t);
   await select("Extra");
   fireEvent.click(await slot.findByText("Comment on file"));
-  fireEvent.change(slot.getByLabelText("Comment on Extra/note.txt (file-level)"), { target: { value: "Original" } });
+  fireEvent.change(slot.getByLabelText("Comment on Extra/note.txt (file-level)"), { target: { value: "Keep" } });
+  fireEvent.change(slot.getByRole("searchbox"), { target: { value: "absent" } });
+  await slot.findByText("1 file");
+  fireEvent.click(slot.getByText("Copy to clipboard"));
+  await slot.findByText("Copied");
+  assert.equal(slot.inspection.experimental_clipboardWrites[0].text, "## Extra/note.txt (file-level)\nKeep\n");
   files.folder = "/other/Extra";
-  fireEvent.click(slot.getByLabelText("Refresh files"));
-  await slot.findByText("3 files");
-  assert.equal(slot.queryByText("Send to composer"), null);
-  await select("Extra");
-  await slot.findByText("Comment on file");
-  assert.equal(slot.getByText("Send to composer").disabled, true);
-  assert.match(JSON.stringify(metadata), /Original/);
-  assert.deepEqual(slot.inspection.sdkCalls.filter(call => call.method === "files.read").map(call => call.args[0].path),
-    ["/data/Extra/note.txt", "/other/Extra/note.txt"]);
+  fireEvent.click(slot.getByText("Send to composer"));
+  await slot.findByText(/Could not confirm this file/);
+  assert.equal(slot.inspection.composer.text, "");
+  assert.equal(slot.inspection.sdkCalls.filter(call => call.method === "files.read").length, 2);
+  const searches = slot.inspection.sdkCalls.filter(call => call.method === "environments.paths");
+  assert.equal(searches.filter(call => !call.args[0].query).length, 1);
+  assert.equal(searches.at(-1).args[0].folders, "extra");
 });
 
 test("failed Git status keeps the uncommitted draft and comparison picker available", async t => {

@@ -58,6 +58,21 @@ export function sameTarget(a: ExperimentalLiveFileTarget, b: ExperimentalLiveFil
   }
 }
 
+// Query the effective extra folders, including project folders and environment
+// overrides. A basename match alone never authorizes reuse of a host path.
+export async function isCurrentExtraFile(sdk: Sdk, environmentId: string,
+  target: Extract<ExperimentalLiveFileTarget, { kind: "host" }>, signal?: AbortSignal) {
+  const { id, hostId } = await sdk.environments.get({ environmentId, signal });
+  if (id !== environmentId || hostId !== target.hostId || signal?.aborted) return false;
+  const separator = target.path.startsWith("/") ? "/" : "\\";
+  const query = target.path.slice(target.path.lastIndexOf(separator) + 1);
+  const { paths } = await sdk.environments.paths({
+    environmentId, folders: "extra", includeFiles: true, includeDirectories: false, query, limit: 10_000, signal,
+  });
+  return paths.some(row => row.kind === "file" && row.folderPath && isFilePath(row.path)
+    && extraRoot(row.folderPath)?.absolute(row.path) === target.path);
+}
+
 export async function listFiles(sdk: Sdk, threadId: string, environmentId: string,
   query: string, signal: AbortSignal, known?: Roots) {
   // Both endpoints search beyond their own first 10,000 results.
@@ -65,6 +80,7 @@ export async function listFiles(sdk: Sdk, threadId: string, environmentId: strin
   const targets = new Map<string, ExperimentalLiveFileTarget>();
   const errors: string[] = [];
   let extras: Roots = new Map();
+  let completeEnvironment = false;
   let truncated = false;
 
   async function loadEnvironment() {
@@ -78,6 +94,7 @@ export async function listFiles(sdk: Sdk, threadId: string, environmentId: strin
     }
     // Keep earlier root names even when only one of two namesakes matches.
     extras = extraRoots(folders, known);
+    completeEnvironment = !query && !result.truncated;
     if (!folders.size || signal.aborted) return;
     try {
       const environment = await sdk.environments.get({ environmentId, signal });
@@ -89,6 +106,7 @@ export async function listFiles(sdk: Sdk, threadId: string, environmentId: strin
         });
       }
     } catch {
+      completeEnvironment = false;
       errors.push("Could not load additional folders.");
     }
   }
@@ -110,5 +128,5 @@ export async function listFiles(sdk: Sdk, threadId: string, environmentId: strin
   if (thread.status === "rejected") errors.push("Could not load thread storage.");
   else roots.push(storage);
   for (const root of extras.values()) roots.push(root.label);
-  return { paths: [...targets.keys()], targets, roots, extras, truncated, errors, query };
+  return { paths: [...targets.keys()], targets, roots, extras, completeEnvironment, truncated, errors, query };
 }

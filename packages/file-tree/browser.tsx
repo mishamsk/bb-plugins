@@ -1,5 +1,5 @@
 import { experimental_Icon as Icon, useSdk, type ExperimentalLiveFileTarget } from "@get-bb/plugin-sdk/app";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listFiles, sameTarget } from "./listing";
 import { label } from "./paths";
 import { FileTree } from "./tree";
@@ -9,6 +9,7 @@ export interface FileBrowserProps {
   environmentId: string | null;
   selected?: ExperimentalLiveFileTarget | null;
   onSelect: (target: ExperimentalLiveFileTarget, label: string) => void;
+  onSelectedPath?: (label: string | null) => void;
   onRefresh?: () => void;
 }
 
@@ -51,7 +52,7 @@ const styles = `
   }
 `;
 
-function Browser({ threadId, environmentId, selected, onSelect, onRefresh }: FileBrowserProps & { environmentId: string }) {
+function Browser({ threadId, environmentId, selected, onSelect, onSelectedPath, onRefresh }: FileBrowserProps & { environmentId: string }) {
   const sdk = useSdk();
   const [query, setQuery] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -82,6 +83,11 @@ function Browser({ threadId, environmentId, selected, onSelect, onRefresh }: Fil
     if (!current || !selected) return;
     for (const [path, target] of current.targets) if (sameTarget(target, selected)) return path;
   }, [current, selected]);
+  useLayoutEffect(() => {
+    if (!current || loading || selected?.kind !== "host") return;
+    if (selectedPath) onSelectedPath?.(label(selectedPath));
+    else if (current.completeEnvironment) onSelectedPath?.(null);
+  }, [current, loading, selected, selectedPath, onSelectedPath]);
   return <div className="bb-file-browser">
     <style>{styles}</style>
     <header>

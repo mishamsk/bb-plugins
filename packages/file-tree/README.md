@@ -32,6 +32,11 @@ import { FileBrowser, FileTreeProvider } from "bb-file-tree";
   from `@get-bb/plugin-sdk/app` and a root-qualified display path such as
   `Workspace/docs/guide.md`. Use the complete target for identity. The label
   can change when folders change and is only for display.
+- For a selected host file, optional `onSelectedPath(label)` reports the
+  current label for the same host and absolute path. It reports `null` only
+  when a complete, unfiltered environment listing omits the target.
+  `isCurrentExtraFile(sdk, environmentId, target, signal)` checks that
+  target against bb's current additional folders before a read or export.
 - Optional `onRefresh()` runs when the user requests a refresh. Clear a
   selected host target before reusing its label, as configured folders can
   change. Search alone does not invoke it.
