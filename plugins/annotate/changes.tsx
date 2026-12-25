@@ -110,27 +110,24 @@ function Message({ children }: { children: ReactNode }) {
 }
 
 // bb's renderer receives the name inside the patch, without the repository
-// label that files, patches and Viewed use. Resolve against all files before
-// filtering Viewed. A partial or duplicate patch match needs a user choice.
+// label that files, patches and Viewed use. Our comparison can omit the
+// source repository, so even a sole candidate must match the patch exactly.
 function useOpeningPath(scope: Scope, data: ChangeSet | null, source: Request["source"]) {
-  const { candidates, unique } = useMemo(() => {
-    if (!data || !source || data.truncated || data.repos.some(repo => repo.error)) return { candidates: [], unique: null };
+  const candidates = useMemo(() => {
+    if (!data || !source?.patch || data.truncated || data.repos.some(repo => repo.error)) return [];
     const paths = new Set([source.path]);
     for (const { label } of data.repos) if (label) paths.add(`${label}/${source.path}`);
     // With no repository labels, a sibling ID can still rule out a unique
     // main-file match. Don't infer a repository by stripping parent segments.
-    const candidates = data.files.filter(({ path }) => paths.has(path) ||
+    return data.files.filter(({ path }) => paths.has(path) ||
       (paths.size === 1 && path.startsWith("../") && path.endsWith("/" + source.path)));
-    const unique = candidates.length === 1 && paths.has(candidates[0].path) ? candidates[0].path : null;
-    return { candidates, unique };
   }, [data, source]);
   const initial = new Map(data?.initialPatches.map(patch => [patch.path, patch]));
-  const keys = !unique && source?.patch ? candidates
+  const keys = candidates
     .filter(file => !initial.has(file.path) && !file.binary && file.loadMode !== "too_large")
-    .map(file => patchKey(scope.environmentId, scope.target, file)) : [];
+    .map(file => patchKey(scope.environmentId, scope.target, file));
   // bb--git accepts at most 50 patch keys per request.
   const query = useKeyedQuery({ ...git, method: "patches", keys: keys.length <= 50 ? keys : [] });
-  if (unique) return unique;
   if (query.isLoading) return undefined;
   if (!source?.patch) return null;
   let match: string | null = null;

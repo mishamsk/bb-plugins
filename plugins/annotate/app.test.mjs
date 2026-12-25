@@ -29,7 +29,7 @@ function patch(text) {
   return `diff --git a/b.ts b/b.ts\n--- a/b.ts\n+++ b/b.ts\n@@ -0,0 +1 @@\n+${text}\n`;
 }
 
-function openReview(t, paths, identical = false) {
+function openReview(t, paths, identical = false, labels = ["", "../other"]) {
   const renderer = renderSlot(app.diffRenderers[0], {
     Original: () => null, path: "b.ts", patch: patch("sibling"), view: "split", overflow: "scroll",
   }, { context: { threadId: "focused-elsewhere" }, composer: { scope } });
@@ -37,7 +37,7 @@ function openReview(t, paths, identical = false) {
     path, revision: path === sibling ? "sibling-rev" : "main-rev", changeKind: "added", origin: "tracked",
     loadMode: "auto", previousPath: null, additions: 1, deletions: 0, binary: false,
   }));
-  const repos = [{ label: "", error: null }, { label: "../other", error: null }];
+  const repos = labels.map(label => ({ label, error: null }));
   const metadata = {};
   let viewed = [];
   const slot = renderSlot(app.appOverlays[0], {}, {
@@ -135,6 +135,19 @@ test("a sibling-only review keeps its original ID through Viewed, copy and unmar
   fireEvent.click(slot.getByLabelText("Viewed"));
   await waitFor(() => assert.deepEqual(viewed(), []));
 });
+
+for (const labels of [["", "../other"], [""]]) {
+  test(`a different patch at the only matching path needs a choice (${labels.length} repos listed)`, async t => {
+    const { slot, row, viewed } = openReview(t, ["b.ts"], false, labels);
+    await waitFor(() => assert.ok(row("b.ts")));
+    assert.equal(slot.queryAllByLabelText("Viewed").length, 0);
+    assert.equal(slot.queryAllByText("Comment on file").length, 0);
+    assert.deepEqual(viewed(), []);
+    fireEvent.click(row("b.ts"));
+    fireEvent.click(slot.getByLabelText("Viewed"));
+    await waitFor(() => assert.deepEqual(viewed(), [{ path: "b.ts", revision: "main-rev" }]));
+  });
+}
 
 test("identical patches require a choice even with a literal ↑ directory", async t => {
   const { slot, row } = openReview(t, ["b.ts", sibling, siblingLabel], true);
