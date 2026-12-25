@@ -1,4 +1,4 @@
-import { experimental_showErrorToast as showErrorToast, useComposers, useSdk } from "@get-bb/plugin-sdk/app";
+import { experimental_showErrorToast as showErrorToast, useSdk } from "@get-bb/plugin-sdk/app";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { formatNotes } from "./annotations";
 import { button, ExportButtons, showDialog } from "./editor";
@@ -39,9 +39,10 @@ export function EarlierNotes({ entries, label }: { entries: FileNotes[]; label?:
   </details>;
 }
 
-export function ReviewFooter({ threadId, environmentId, draft, count, output, close, label, validate }: Context & {
+export function ReviewFooter({ threadId, environmentId, draft, count, context, output, close, label, validate }: Context & {
   draft: ReturnType<typeof reviewDraft>;
   count: number;
+  context: string;
   output: string;
   close: () => void;
   label?: string;
@@ -49,14 +50,13 @@ export function ReviewFooter({ threadId, environmentId, draft, count, output, cl
 }) {
   const { entries, error, saving } = draft.snapshot();
   const [confirm, setConfirm] = useState(false);
-  const composer = useComposers().find(({ scope }) => scope.kind === "thread"
-    && scope.threadId === threadId && scope.environmentId === environmentId);
 
   return <>
     <footer className="flex flex-wrap items-center gap-2 border-t border-border bg-card px-3 py-2 text-xs">
       <span role="status" className="mr-auto text-muted-foreground">{label && "This file · "}{count} {count === 1 ? "note" : "notes"} · {error ? "Unsaved" : saving ? "Saving…" : entries?.length ? "Saved" : "Autosave on"}</span>
       <button type="button" className={button} disabled={!entries?.length} onClick={() => setConfirm(true)}>Clear all</button>
-      <ExportButtons output={output} validate={validate} composer={composer} close={close} />
+      <ExportButtons threadId={threadId} environmentId={environmentId} context={context}
+        output={output} validate={validate} close={close} />
     </footer>
     {confirm && <dialog ref={showDialog} onClose={event => {
       event.stopPropagation();

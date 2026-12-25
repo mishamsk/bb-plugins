@@ -6,6 +6,6 @@ In **Changes**, check the comparison and pick a file. Viewed files are hidden un
 
 In a Changes review, export includes comments on hidden files. **Clear all** clears just that comparison after confirmation.
 
-Both modes save notes with the thread. **Send to composer** appends comments to the draft in revdiff format. **Copy to clipboard** leaves the review open.
+Both modes save notes with the thread. **Copy to clipboard** copies numbered revdiff notes. **Send to composer** appends them to the draft. **Share as file** saves a new Markdown snapshot in thread storage and appends a short instruction with its path. You decide when to send. Clearing notes leaves snapshots intact.
 
-For a temporary review, use **Annotate** on a file preview or patch. Closing that dialog discards its notes.
+For a temporary review, use **Annotate** on a file preview or patch. You can share it the same way from a thread. Closing that dialog discards its notes.

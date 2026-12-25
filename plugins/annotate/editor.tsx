@@ -2,14 +2,17 @@ import {
   experimental_copyToClipboard as copyToClipboard,
   experimental_showErrorToast as showErrorToast,
   experimental_useCodeTheme as useCodeTheme,
+  useComposers,
+  useSdk,
   type PluginComposerApi,
   type PluginDiffRendererProps,
   type PluginSourceCodeRendererProps,
 } from "@get-bb/plugin-sdk/app";
 import { getSingularPatch, type LineAnnotation, type SelectedLineRange } from "@pierre/diffs";
 import { File, FileDiff } from "@pierre/diffs/react";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { lineNote, location, type Note } from "./annotations";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lineNote, location, reviewMarkdown, type Note } from "./annotations";
+import { saveReview } from "./source";
 
 export type Viewer = Omit<PluginSourceCodeRendererProps, "Original">
   | Pick<PluginDiffRendererProps, "path" | "patch" | "overflow" | "view">;
@@ -126,45 +129,91 @@ export function Editor({ viewer, notes, setNotes, actions, unavailable }: {
   </>;
 }
 
-export function ExportButtons({ output, composer, close, validate }: {
-  output: string; composer?: PluginComposerApi; close: () => void; validate?: () => Promise<boolean>;
+export function ExportButtons({ threadId, environmentId, context, output, close, validate }: {
+  threadId?: string; environmentId?: string; context: string; output: string;
+  close: () => void; validate?: () => Promise<boolean>;
 }) {
+  const sdk = useSdk();
+  const composer = useComposers().find(({ scope }) => scope.kind === "thread"
+    && scope.threadId === threadId && (!environmentId || scope.environmentId === environmentId));
+  // The originating composer may disappear while validating or writing.
+  const active = useRef<{ composer?: PluginComposerApi } | null>(null);
+  useLayoutEffect(() => {
+    active.current = { composer };
+    return () => { active.current = null; };
+  }, [composer]);
+
+  const [sharing, setSharing] = useState(false);
   const [copied, setCopied] = useState("");
-  const [manual, setManual] = useState(false);
-  async function copy() {
-    if (validate && !await validate()) return;
+  const [shared, setShared] = useState("");
+  const [manual, setManual] = useState<{ kind: "path" | "notes"; text: string }>();
+
+  async function exportNotes(action: "copy" | "send" | "share") {
+    if (!output || sharing || (validate && !await validate())) return;
+    const generated = new Date().toISOString();
+    const markdown = reviewMarkdown(context, output, generated);
+    if (action === "copy") {
+      try {
+        if (!await copyToClipboard({ text: markdown })) throw new Error("Copy failed.");
+        setCopied(output);
+      } catch {
+        // Some browsers require a fresh gesture after an async file check.
+        setManual({ kind: "notes", text: markdown });
+      }
+      return;
+    }
+
+    let path: string | undefined;
     try {
-      if (!await copyToClipboard({ text: output })) throw new Error("Copy failed.");
-      setCopied(output);
-    } catch {
-      // Some browsers require a fresh gesture after an async file check.
-      setManual(true);
+      if (action === "share") {
+        if (!threadId) return;
+        setSharing(true);
+        setShared("");
+        path = await saveReview(sdk, threadId, generated, markdown);
+      }
+      const target = active.current?.composer;
+      if (target?.scope.kind !== "thread" || target.scope.threadId !== threadId) {
+        throw new Error("Open the originating thread to use its composer.");
+      }
+      const text = path ? `Please review and address my annotations in \`${path}\`` : markdown;
+      target.insert(text, { at: "end", block: true });
+      if (path) setShared(output);
+      else {
+        close();
+        target.focus();
+      }
+    } catch (error) {
+      if (path && active.current) setManual({ kind: "path", text: path });
+      else showErrorToast({ error, fallbackMessage: path ? `Could not append saved review path: ${path}`
+        : action === "share" ? "Could not save review file" : "Could not append notes to the composer" });
+    } finally {
+      setSharing(false);
     }
   }
+
+  const saved = manual?.kind === "path";
   return <>
-    {manual && <dialog ref={showDialog} aria-label="Copy notes manually"
-      onClose={event => { event.stopPropagation(); setManual(false); }}
+    {manual && <dialog ref={showDialog} aria-label={saved ? "Saved review path" : "Copy notes manually"}
+      onClose={event => { event.stopPropagation(); setManual(undefined); }}
       className="m-auto w-[90vw] max-w-lg rounded-xl border border-border bg-background p-4 text-sm text-foreground shadow-xl backdrop:bg-black/50">
-      <p>Clipboard unavailable. Select the notes and copy them manually.</p>
-      <textarea readOnly autoFocus aria-label="Notes to copy" value={output} rows={8}
+      <p>{saved ? "Review saved. Could not append to the composer. Copy the path below."
+        : "Clipboard unavailable. Select the notes and copy them manually."}</p>
+      <textarea readOnly autoFocus aria-label={saved ? "Path to copy" : "Notes to copy"}
+        value={manual.text} rows={saved ? 4 : 8}
         onFocus={event => event.currentTarget.select()} className="my-3 w-full border border-border bg-card p-2 font-mono" />
-      <button type="button" className={button} onClick={() => setManual(false)}>Done</button>
+      <button type="button" className={button} onClick={() => setManual(undefined)}>Done</button>
     </dialog>}
-    <button type="button" className={button} disabled={!output} onClick={copy}>
-      {output && copied === output ? "Copied" : "Copy to clipboard"}
-    </button>
-    <button type="button" className="cursor-pointer rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:cursor-default disabled:opacity-50 pointer-coarse:min-h-10"
-      title={composer ? "Append to the draft without sending" : "Open this thread to use its composer"}
-      disabled={!output || !composer} onClick={async () => {
-        if (!composer) return;
-        try {
-          if (validate && !await validate()) return;
-          composer.insert(output, { at: "end", block: true });
-          close();
-          composer.focus();
-        } catch (error) {
-          showErrorToast({ error, fallbackMessage: "Could not append notes to the composer" });
-        }
-      }}>Send to composer</button>
+    {output && shared === output && <span role="status" className="text-xs">Path added to draft</span>}
+    <div className="flex gap-1 max-md:w-full">
+      <button type="button" className={button + " max-md:flex-1"} disabled={!output || sharing} onClick={() => exportNotes("copy")}>
+        {output && copied === output ? "Copied" : "Copy to clipboard"}
+      </button>
+      <button type="button" className={button + " max-md:flex-1"} disabled={!output || !threadId || sharing}
+        title="Save a new file in thread storage and append its path to the draft"
+        onClick={() => exportNotes("share")}>{sharing ? "Saving…" : "Share as file"}</button>
+      <button type="button" className="cursor-pointer rounded-md bg-primary px-2 py-1.5 text-xs font-medium text-primary-foreground disabled:cursor-default disabled:opacity-50 pointer-coarse:min-h-10 max-md:flex-1"
+        title={composer ? "Append to the draft without sending" : "Open this thread to use its composer"}
+        disabled={!output || !composer || sharing} onClick={() => exportNotes("send")}>Send to composer</button>
+    </div>
   </>;
 }

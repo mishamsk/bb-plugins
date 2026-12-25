@@ -7,7 +7,7 @@ Choose **Annotate** in the thread header or thread menu to save notes in bb. The
 1. Choose **Files** and search or expand **Workspace**, a configured additional folder or **Thread storage · outside workspace**.
 2. Choose a UTF-8 text file to open its full source. On narrow screens use **Browse** to switch files. **Refresh files** reloads the tree and the open workspace or thread storage file. For additional folders, select the file again after refresh because a folder may have been replaced.
 3. Choose **Comment on file**, click or drag **+** in the gutter, or select line numbers and choose **Comment on selection**. On touch screens, tap a line number or drag across several.
-4. **Copy to clipboard** and **Send to composer** include only the open file's current notes. The heading includes the root name. Annotate checks the content again before export. For additional folders it also verifies the host and full path, even if a search hides the file. If the file changed, review the new source and recover previous comments under **Earlier notes**. If clipboard access fails, select and copy the text manually.
+4. All three export actions include only the open file's current notes. The heading includes the root name. Annotate checks the content again before export. For additional folders it also verifies the host and full path, even if a search hides the file. If the file changed, review the new source and recover previous comments under **Earlier notes**.
 
 **Clear all** asks for confirmation and clears just this file, including earlier revisions. Other files and Changes reviews stay intact. Files has no Viewed marks.
 
@@ -17,7 +17,15 @@ Choose **Annotate** in the thread header or thread menu to save notes in bb. The
 2. Check **Comparison**. bb keeps the Changes tab's selection private. The review opens **All changes** against the environment's merge base, or **Uncommitted changes** if there is no usable base. Choose uncommitted, committed branch changes, a listed commit, or enter a commit SHA. The review includes whitespace changes.
 3. Select a path in the [shared Pierre tree](../../packages/file-tree). On narrow screens use **Browse** to switch files. **Viewed** marks or unmarks that revision in bb. Opening a file leaves its mark alone. **Show viewed** reveals files hidden by the default filter.
 4. Click **+** beside a line number or drag it across a range on one side. **Comment on file** adds one file-level note, including for binary, unavailable or truncated patches. Edit any comment in place or choose **Remove**. Empty comments are skipped.
-5. **Copy to clipboard** copies all current notes in path order, including notes on hidden files. **Send to composer** appends the same text to this thread's draft and closes the review. You decide when to submit. This action needs the matching thread composer on screen.
+5. Export includes all current notes in path order, including notes on hidden files.
+
+## Export a review
+
+- **Copy to clipboard** copies the Markdown and keeps the review open. If clipboard access fails, select and copy the text manually.
+- **Share as file** saves a new `annotations/review-<UTC timestamp>-<random>.md` in the opening thread's storage. It keeps the review open and appends only “Please review and address my annotations in `<absolute path>`” to that thread's draft. If the composer is unavailable after saving, copy the displayed path.
+- **Send to composer** appends the Markdown directly to the matching on-screen draft and closes the review.
+
+You decide when to submit. Sharing needs a thread, even for a temporary review. Each click creates an independent snapshot of the current notes without the source, patch or earlier notes. Editing, clearing or closing the review leaves saved files intact. They follow bb's thread storage access and retention rules.
 
 ## Saving and clearing
 
@@ -35,17 +43,25 @@ The single-file dialog uses bb's source text or supplied patch. A link to a line
 
 ## Output
 
-The file comment comes first, then comments in line order. Added lines use `(+)`, deleted lines use `(-)`, and plain or unchanged lines use `( )`.
+Each action generates the same Markdown with the current UTC time. Comments are numbered across the export, file comment first, then in line order. Numbers can change if you add or remove earlier comments.
+
+File and temporary patch headers identify the path and a short SHA-256 of the displayed text or patch. A single patch has no Git target. Changes reports the selected comparison and available main repository revisions. Branch committed compares the merge base to HEAD. All changes compares the merge base to the working tree, including uncommitted changes. Uncommitted compares HEAD to the working tree. bb reads the file list and HEAD separately and does not supply extra repository endpoints. A single commit uses `git show <sha>`, which compares a single-parent commit to its parent and handles roots and merges specially.
 
 ```text
+# Annotate review · 2026-01-15T12:30:00.000Z
+
+Changes · Uncommitted changes · Main repo: HEAD abc1234 → working tree
+
+Lines: (+) added/new, (-) deleted/old, ( ) context/new or source.
+
 ## src/parser.ts (file-level)
-Keep the parser independent of the CLI.
+**#1** Keep the parser independent of the CLI.
 
 ## src/parser.ts:8 (-)
-Keep this check.
+**#2** Keep this check.
 
 ## src/parser.ts:12-15 (+)
-Can we reuse the existing helper?
+**#3** Can we reuse the existing helper?
 ```
 
 ## Install from this repository

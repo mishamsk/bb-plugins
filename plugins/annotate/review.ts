@@ -1,6 +1,6 @@
 import type { PluginBrowserBbSdk } from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
-import { formatNotes, type Note } from "./annotations.ts";
+import { formatFiles, type Note } from "./annotations.ts";
 import type { ChangedFile, Target } from "./git.ts";
 
 const savedReview = z.array(z.object({
@@ -39,9 +39,7 @@ export function collectReview(entries: FileNotes[], files: FileRef[]) {
     if (revisions.get(entry.path) === entry.revision) current.set(entry.path, entry.notes);
     else older.push(entry);
   }
-  // Sort independently of edit order, tree expansion and Viewed visibility.
-  const output = [...current.keys()].sort().map(path => formatNotes(path, current.get(path)!)).filter(Boolean).join("\n");
-  return { current, output, older: nonEmpty(older) };
+  return { current, output: formatFiles(current), older: nonEmpty(older) };
 }
 
 type Metadata = Pick<PluginBrowserBbSdk["threads"], "getPluginMetadata" | "updatePluginMetadata">;

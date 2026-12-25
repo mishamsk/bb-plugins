@@ -8,11 +8,11 @@ import {
   type PluginFileOpenerProps,
   type PluginSourceCodeRendererProps,
 } from "@get-bb/plugin-sdk/app";
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
 import { formatNotes, type Note } from "./annotations";
 import { button, Editor, ExportButtons, showDialog, type Viewer } from "./editor";
 import { AnnotateOverlay, openAnnotate } from "./changes";
-import { readSource } from "./source";
+import { digest, readSource } from "./source";
 
 export default definePluginApp(app => {
   app.slots.experimental_sourceCodeRenderer({ id: "source", title: "Annotate", component: ViewerWithAnnotate });
@@ -93,10 +93,13 @@ function ChangesButton({ path, patch }: Pick<PluginDiffRendererProps, "path" | "
 }
 
 function AnnotateButton({ load, diff }: { load: () => Viewer | Promise<Viewer>; diff?: PluginDiffRendererProps }) {
-  const [snapshot, setSnapshot] = useState<Viewer | null>(null);
+  const { scope } = useComposer();
+  const [snapshot, setSnapshot] = useState<{ viewer: Viewer; threadId?: string }>();
   async function open() {
+    // A link may read another thread's file. Share back to the opening composer.
+    const threadId = scope.kind === "thread" ? scope.threadId : undefined;
     try {
-      setSnapshot(await load());
+      setSnapshot({ viewer: await load(), threadId });
     } catch (error) {
       showErrorToast({ error, fallbackMessage: "Could not open file for annotation" });
     }
@@ -104,23 +107,24 @@ function AnnotateButton({ load, diff }: { load: () => Viewer | Promise<Viewer>; 
   return <div className="flex shrink-0 flex-wrap justify-end gap-1 bg-background px-2 py-1">
     <button type="button" className={button} title="Annotate this file until the dialog closes" onClick={open}>Annotate</button>
     {diff && <ChangesButton path={diff.path} patch={diff.patch} />}
-    {snapshot && <Review viewer={snapshot} close={() => setSnapshot(null)} />}
+    {snapshot && <Review {...snapshot} close={() => setSnapshot(undefined)} />}
   </div>;
 }
 
-function Review({ viewer, close }: { viewer: Viewer; close: () => void }) {
-  const composer = useComposer();
+function Review({ viewer, threadId, close }: { viewer: Viewer; threadId?: string; close: () => void }) {
+  const context = useMemo(() => "content" in viewer
+    ? `Temporary file · ${viewer.path} · SHA-256 ${digest(viewer.content).slice(0, 12)}`
+    : `Temporary patch · ${viewer.path} · SHA-256 ${digest(viewer.patch).slice(0, 12)} · Git revisions unavailable`, [viewer]);
   const [notes, setNotes] = useState<Note[]>([]);
   return <dialog ref={showDialog} onClose={close} aria-label={`Annotate ${viewer.path}`}
     className="m-auto h-[90dvh] w-[94vw] max-w-6xl flex-col overflow-hidden rounded-xl border border-border bg-background p-0 text-foreground shadow-xl backdrop:bg-black/50 open:flex">
     <Editor viewer={viewer} notes={notes} setNotes={setNotes}
       actions={<button type="button" className={button} onClick={close}>Close</button>} />
-    <footer className="flex flex-wrap items-center gap-2 border-t border-border p-3">
-      <span className="flex-1 text-xs text-muted-foreground">
-        Click or drag + in the gutter to comment. Closing clears your notes.
+    <footer className="flex flex-wrap items-center gap-2 border-t border-border px-3 py-2">
+      <span className="flex-1 text-xs text-muted-foreground max-md:basis-full">
+        <span className="max-lg:hidden">Click or drag + in the gutter to comment. </span>Closing clears your notes.
       </span>
-      <ExportButtons output={formatNotes(viewer.path, notes)} close={close}
-        composer={composer.scope.kind === "thread" ? composer : undefined} />
+      <ExportButtons threadId={threadId} context={context} output={formatNotes(viewer.path, notes)} close={close} />
     </footer>
   </dialog>;
 }

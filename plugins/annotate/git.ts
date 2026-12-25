@@ -44,7 +44,11 @@ export const git = {
       input: keys,
       keyTags: id => [`status:${id}`],
       output: z.record(z.string(), z.discriminatedUnion("outcome", [
-        available.extend({ workspace: z.object({ mergeBase: base.nullable() }) }),
+        available.extend({ workspace: z.object({
+          mergeBase: base.nullable(),
+          // Branch and detached checkouts carry headSha. Unborn and unknown do not.
+          checkout: z.object({ headSha: z.string().nullish() }).optional(),
+        }) }),
         unavailable, notApplicable, z.object({ outcome: z.literal("failed"), message: z.string() }),
       ])),
     },
@@ -54,7 +58,10 @@ export const git = {
       output: z.discriminatedUnion("outcome", [
         available.extend({
           files: z.array(file), initialPatches: z.array(patch), truncated: z.boolean(),
-          repos: z.array(z.object({ label: z.string(), error: z.string().nullable() })),
+          mergeBaseRef: z.string().nullable(),
+          repos: z.array(z.object({
+            label: z.string(), source: z.enum(["main", "folder", "discovered"]), error: z.string().nullable(),
+          })),
         }),
         unavailable, notApplicable,
       ]),
@@ -77,6 +84,30 @@ export const git = {
 };
 
 export type ChangeSet = Extract<z.infer<typeof git.contract.files.output>, { outcome: "available" }>;
+
+export function changesContext(target: Target, data: Pick<ChangeSet, "mergeBaseRef" | "repos"> | null,
+  headSha?: string | null) {
+  // bb runs git show, including its special handling of roots and merges.
+  if (target.type === "commit") {
+    return `Changes · Commit · git show ${target.sha} (if single-parent: ${target.sha}^ → ${target.sha})`;
+  }
+  const name = target.type === "uncommitted" ? "Uncommitted changes"
+    : target.type === "all" ? "All changes" : "Branch committed";
+  const head = `HEAD ${headSha || "unavailable"}`;
+  const base = target.type === "uncommitted" ? head
+    : `merge base with ${target.mergeBaseBranch} ${data?.mergeBaseRef || "unavailable"}`;
+  const end = target.type === "branch_committed" ? head
+    : target.type === "all" ? `working tree (includes uncommitted changes, ${head})` : "working tree";
+  // bb--git only returns endpoints for the main repo. Extras can even
+  // fall back to an uncommitted comparison when their status fails.
+  const parts = [`Changes · ${name}`];
+  if (data?.repos.some(repo => repo.source === "main" && !repo.error)) parts.push(`Main repo: ${base} → ${end}`);
+  if (data?.repos.some(repo => repo.source !== "main")) {
+    parts.push(target.type === "branch_committed" ? "Extra repos: comparison and revisions unavailable"
+      : "Extra repos: working tree, base revisions unavailable");
+  }
+  return parts.join(" · ");
+}
 
 // Git paths are opaque IDs. Give Pierre safe, stable segments even for a
 // sibling repository (../other). Escape the escape character and literal ↑

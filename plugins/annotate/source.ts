@@ -25,7 +25,23 @@ export async function readSource(sdk: PluginBrowserBbSdk, target: ExperimentalLi
     return sdk.projects.fileContent({ projectId, environmentId, path, signal });
   }
   const { hostId, storageRootPath: rootPath } = await sdk.threads.storageLocation({ threadId: target.threadId, signal });
+  return sdk.files.read({ hostId, rootPath, path: storagePath(rootPath, path), signal });
+}
+
+function storagePath(rootPath: string, path: string) {
   const separator = rootPath.includes("\\") && !rootPath.startsWith("/") ? "\\" : "/";
-  const absolute = rootPath.replace(/[\\/]$/, "") + separator + path.replaceAll("/", separator);
-  return sdk.files.read({ hostId, rootPath, path: absolute, signal });
+  return rootPath.replace(/[\\/]$/, "") + separator + path.replaceAll("/", separator);
+}
+
+export async function saveReview(sdk: PluginBrowserBbSdk, threadId: string, generated: string, content: string) {
+  const { hostId, storageRootPath: rootPath } = await sdk.threads.storageLocation({ threadId });
+  const random = bytesToHex(crypto.getRandomValues(new Uint8Array(12)));
+  const path = storagePath(rootPath, `annotations/review-${generated.replaceAll(":", "-")}-${random}.md`);
+  // bb checks rootPath before creating missing parents on the first export.
+  await sdk.files.mkdir({ hostId, path: rootPath, recursive: true });
+  const result = await sdk.files.write({
+    hostId, rootPath, path, content, contentEncoding: "utf8", createParents: true, expectedSha256: null,
+  });
+  if (result.outcome !== "written") throw new Error("Review filename already exists. Try again.");
+  return path;
 }

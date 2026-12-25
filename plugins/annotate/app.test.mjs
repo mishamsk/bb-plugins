@@ -23,6 +23,13 @@ const app = await loadPluginApp(() => import("./app.tsx"));
 const { git } = await import("./git.ts");
 const scope = { kind: "thread", threadId: "owner", environmentId: "env", projectId: "project" };
 
+const generated = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/;
+const instruction = path => `Please review and address my annotations in \`${path}\``;
+const storageLocation = () => ({ hostId: "store", storageRootPath: "/store" });
+const written = { outcome: "written", sha256: "a".repeat(64), sizeBytes: 123 };
+const mockStorage = { mkdir: () => ({ ok: true }), write: () => written };
+const writes = slot => slot.inspection.sdkCalls.filter(call => call.method === "files.write").map(call => call.args[0]);
+
 const sibling = "../other/b.ts";
 const siblingLabel = "↑/other/b.ts";
 function patch(text) {
@@ -37,12 +44,13 @@ function openReview(t, paths, identical = false, labels = ["", "../other"]) {
     path, revision: path === sibling ? "sibling-rev" : "main-rev", changeKind: "added", origin: "tracked",
     loadMode: "auto", previousPath: null, additions: 1, deletions: 0, binary: false,
   }));
-  const repos = labels.map(label => ({ label, error: null }));
+  const repos = labels.map(label => ({ label, source: label ? "folder" : "main", error: null }));
   const metadata = {};
   let viewed = [];
   const slot = renderSlot(app.appOverlays[0], {}, {
     composer: { scope, text: "Existing draft" },
-    sdk: { threads: {
+    sdk: { files: mockStorage, threads: {
+      storageLocation,
       getPluginMetadata: () => metadata,
       updatePluginMetadata: ({ set, remove }) => {
         for (const key of remove ?? []) delete metadata[key];
@@ -51,10 +59,10 @@ function openReview(t, paths, identical = false, labels = ["", "../other"]) {
     } },
     experimental_rpcContract: git.contract,
     rpc: {
-      status: () => ({ env: { outcome: "available", workspace: { mergeBase: {
+      status: () => ({ env: { outcome: "available", workspace: { checkout: { kind: "detached", headSha: "fed987" }, mergeBase: {
         mergeBaseBranch: "trunk", baseRef: "abc123", commits: [],
       } } } }),
-      files: () => ({ outcome: "available", files, truncated: false, repos,
+      files: () => ({ outcome: "available", files, truncated: false, repos, mergeBaseRef: "ace456",
         initialPatches: paths.includes("b.ts") ? [
           { path: "b.ts", patch: patch(identical ? "sibling" : "main"), truncated: false },
         ] : [] }),
@@ -98,7 +106,9 @@ test("expanded sibling diff opens its own patch and appends hidden notes to the 
   assert.deepEqual(viewed(), [{ path: sibling, revision: "sibling-rev" }]);
   fireEvent.click(slot.getByText("Send to composer"));
   await waitFor(() => assert.match(JSON.stringify(metadata), /Review this/));
-  assert.match(slot.inspection.composer.text, /^Existing draft\s+## \.\.\/other\/b.ts \(file-level\)\nReview this/);
+  assert.match(slot.inspection.composer.text, /^Existing draft\s+# Annotate review .*Z\n\nChanges · All changes/);
+  assert.match(slot.inspection.composer.text, /Main repo: merge base with trunk ace456 → working tree .*HEAD fed987.*Extra repos: working tree, base revisions unavailable/);
+  assert.match(slot.inspection.composer.text, /## \.\.\/other\/b.ts \(file-level\)\n\*\*#1\*\* Review this/);
   assert.deepEqual(slot.inspection.composer.submits, []);
   reopen();
   await slot.findByText(/opened file is hidden/);
@@ -130,10 +140,35 @@ test("a sibling-only review keeps its original ID through Viewed, copy and unmar
   assert.deepEqual(viewed(), [{ path: sibling, revision: "sibling-rev" }]);
   fireEvent.click(slot.getByText("Copy to clipboard"));
   await slot.findByText("Copied");
-  assert.equal(slot.inspection.experimental_clipboardWrites[0].text, "## ../other/b.ts (file-level)\nSibling\n");
+  assert.ok(slot.inspection.experimental_clipboardWrites[0].text.endsWith("## ../other/b.ts (file-level)\n**#1** Sibling\n"));
   fireEvent.click(slot.getByLabelText("Show viewed (1)"));
   fireEvent.click(slot.getByLabelText("Viewed"));
   await waitFor(() => assert.deepEqual(viewed(), []));
+});
+
+test("branch review shares and sends the same Markdown as Copy, including hidden notes", async t => {
+  const { slot } = openReview(t, [sibling]);
+  await slot.findByText(sibling);
+  fireEvent.change(slot.getByLabelText("Comparison"), { target: { value: "branch_committed" } });
+  fireEvent.click(await slot.findByText("Comment on file"));
+  fireEvent.change(slot.getByLabelText(`Comment on ${sibling} (file-level)`), { target: { value: "Check this" } });
+  fireEvent.click(slot.getByLabelText("Viewed"));
+  await slot.findByText(/All files are viewed/);
+  fireEvent.click(slot.getByText("Copy to clipboard"));
+  await slot.findByText("Copied");
+  const copied = slot.inspection.experimental_clipboardWrites[0].text;
+  assert.match(copied, /Branch committed · Main repo: merge base with trunk ace456 → HEAD fed987/);
+  assert.ok(copied.endsWith(`## ${sibling} (file-level)\n**#1** Check this\n`));
+  assert.deepEqual(writes(slot), []);
+  fireEvent.click(slot.getByText("Share as file"));
+  await slot.findByText("Path added to draft");
+  const [{ path, content }] = writes(slot);
+  assert.equal(content.replace(generated, ""), copied.replace(generated, ""));
+  assert.equal(slot.inspection.composer.text, `Existing draft\n\n${instruction(path)}`);
+  fireEvent.click(slot.getByText("Send to composer"));
+  assert.ok(slot.inspection.composer.text.replace(generated, "").trimEnd().endsWith(copied.replace(generated, "").trimEnd()));
+  assert.equal(writes(slot).length, 1);
+  assert.deepEqual(slot.inspection.composer.submits, []);
 });
 
 for (const labels of [["", "../other"], [""]]) {
@@ -180,7 +215,7 @@ function openFiles(t, status = nonGit, { environment, clipboard = true, metadata
     experimental_rpcContract: git.contract,
     rpc: {
       status: () => ({ env: status }),
-      files: () => ({ outcome: "available", files: [], initialPatches: [], repos: [], truncated: false }),
+      files: () => ({ outcome: "available", files: [], initialPatches: [], repos: [], mergeBaseRef: null, truncated: false }),
       viewed: () => ({ files: [] }),
     },
     sdk: {
@@ -196,14 +231,14 @@ function openFiles(t, status = nonGit, { environment, clipboard = true, metadata
       projects: { fileContent: () => files.Workspace },
       threads: {
         storagePaths: () => ({ paths: [row] }),
-        storageLocation: () => ({ hostId: "store", storageRootPath: "/store" }),
+        storageLocation,
         getPluginMetadata: () => metadata,
         updatePluginMetadata: ({ set, remove }) => {
           for (const key of remove ?? []) delete metadata[key];
           return Object.assign(metadata, set);
         },
       },
-      files: { read: ({ hostId, path, rootPath }) => {
+      files: { ...mockStorage, read: ({ hostId, path, rootPath }) => {
         if (hostId === "store" && path === "/store/note.txt" && rootPath === "/store") return files[storage];
         if (hostId === "machine" && ["/data/Extra/note.txt", "/other/Extra/note.txt"].includes(path)) return files.Extra;
         throw Error("Wrong target");
@@ -234,6 +269,116 @@ test("Annotate requires a thread environment", () => {
   assert.equal(app.threadActions[0].item({ thread: { id: scope.threadId, environment: null } }), null);
 });
 
+test("Files creates a fresh, rooted snapshot on each share and leaves it alone on edit and clear", async t => {
+  const { slot, select, metadata } = openFiles(t);
+  await select("Workspace");
+  fireEvent.click(await slot.findByText("Comment on file"));
+  assert.ok(slot.getByText("Share as file").disabled);
+  for (const comment of ["First", "Second"]) {
+    fireEvent.change(slot.getByLabelText("Comment on Workspace/note.txt (file-level)"), { target: { value: comment } });
+    fireEvent.click(slot.getByText("Share as file"));
+    await slot.findByText("Path added to draft");
+    const { path, content, ...options } = writes(slot).at(-1);
+    const [timestamp] = content.match(generated);
+    assert.ok(path.startsWith(`/store/annotations/review-${timestamp.replaceAll(":", "-")}-`));
+    assert.match(path, /-[a-f0-9]{24}\.md$/);
+    assert.deepEqual(options, { hostId: "store", rootPath: "/store", contentEncoding: "utf8",
+      createParents: true, expectedSha256: null });
+    assert.match(content, /File · Workspace\/note.txt · SHA-256 [a-f0-9]{12}/);
+    assert.doesNotMatch(content, /workspace source/);
+    assert.ok(content.endsWith(`**#1** ${comment}\n`));
+    assert.ok(slot.inspection.composer.text.endsWith(instruction(path)));
+  }
+  const calls = slot.inspection.sdkCalls.filter(call => ["threads.storageLocation", "files.mkdir", "files.write"].includes(call.method));
+  assert.deepEqual(calls.map(call => call.method), ["threads.storageLocation", "files.mkdir", "files.write",
+    "threads.storageLocation", "files.mkdir", "files.write"]);
+  assert.deepEqual(calls[0].args[0], { threadId: "owner" });
+  assert.deepEqual(calls[1].args[0], { hostId: "store", path: "/store", recursive: true });
+  assert.notEqual(writes(slot)[0].path, writes(slot)[1].path);
+  fireEvent.click(slot.getByText("Clear all"));
+  fireEvent.click(within(slot.getByRole("dialog", { name: "Clear all notes" })).getByText("Clear all"));
+  await waitFor(() => assert.deepEqual(metadata, {}));
+  assert.deepEqual(slot.inspection.sdkCalls.filter(call => call.method.startsWith("files.")).map(call => call.method),
+    ["files.mkdir", "files.write", "files.mkdir", "files.write"]);
+  assert.doesNotMatch(slot.inspection.composer.text, /First|Second/);
+  assert.deepEqual(slot.inspection.composer.submits, []);
+});
+
+function temporary(t, diff, files, owner = scope) {
+  const slot = renderSlot(diff ? app.diffRenderers[0] : app.sourceCodeRenderers[0], {
+    Original: () => null, path: "b.ts", overflow: "scroll",
+    ...(diff ? { patch: patch("private text"), view: "split" } : { content: "private text", highlightedLines: null }),
+  }, { composer: { scope: owner }, sdk: { files, threads: { storageLocation } } });
+  t.after(() => slot.lifecycle.unmount());
+  fireEvent.click(slot.getByText("Annotate"));
+  return slot;
+}
+
+test("a temporary review outside a thread can only copy", async t => {
+  const slot = temporary(t, false, mockStorage, { kind: "new-thread", projectId: null });
+  fireEvent.click(await slot.findByText("Comment on file"));
+  fireEvent.change(slot.getByLabelText("Comment on b.ts (file-level)"), { target: { value: "Note" } });
+  assert.equal(slot.getByText("Share as file").disabled, true);
+  assert.equal(slot.getByText("Send to composer").disabled, true);
+  assert.equal(slot.getByText("Copy to clipboard").disabled, false);
+  assert.deepEqual(slot.inspection.sdkCalls, []);
+});
+
+test("temporary patch exposes the saved path if the originating composer disappears", async t => {
+  const pending = Promise.withResolvers();
+  const slot = temporary(t, true, { ...mockStorage, write: () => pending.promise });
+  fireEvent.click(await slot.findByText("Comment on file"));
+  fireEvent.change(slot.getByLabelText("Comment on b.ts (file-level)"), { target: { value: "Patch note" } });
+  fireEvent.click(slot.getByText("Share as file"));
+  await waitFor(() => assert.equal(writes(slot).length, 1));
+  await slot.behavior.setComposerScope({ ...scope, threadId: "other" });
+  await act(async () => pending.resolve(written));
+  const [{ path, content }] = writes(slot);
+  assert.equal((await slot.findByLabelText("Path to copy")).value, path);
+  assert.match(content, /Temporary patch · b.ts .*Git revisions unavailable/);
+  assert.doesNotMatch(content, /private text|diff --git/);
+  assert.equal(slot.inspection.composer.text, "");
+  assert.deepEqual(slot.inspection.composer.submits, []);
+});
+
+test("temporary source never appends a conflicting path and can retry with a fresh name", async t => {
+  let conflict = true;
+  const slot = temporary(t, false, { ...mockStorage, write: () => conflict ? { outcome: "conflict", currentSha256: null } : written });
+  fireEvent.click(await slot.findByText("Comment on file"));
+  fireEvent.change(slot.getByLabelText("Comment on b.ts (file-level)"), { target: { value: "Source note" } });
+  fireEvent.click(slot.getByText("Share as file"));
+  await waitFor(() => assert.equal(slot.inspection.experimental_errorToasts.length, 1));
+  assert.equal(slot.inspection.composer.text, "");
+  conflict = false;
+  fireEvent.click(slot.getByText("Share as file"));
+  await slot.findByText("Path added to draft");
+  const [first, second] = writes(slot);
+  assert.notEqual(first.path, second.path);
+  assert.match(second.content, /Temporary file · b.ts .*SHA-256/);
+  assert.doesNotMatch(second.content, /private text/);
+  assert.equal(slot.inspection.composer.text, instruction(second.path));
+});
+
+test("Markdown from another thread shares into the opening composer's storage", async t => {
+  const slot = renderSlot(app.fileOpeners[0], {
+    Original: () => null, path: "file.md", source: { kind: "thread-storage", threadId: "source" },
+  }, { composer: { scope }, sdk: {
+    threads: { storageLocation: ({ threadId }) => ({ hostId: threadId, storageRootPath: `/thread files/${threadId}` }) },
+    files: { ...mockStorage, read: () => text("# Title") },
+  } });
+  t.after(() => slot.lifecycle.unmount());
+  fireEvent.click(slot.getByText("Annotate"));
+  fireEvent.click(await slot.findByText("Comment on file"));
+  fireEvent.change(slot.getByLabelText("Comment on file.md (file-level)"), { target: { value: "Review" } });
+  fireEvent.click(slot.getByText("Share as file"));
+  await slot.findByText("Path added to draft");
+  assert.equal(slot.inspection.sdkCalls.find(call => call.method === "files.read").args[0].hostId, "source");
+  const [{ hostId, path }] = writes(slot);
+  assert.equal(hostId, "owner");
+  assert.ok(path.startsWith("/thread files/owner/annotations/"));
+  assert.equal(slot.inspection.composer.text, instruction(path));
+});
+
 test("non-Git opens Files, isolates same-name drafts and rechecks the source before export", async t => {
   const { slot, files, select, metadata } = openFiles(t);
   await select("Workspace");
@@ -251,10 +396,13 @@ test("non-Git opens Files, isolates same-name drafts and rechecks the source bef
   await comment(storage, "Third");
   fireEvent.click(slot.getByText("Copy to clipboard"));
   await slot.findByText("Copied");
-  assert.equal(slot.inspection.experimental_clipboardWrites[0].text, `## ${storage}/note.txt (file-level)\nThird\n`);
+  const copied = slot.inspection.experimental_clipboardWrites[0].text;
+  assert.ok(copied.includes(`File · ${storage}/note.txt · SHA-256 `));
+  assert.equal(copied.slice(copied.indexOf("## ")), `## ${storage}/note.txt (file-level)\n**#1** Third\n`);
   files[storage] = text("new source");
-  fireEvent.click(slot.getByText("Send to composer"));
+  fireEvent.click(slot.getByText("Share as file"));
   assert.match((await slot.findByLabelText(`Earlier notes on ${storage}/note.txt`)).value, /Third/);
+  assert.deepEqual(writes(slot), []);
   assert.equal(slot.inspection.composer.text, "");
   assert.equal(slot.getByText("Send to composer").disabled, true);
   fireEvent.click(slot.getByText("Clear all"));
@@ -320,7 +468,7 @@ test("an extra file exports while filtered out but not after replacement between
   await slot.findByText("1 file");
   fireEvent.click(slot.getByText("Copy to clipboard"));
   await slot.findByText("Copied");
-  assert.equal(slot.inspection.experimental_clipboardWrites[0].text, "## Extra/note.txt (file-level)\nKeep\n");
+  assert.ok(slot.inspection.experimental_clipboardWrites[0].text.endsWith("## Extra/note.txt (file-level)\n**#1** Keep\n"));
   files.folder = "/other/Extra";
   fireEvent.click(slot.getByText("Send to composer"));
   await slot.findByText(/Could not confirm this file/);
@@ -375,6 +523,6 @@ test("unavailable Git still lets Files append notes to the owning composer", asy
   fireEvent.click(await slot.findByText("Comment on file"));
   fireEvent.change(slot.getByLabelText("Comment on Extra/note.txt (file-level)"), { target: { value: "Check" } });
   fireEvent.click(slot.getByText("Send to composer"));
-  await waitFor(() => assert.match(slot.inspection.composer.text, /^## Extra\/note.txt \(file-level\)\nCheck/));
+  await waitFor(() => assert.ok(slot.inspection.composer.text.includes("## Extra/note.txt (file-level)\n**#1** Check")));
   assert.deepEqual(slot.inspection.composer.submits, []);
 });

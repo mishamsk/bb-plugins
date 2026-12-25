@@ -111,6 +111,7 @@ function FileReview({ threadId, environmentId, target, label, close, reload }: C
       : <Editor key={revision} viewer={{ path: label, content: source.content, highlightedLines: null, overflow: "wrap" }}
           notes={notes} setNotes={edit} actions={checking ? <span role="status">Checking file…</span> : null} />}
     <ReviewFooter threadId={threadId} environmentId={environmentId} draft={draft} label={label}
+      context={`File · ${label} · SHA-256 ${revision?.slice(0, 12)}`}
       count={notes.filter(note => note.comment.trim()).length} output={checking ? "" : formatNotes(label, notes)}
       validate={validate} close={close} />
   </>;

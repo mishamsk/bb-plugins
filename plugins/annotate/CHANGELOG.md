@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+
+- **Share as file** saves a new Markdown snapshot in thread storage and adds a short instruction with its path to the draft. You decide when to send. Editing or clearing notes leaves snapshots intact.
+- All three exports include a UTC timestamp, file or comparison details, a line legend and numbered comments under revdiff headings.
+
 ## 0.3.0
 
 - Open **Annotate** from the thread header. Start in **Changes** for Git workspaces or **Files** without Git.

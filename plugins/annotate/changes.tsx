@@ -11,7 +11,7 @@ import { FileTree, FileTreeProvider } from "bb-file-tree";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { Note } from "./annotations";
 import { button, Editor, showDialog } from "./editor";
-import { comparison, git, matchingPaths, patchKey, treePath, type ChangedFile, type ChangeSet, type Target } from "./git";
+import { changesContext, comparison, git, matchingPaths, patchKey, treePath, type ChangedFile, type ChangeSet, type Target } from "./git";
 import { collectReview } from "./review";
 import { EarlierNotes, Message, ReviewFooter, useDraft, Warning, type Context } from "./draft";
 import { Files, type Selection } from "./files";
@@ -133,6 +133,7 @@ function Review({ threadId, environmentId, source }: Request) {
       {!noMainRepo && (status.error || row?.outcome !== "available") &&
         <Warning retry={status.refetch}>Could not refresh the merge base.</Warning>}
       <Comparison key={JSON.stringify(target)} threadId={threadId} environmentId={environmentId}
+        headSha={!status.error && row?.outcome === "available" ? row.workspace.checkout?.headSha : null}
         target={target} source={source} selected={selected} select={select} />
     </> : <Files threadId={threadId} environmentId={environmentId} selection={selection}
       onSelect={next => { setMode("Files"); selectFile(next); }} close={close} />}
@@ -172,8 +173,8 @@ function useOpeningPath(scope: Scope, data: ChangeSet | null, source: Request["s
   return match;
 }
 
-function Comparison({ threadId, environmentId, target, source, selected, select }: Request & Scope & {
-  selected?: string; select: (path: string) => void;
+function Comparison({ threadId, environmentId, target, headSha, source, selected, select }: Request & Scope & {
+  headSha?: string | null; selected?: string; select: (path: string) => void;
 }) {
   const { draft, entries, error } = useDraft({ threadId, environmentId }, target);
   const scope = { environmentId, target };
@@ -262,7 +263,7 @@ function Comparison({ threadId, environmentId, target, source, selected, select 
       </> : <Message>{total ? "All files are viewed. Turn on Show viewed to see them." : "No files changed in this comparison."}</Message>}
     </div>
     <ReviewFooter threadId={threadId} environmentId={environmentId} draft={draft}
-      count={count} output={output} close={close} />
+      count={count} context={changesContext(target, data, headSha)} output={output} close={close} />
   </>;
 }
 

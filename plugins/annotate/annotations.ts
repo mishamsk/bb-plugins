@@ -45,11 +45,25 @@ export function location(note: Note) {
 }
 
 export function formatNotes(path: string, notes: Note[]) {
-  return notes.filter(note => note.comment.trim())
-    .sort((a, b) => a.start - b.start)
-    .map(note => {
+  return formatFiles(new Map([[path, notes]]));
+}
+
+export function formatFiles(files: Map<string, Note[]>) {
+  // Number only included notes, independently of edit order or tree visibility.
+  const records: string[] = [];
+  for (const path of [...files.keys()].sort()) {
+    const notes = files.get(path)!.filter(note => note.comment.trim())
+      .sort((a, b) => a.start - b.start || a.end - b.end || a.mark.charCodeAt(0) - b.mark.charCodeAt(0));
+    for (const note of notes) {
       // Escape potential record headers, including already indented ones.
       const body = note.comment.replace(/^ *## /gm, " $&");
-      return `## ${path}${location(note)}\n${body}\n`;
-    }).join("\n");
+      records.push(`## ${path}${location(note)}\n**#${records.length + 1}** ${body}\n`);
+    }
+  }
+  return records.join("\n");
+}
+
+export function reviewMarkdown(context: string, output: string, generated: string) {
+  return `# Annotate review · ${generated}\n\n${context}\n\n`
+    + "Lines: (+) added/new, (-) deleted/old, ( ) context/new or source.\n\n" + output;
 }
