@@ -225,8 +225,6 @@ export const writeResultSchema = z.object({
   queuedUntil: z.number().optional(),
   queuedFor: z.string().optional(),
   routeRecorded: z.boolean().optional(),
-  receipt: z.enum(["sent", "queued", "failed"]).optional(),
-  receiptQueuedUntil: z.number().optional(),
   /** The item's attention as last read from Kata, when it was read. */
   fresh: z.object({ revision: z.number(), attention: z.string().nullable(), attentionMessage: z.string().nullable() }).strict().nullable(),
 }).strict();
@@ -291,7 +289,7 @@ export const rpcContract = defineRpcContract({
     output: writeResultSchema,
   },
   reply: {
-    experimental_description: "Answer a decision card: post the reply as an answer comment, clear its attention flag and message only if the card has not changed since it was read, then deliver the posted answer to the requester and send a reference-only receipt when enabled.",
+    experimental_description: "Answer a decision card: post the reply as an answer comment, clear its attention flag and message only if the card has not changed since it was read, then deliver the posted answer once to the requester thread recorded on the card.",
     input: z.object({
       ref: refInput, body: z.string().max(20_000), requestId: requestIdInput, ...writerInput,
       // Accept legacy input only to return a useful upgrade error before doing any work.

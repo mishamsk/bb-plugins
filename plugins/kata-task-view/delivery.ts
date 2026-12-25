@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { WriteResult } from "./contract.ts";
 import type { KataClient, KataShow } from "./kata.ts";
 import { answerComment, answerOf, isDecision, requestTag, roundOf, THREAD_ID } from "./model.ts";
-import type { Config, ProviderTarget } from "./settings.ts";
+import type { Config } from "./settings.ts";
 
 type Sdk = BbPluginApi["sdk"];
 type Kv = BbPluginApi["storage"]["kv"];
@@ -62,7 +62,7 @@ async function requesterTarget(sdk: Sdk, thread: Thread) {
   return { provider, machine, model, exactHost: true };
 }
 
-async function schedule(sdk: Sdk, target: (ProviderTarget & { exactHost?: boolean }) | null): Promise<number | undefined> {
+async function schedule(sdk: Sdk, target: Awaited<ReturnType<typeof requesterTarget>>): Promise<number | undefined> {
   if (!target) return;
   try {
     const limit = await within(readProviderLimit(sdk, z, {
@@ -102,7 +102,7 @@ export function replyBinding({ issue, comments }: KataShow, config: Config) {
   const questions = comments.filter(c => c.body.trimStart().split(/\s+/, 2).join(" ") === `question r:${id}`);
   return digest([issue.uid, issue.qualified_id, id, config.kata.server, config.writeActor,
     config.attentionKey, config.attentionMessageKey, config.initiativeProject, config.decisionLabel,
-    config.threadKey, issue.metadata[config.threadKey], config.decisionNotifyThread, config.decisionNotifyProvider,
+    config.threadKey, issue.metadata[config.threadKey],
     issue.title, issue.body, issue.metadata["decision.question"], issue.metadata["decision.options"],
     issue.metadata["decision.recommendation"], issue.metadata["decision.links"], questions.map(c => [c.author, c.body])]);
 }
@@ -165,7 +165,7 @@ export async function bindSubmission(route: ReplyRoute, request: ReplyInput, com
   return { ...retry, body, onRefusal: () => removeGuard(kv, key) };
 }
 
-/** Undefined means no guard required (chat or disabled delivery). Null means the ledger or
+/** Undefined means no guard required (a chat answer). Null means the ledger or
  * guard cannot be verified. A stored submission always wins over the claimed source. */
 export async function submission(kv: Kv, show: KataShow, config: Config) {
   const { issue } = show;
@@ -174,11 +174,11 @@ export async function submission(kv: Kv, show: KataShow, config: Config) {
   const answers = show.comments.filter(c => answerOf([c], issue.short_id, round));
   const answer = answers[0];
   if (!answer || answers.length !== 1) return null;
-  if (!issue.uid) return config.decisionNotifyThread ? null : undefined;
+  if (!issue.uid) return null;
   const saved = await within(kv.get<Guard>(guardKey(issue.uid, round)), timing.notifyTimeoutMs);
   if (saved === undefined) {
     const header = answer.body.trimStart().split("\n", 1)[0]!;
-    return config.decisionNotifyThread && /\bsrc\s+button\b/.test(header) ? null : undefined;
+    return /\bsrc\s+button\b/.test(header) ? null : undefined;
   }
   const record = proof(show, config, answer.body);
   if (!record || answer.author !== config.writeActor || !saved || saved.answer !== record.answer
@@ -222,7 +222,7 @@ export async function verifyClear(route: ReplyRoute, ref: string, body: string, 
  * read also verifies the final clear. Otherwise keep it for Finish or recovery. */
 export async function reconcileDelivery(kv: Kv, show: KataShow, config: Config) {
   const { issue } = show;
-  if (!config.decisionNotifyThread || !issue.uid || issue.status !== "open") return;
+  if (!issue.uid || issue.status !== "open") return;
   const record = await submission(kv, show, config);
   if (!record) return;
   if (marked(show, `${issue.short_id}.r${roundOf(issue.metadata)}`)) {
@@ -247,16 +247,21 @@ function postedAnswer(show: KataShow, request: ReplyInput, route: ReplyRoute, sh
   return { quote: lines.join("\n"), tag };
 }
 
+// The route is the thread the creator recorded on the card. When Kata's author is a bb thread,
+// it is the verified creator and must be that route. Any other author (a legacy actor) keeps it.
+function creatorDiffers(card: KataShow["issue"], requester: string) {
+  const author = card.author?.trim();
+  return Boolean(author && THREAD_ID.test(author) && author !== requester);
+}
+
 export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteResult, route: ReplyRoute): Promise<WriteResult> {
   const { ref, round } = request;
   const { config, requester, kata, uid } = route;
-  const chief = config.decisionNotifyThread;
   const short = ref.slice(ref.indexOf("#") + 1);
   const id = `${short}.r${round}`;
-  const wake = requester === chief;
   const skipped = (reason: string): WriteResult => ({ ...result, notified: "failed", message: `${result.message} ${reason}` });
-  if (!chief) return { ...result, notified: "off", message: `${result.message} Notifications are off.` };
   if (!requester || !THREAD_ID.test(requester)) return skipped("No valid requester on the card. The answer stays in Kata.");
+  if (creatorDiffers(route.show.issue, requester)) return skipped("The card's creator and route differ. Nothing was sent. The answer stays in Kata.");
   if (result.wroteAs || !route.expected) return skipped("Check the answer and its author in Kata. Nothing was sent.");
   const stale = "The card, requester or settings changed. Nothing was sent.";
   const already = (): WriteResult => ({ ...result, message: `${result.message} Already routed or applied. Nothing resent.` });
@@ -276,7 +281,7 @@ export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteR
     const card = show.issue;
     if (!uid || card.uid !== uid || card.short_id !== short || card.status !== "open" || !isDecision(card, config)
       || card.revision !== result.fresh?.revision || roundOf(card.metadata) !== round
-      || card.metadata[config.threadKey] !== requester) return skipped(stale);
+      || card.metadata[config.threadKey] !== requester || creatorDiffers(card, requester)) return skipped(stale);
     if (show.commentsTruncated) return skipped("Kata cut off the ledger. Nothing was sent.");
     if (marked(show, id)) {
       await reconcileDelivery(route.kv, show, config);
@@ -288,9 +293,7 @@ export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteR
     key = createHash("sha256").update(`routed:${uid}:${ref}:${id}:${answer.tag}`).digest("hex").slice(0, 40);
     if (record.saved.pending) return skipped("Previous delivery unconfirmed. Check the thread, queue and Kata. Nothing resent.");
     if (!await route.current()) return skipped(stale);
-    const header = `[decision] r:${id} ${ref}`;
-    text = wake ? `${header}\nRead the answer on the card.`
-      : `${header}\nQuoted user answer\n${answer.quote}\n\nCheck the question and answer on ${ref}. Act only if round ${round} is current, the quote matches its sole answer and no "applied r:${id}" exists. After applying, comment "applied r:${id} → <what>" with --idempotency-key ap-${id} and describe what you did.`;
+    text = `[decision] r:${id} ${ref}\nQuoted user answer\n${answer.quote}\n\nCheck the question and answer on ${ref}. Act only if round ${round} is current, the quote matches its sole answer and no "applied r:${id}" exists. After applying, comment "applied r:${id} → <what>" with --idempotency-key ap-${id} and describe what you did.`;
     await within(route.kv.set(record.key, { ...record.saved, pending: true }), timing.notifyTimeoutMs);
     let rollback = true;
     try {
@@ -323,13 +326,13 @@ export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteR
     return skipped("Requester delivery unconfirmed. Check the thread, queue and Kata. Automatic delivery is blocked.");
   }
 
-  // An accepted send stays accepted even if either of these independent follow-ups fails.
+  // An accepted send stays accepted even if recording its marker fails.
   const queued = accepted.delivery === "queued";
-  let message = `${result.message} ${wake ? "Card reference" : "Reply"} ${accepted.delivery} to ${requester}.`;
+  let message = `${result.message} Reply ${accepted.delivery} to ${requester}.`;
   let routeRecorded = false;
   try {
     let ledger = await kata.show(ref);
-    // Record the accepted destination even if receipt settings changed during send.
+    // Record the accepted destination even if settings changed during send.
     // This KataClient checks the original write scope and actor at each launch.
     if (ledger.issue.uid === uid) {
       const body = `routed r:${id} → ${requester}`;
@@ -343,22 +346,8 @@ export async function deliverReply(sdk: Sdk, request: ReplyInput, result: WriteR
     }
   } catch { /* Never expose diagnostics or downgrade the accepted delivery. */ }
   if (!routeRecorded) message += " Routing marker unconfirmed. Check Kata and the thread before retrying.";
-  const primary: WriteResult = {
+  return {
     ...result, message, routeRecorded, notified: queued ? "queued" : "yes",
     ...(accepted.at ? { queuedUntil: accepted.at, queuedFor: provider } : {}),
   };
-  if (wake) return primary;
-  try {
-    const thread = await liveThread(sdk, chief);
-    const watched = config.decisionNotifyProvider;
-    const sendAt = watched && watched.provider !== "codex" && watched.provider === thread?.providerId.toLowerCase()
-      ? await schedule(sdk, watched) : undefined;
-    const live = thread && await liveThread(sdk, chief);
-    if (thread && live && live.providerId === thread.providerId && live.environmentHostId === thread.environmentHostId && await route.current()) {
-      const receipt = await send(sdk, chief, `[decision receipt] ${ref} r:${id} → ${requester}`, sendAt);
-      return { ...primary, receipt: receipt.delivery, ...(receipt.at ? { receiptQueuedUntil: receipt.at } : {}),
-        message: `${message} Receipt ${receipt.delivery}.` };
-    }
-  } catch { /* Receipt errors may include the original SDK input. */ }
-  return { ...primary, receipt: "failed", message: `${message} Receipt unconfirmed.` };
 }

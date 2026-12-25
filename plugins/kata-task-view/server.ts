@@ -51,8 +51,7 @@ type Recent = {
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
 /** Everything that changes what Kata returns or how it is filtered; keys the caches. Hashed, as it includes the token; never leaves the server. */
-// decisionNotifyProvider is left out: it changes no read, and leaving it out keeps the keys (and the last good copies stored under them) as before the setting existed.
-const kataScope = ({ decisionNotifyProvider: _provider, ...config }: Config) => hash({ ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, writeActor: "" });
+const kataScope = (config: Config) => hash({ ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, writeActor: "" });
 /**
  * The settings that decide where, as whom and on what a write lands, with the KATA_* environment
  * kata inherits (an in-process token change issues a new scope too). Compared in memory only.
@@ -788,9 +787,7 @@ export default async function plugin(bb: BbPluginApi) {
             current: async () => {
               const now = await readConfig();
               return facts.generation === run.generation && isCurrent(run) && scopeFor(now) === request.scope && now.threadKey === config.threadKey
-                && now.decisionNotifyThread === config.decisionNotifyThread && now.decisionLabel === config.decisionLabel
-                && now.initiativeProject === config.initiativeProject
-                && JSON.stringify(now.decisionNotifyProvider) === JSON.stringify(config.decisionNotifyProvider);
+                && now.decisionLabel === config.decisionLabel && now.initiativeProject === config.initiativeProject;
             },
             invalidate: () => { details.get(ref)?.clear(); invalidate([detailTag(ref)]); },
           };
@@ -862,7 +859,7 @@ export default async function plugin(bb: BbPluginApi) {
         // question and answer guard protects both clears regardless of the draft id.
         if (existing) {
           const original = await submission(route.kv, route.show, config).catch(() => null);
-          if (original === null || (ownOnCard && config.decisionNotifyThread && !original)) {
+          if (original === null || (ownOnCard && !original)) {
             return { status: "conflict", step: "preflight", posted: ownOnCard ? "unknown" : "no", fresh, message: "The original question, requester or answer could not be verified. Check Kata and the thread. Nothing was cleared or sent." };
           }
           guardedAnswer = original?.body;
@@ -895,7 +892,7 @@ export default async function plugin(bb: BbPluginApi) {
 
       if (!existing) {
         let onRefusal: (() => Promise<void>) | undefined;
-        if (request.kind === "reply" && facts.route && config.decisionNotifyThread) {
+        if (request.kind === "reply" && facts.route) {
           const guard = await bindSubmission(facts.route, request, key).catch(() => null);
           if (!guard) {
             return { status: "error", step: "preflight", posted: "no", fresh, message: "Could not bind this reply to the original card and answer. Nothing was written. Check Kata before retrying." };

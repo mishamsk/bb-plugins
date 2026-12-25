@@ -474,7 +474,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   await harness.lifecycle.dispose();
 });
 
-test("decision cards: the Decisions tab, the card detail, and direct Reply with a separate receipt", async () => {
+test("decision cards: the Decisions tab, the card detail, and direct Reply to the card's requester only", async () => {
   const dir = mkdtempSync(join(tmpdir(), "kata-task-view-decisions-"));
   const kataLog = join(dir, "kata.log");
   const token = join(dir, "token");
@@ -486,7 +486,6 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   let requester: string | undefined = "thr_request1";
   let archived = false;
   let provider = "codex";
-  let chiefProvider = "claude-code";
   let busy = false;
   let badResult = false;
   let afterSend: (() => void) | undefined;
@@ -511,7 +510,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
       kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", kataEnv,
       excludedProjects: "plans", excludedLabels: "scratch", initiativeProject: "plans",
       attentionKey: "attention", attentionValues: "needs-help,stuck", attentionMessageKey: "attention_msg", somedayKey: "someday",
-      writeActor: "tester", threadKey: "bb.thread", decisionNotifyThread: "thr_router1", decisionFileHost: "host_files",
+      writeActor: "tester", threadKey: "bb.thread", decisionFileHost: "host_files",
     },
     sdk: {
       plugins: {
@@ -541,7 +540,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
       threads: {
         list: async ({ threadIds = [] }) => [
           { id: "thr_request1", archivedAt: archived ? 1 : null, deletedAt: null, providerId: provider, environmentHostId: "host_studio" },
-          { id: "thr_router1", archivedAt: null, deletedAt: null, providerId: chiefProvider, environmentHostId: "host_studio" },
+          { id: "thr_router1", archivedAt: null, deletedAt: null, providerId: "claude-code", environmentHostId: "host_studio" },
         ].filter(row => threadIds.includes(row.id)),
         defaultExecutionOptions: async () => ({ model: "claude-sonnet-4-6" }),
         send: async input => {
@@ -611,7 +610,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   assert.equal((await detailOf("acme#a1")).decision, null);
 
   // Reply: the answer comment in the ledger format under a key from the card, round and request,
-  // the flag and message cleared under the revision shown, then a direct reply and a metadata-only receipt.
+  // the flag and message cleared under the revision shown, then one reply to the route its creator recorded.
   const writer = card.writer!;
   const binding = async () => (await harness.behavior.callRpc("detail", { ref: "plans#d1", refresh: true }) as TaskDetail).decision!.binding;
   const reply = async (input: Record<string, unknown>) => await harness.behavior.callRpc("reply", {
@@ -627,8 +626,8 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   assert.deepEqual([staleDraft.status, writes().length, attempts.length], ["conflict", 0, 0]);
   await harness.behavior.setSettings({ threadKey: "bb.thread" });
   const replied = await reply({ body: "> annotated line\n\nprivate note\n\nB\nkeep it small" });
-  assert.deepEqual([replied.status, replied.posted, replied.notified, replied.routeRecorded, replied.receipt],
-    ["ok", "yes", "yes", true, "sent"]);
+  assert.deepEqual([replied.status, replied.posted, replied.notified, replied.routeRecorded],
+    ["ok", "yes", "yes", true]);
   const key = `bb-ktv-${createHash("sha256").update(`${writer.scope}:req-reply1:plans#d1:r1`).digest("hex").slice(0, 40)}`;
   assert.deepEqual(writes().slice(0, 3), [
     // The ledger line the decision sweep parses, then this request's tag.
@@ -636,12 +635,10 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
     ["meta", "unset", "plans#d1", "attention", "--if-match", "4", "--if-value=needs-help", "--as=tester", "--json"],
     ["meta", "unset", "plans#d1", "attention_msg", "--if-match", "5", "--if-value=Approve the lean plan (B)?", "--as=tester", "--json"],
   ]);
-  const receipt = { threadId: "thr_router1", mode: "queue-if-active", input: [{ type: "text", mentions: [],
-    text: "[decision receipt] plans#d1 r:d1.r1 → thr_request1" }] };
-  assert.deepEqual([...sent], [
+  // Exactly one send, to the requester (Kata's author for this card), and nothing anywhere else.
+  assert.deepEqual([...attempts], [
     { threadId: "thr_request1", mode: "queue-if-active", input: [{ type: "text", mentions: [],
       text: '[decision] r:d1.r1 plans#d1\nQuoted user answer\n> > annotated line\n>\n> private note\n>\n> B\n> keep it small\n\nCheck the question and answer on plans#d1. Act only if round 1 is current, the quote matches its sole answer and no "applied r:d1.r1" exists. After applying, comment "applied r:d1.r1 → <what>" with --idempotency-key ap-d1.r1 and describe what you did.' }] },
-    receipt,
   ]);
   assert.deepEqual(writes()[3]!.slice(0, 5), ["comment", "plans#d1", "--body=routed r:d1.r1 → thr_request1", "--as=tester", "--idempotency-key"]);
   assert.match(writes()[3]![5]!, /^bb-ktv-[0-9a-f]{40}$/);
@@ -649,7 +646,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   const after = await view("decisions");
   assert.deepEqual([refs(after.decisions!.needsYou), refs(after.decisions!.answered)], [["plans#d3"], ["plans#d1", "plans#d2"]]);
 
-  // A failed or ambiguous send leaves the answer in Kata and never emits a receipt.
+  // A failed or ambiguous send leaves the answer in Kata.
   // Independent scenarios share a fixture ref. Give each a new card UID unless reopening a card.
   let fixtureId = 0;
   const reflag = (revision: number, round = "1", extra: Record<string, unknown> = {}) => writeFileSync(join(dir, "decision.json"), JSON.stringify({
@@ -659,31 +656,31 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   // A comment key persisted in Kata even when the answer no longer appears on the card.
   reflag(9, "1", { uid: "uid-d1" });
   const mismatch = await reply({ revision: 9, body: "A different reply" });
-  assert.deepEqual([mismatch.reconcile, mismatch.posted, attempts.length], ["mismatch", "no", 2]);
+  assert.deepEqual([mismatch.reconcile, mismatch.posted, attempts.length], ["mismatch", "no", 1]);
   assert.deepEqual(await bb.storage.kv.list("reply:"), []);
   reflag(10);
   sendFails = requester;
   const unnotified = await reply({ requestId: "req-reply2", revision: 10 });
   sendFails = "";
-  assert.deepEqual([unnotified.status, unnotified.notified, unnotified.receipt], ["ok", "failed", undefined]);
+  assert.deepEqual([unnotified.status, unnotified.notified], ["ok", "failed"]);
   assert.doesNotMatch(unnotified.message, /private|keep it small/);
   reflag(11);
   sendHangs = true;
   const hung = await reply({ requestId: "req-reply8", revision: 11 });
   sendHangs = false;
-  assert.deepEqual([hung.status, hung.notified, attempts.length], ["ok", "failed", 4]);
+  assert.deepEqual([hung.status, hung.notified, attempts.length], ["ok", "failed", 3]);
   assert.match(hung.message, /unconfirmed/);
-  // Settings that move the notice elsewhere while the write runs skip it: it never goes to the new thread.
+  // Settings that move the route while the write runs skip the reply: it never goes to another thread.
   reflag(70);
   writeFileSync(join(dir, "unset-hold"), "");
   const moving = reply({ requestId: "req-reply9", revision: 70 });
   while (!logLines(kataLog).some(entry => entry.args.slice(0, 4).join(" ") === "meta unset plans#d1 attention" && entry.args.includes("70"))) await new Promise(done => setTimeout(done, 20));
-  await harness.behavior.setSettings({ decisionNotifyThread: "thr_other1" });
+  await harness.behavior.setSettings({ threadKey: "other.thread" });
   rmSync(join(dir, "unset-hold"));
   const moved = await moving;
-  assert.deepEqual([moved.status, moved.step, moved.notified, sent.length], ["conflict", "message", undefined, 2]);
+  assert.deepEqual([moved.status, moved.step, moved.notified, sent.length], ["conflict", "message", undefined, 1]);
   assert.equal((await detailOf("plans#d1")).decision!.messageSet, true);
-  await harness.behavior.setSettings({ decisionNotifyThread: "thr_router1" });
+  await harness.behavior.setSettings({ threadKey: "bb.thread" });
   // The write scope after the settings changed back; a card with nothing to answer has no writer to read it from.
   let scope = "";
   const live = async () => scope ||= (await harness.behavior.callRpc("detail", { ref: "plans#d1", refresh: true }) as TaskDetail).writer!.scope;
@@ -697,7 +694,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   const beforePartial = sent.length;
   const same = { requestId: "req-part1", revision: 30, scope: await live() };
   const [stopped, concurrent] = await Promise.all([reply(same), reply({ ...same, body: "" })]);
-  assert.deepEqual([stopped.routeRecorded, concurrent.notified, sent.length - beforePartial], [true, undefined, 2]);
+  assert.deepEqual([stopped.routeRecorded, concurrent.notified, sent.length - beforePartial], [true, undefined, 1]);
   rmSync(join(dir, "unset-fail"));
   assert.deepEqual([stopped.status, stopped.posted, /press Reply again to finish/.test(stopped.message), answers() - answered], ["partial", "yes", true, 1]);
   const halfway = await detailOf("plans#d1");
@@ -708,7 +705,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   rmSync(join(dir, "unset-fail"));
   assert.deepEqual([again1.status, again1.posted, answers() - answered], ["partial", "yes", 1]);
   const finished = await reply({ ...same, body: "" });
-  assert.deepEqual([finished.status, finished.posted, sent.length - beforePartial, answers() - answered], ["ok", "yes", 2, 1]);
+  assert.deepEqual([finished.status, finished.posted, sent.length - beforePartial, answers() - answered], ["ok", "yes", 1, 1]);
   assert.match(finished.message, /Already routed/);
   // The flag cleared but not the message: the card offers its writer, and Reply clears the message only.
   reflag(40);
@@ -825,13 +822,13 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   assert.deepEqual([writes().length - before, attempts.length - sentAt], [1, 0]);
   writeFileSync(stateFile, unanswered);
   const retried = await submit(retryCard);
-  assert.deepEqual([retried.status, retried.notified, retried.receipt, attempts.length - sentAt], ["ok", "yes", "sent", 2]);
+  assert.deepEqual([retried.status, retried.notified, attempts.length - sentAt], ["ok", "yes", 1]);
   // Exact original ledger tag, quote and --idempotency-key despite the new draft and scope.
   assert.deepEqual(writes()[before + 1], writes()[before]);
   assert.equal((await readCard()).comments.filter(c => c.body.startsWith("answer r:d1.r1")).length, 1);
   assert.equal(await bb.storage.kv.get(retryKey), undefined);
 
-  // A first Reply whose answer lands but whose receipt is lost; then new write settings force a new
+  // A first Reply whose answer lands but whose Kata response is lost; then new write settings force a new
   // request; its Finish carries the old id, finds that answer as its own, posts nothing, clears the
   // flag, and delivers the original quote once.
   reflag(80);
@@ -877,11 +874,11 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   const erased = await harness.behavior.callRpc("detail", { ref: "plans#d1", refresh: true }) as TaskDetail;
   assert.equal(erased.decision!.recovery, undefined);
   writeFileSync(stateFile, original);
-  await harness.behavior.setSettings({ decisionNotifyProvider: "claude-code" });
+  await harness.behavior.setSettings({ threadKey: "other.thread" });
   const changedSettings = await reply({ requestId: "req-new-tab", revision: 80, scope: await live(), body: "" });
   assert.match(changedSettings.message, /could not be verified/);
   assert.deepEqual([writes().length, attempts.length], [before, sentAt]);
-  await harness.behavior.setSettings({ decisionNotifyProvider: "" });
+  await harness.behavior.setSettings({ threadKey: "bb.thread" });
   const oldScope = scope;
   await harness.behavior.setSettings({ attentionValues: "needs-help,stuck,later" });
   scope = "";
@@ -889,7 +886,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   sentAt = sent.length;
   const recovered = await reply({ requestId: "req-lost2", body: "", priorRequestIds: ["req-lost1"], revision: 80, scope: await live() });
   assert.deepEqual([recovered.status, recovered.posted, answers() - answered, sent.length - sentAt],
-    ["ok", "yes", 1, 2]);
+    ["ok", "yes", 1, 1]);
   assert.match(sent[sentAt]!.input[0]!.text, /> B\n> keep it small/);
   await harness.behavior.setSettings({ attentionValues: "needs-help,stuck" });
   scope = "";
@@ -929,51 +926,24 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   const cut = await reply({ requestId: "req-cut1", revision: 60, scope: await live() });
   assert.deepEqual([cut.status, /comments off/.test(cut.message), writes().length - before], ["error", true, 0]);
 
-
-  // The configured limit holds the receipt independently of the requester's actual provider.
-  const watch = async (value: string) => { await harness.behavior.setSettings({ decisionNotifyProvider: value }); scope = ""; };
-  await watch("claude-code:studio");
+  // Only the requester's own usage limit holds its reply, until two minutes after the reset.
   const lastSent = () => sent.at(-1)!;
   let revision = 90;
   const replyNow = async (requestId: string) => { reflag(revision); return await reply({ requestId, revision: revision++, scope: await live() }); };
-  usage = { "codex-studio": { five: 100 }, "cc-studio": { five: 100, observedAt: 1 }, "cc-laptop": { five: 30, observedAt: 2 }, "cc-pool": { five: 10 } };
-  const queued = await replyNow("req-limit1");
-  const sendAt = resetsAt + 120_000;
-  assert.deepEqual([queued.notified, queued.queuedUntil, queued.receipt, queued.receiptQueuedUntil, sent.at(-2)!.sendAt],
-    ["yes", undefined, "queued", sendAt, undefined]);
-  assert.deepEqual(lastSent(), { ...receipt, sendAt });
-  assert.deepEqual([(await detailOf("plans#d1")).item?.attention, currentWriteResult(queued)], [null, queued]);
-  assert.match(outcomeMessage(queued, at => at === sendAt ? "14:32" : "?"), /Receipt scheduled for 14:32/);
-  chiefProvider = "codex";
-  for (const setting of ["claude-code:studio", "codex:studio"]) {
-    await watch(setting);
-    const exempt = await replyNow(`req-codex-${revision}`);
-    assert.deepEqual([exempt.notified, exempt.receipt, lastSent()], ["yes", "sent", receipt]);
-  }
-  await watch("claude-code:studio");
-  chiefProvider = "claude-code";
+  // Codex subscription windows never hold it.
+  usage = { "codex-studio": { five: 100 }, "cc-studio": { five: 100 } };
+  const codex = await replyNow("req-limit1");
+  assert.deepEqual([codex.notified, codex.queuedUntil, lastSent().sendAt], ["yes", undefined, undefined]);
+  assert.deepEqual([(await detailOf("plans#d1")).item?.attention, currentWriteResult(codex)], [null, codex]);
   provider = "claude-code";
-  // The requester's actual Sonnet window applies even though the receipt ignores it. A newer
-  // reading on a different host with a misleading label cannot override the exact host id.
+  // The requester's actual Sonnet window applies. A newer reading on a different host with a
+  // misleading label cannot override the exact host id.
   usage = { "cc-studio": { five: 60, sonnet: 100 }, "cc-laptop": { observedAt: 2 } };
   const sonnetOnly = await replyNow("req-limit2");
-  assert.deepEqual([sonnetOnly.notified, sonnetOnly.queuedUntil, sent.at(-2)!.sendAt, sonnetOnly.receipt, lastSent().sendAt],
-    ["queued", sonnetResetsAt + 120_000, sonnetResetsAt + 120_000, "sent", undefined]);
+  assert.deepEqual([sonnetOnly.notified, sonnetOnly.queuedUntil, lastSent().sendAt],
+    ["queued", sonnetResetsAt + 120_000, sonnetResetsAt + 120_000]);
   assert.match(outcomeMessage(sonnetOnly, () => "15:45"), /Requester scheduled for 15:45/);
-  await watch("claude-code:studio:sonnet");
-  const sonnetQueued = await replyNow("req-limit3");
-  assert.deepEqual([sonnetQueued.receipt, lastSent().sendAt], ["queued", sonnetResetsAt + 120_000]);
-  // Every account: each account's newest reading counts (Studio's 100% over Laptop's older 95%),
-  // and the pool is full too, so it is queued; any reading that fails sends it now.
-  await watch("claude-code");
-  usage = { "cc-studio": { five: 100, observedAt: 2 }, "cc-laptop": { five: 95, observedAt: 1 }, "cc-pool": { five: 100 } };
-  const allFull = await replyNow("req-limit4");
-  assert.deepEqual([allFull.receipt, lastSent().sendAt], ["queued", sendAt]);
-  usage["cc-laptop"] = { status: "error" };
-  const oneFailed = await replyNow("req-limit5");
-  assert.deepEqual([oneFailed.receipt, lastSent().sendAt], ["sent", undefined]);
   // Unknown usage sends now. An unconfirmed queue attempt never falls back to a second send.
-  await watch("claude-code:studio");
   usage = { "cc-studio": { five: 100 } };
   usageDown = true;
   const unread = await replyNow("req-limit6");
@@ -983,21 +953,21 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   queueFails = true;
   const unqueued = await replyNow("req-limit7");
   queueFails = false;
-  assert.deepEqual([unqueued.notified, unqueued.receipt, attempts.length - beforeQueue], ["failed", undefined, 1]);
+  assert.deepEqual([unqueued.notified, attempts.length - beforeQueue], ["failed", 1]);
   assert.doesNotMatch(unqueued.message, /private|keep it small/);
-  // The destination moves while usage is read: nothing is sent, to either thread.
+  // The route moves while usage is read: nothing is sent.
   let release = () => {};
   usageGate = new Promise(done => { release = done; });
   usageAsked = false;
   const sentBeforeMove = sent.length;
   const movingUsage = replyNow("req-limit8");
   while (!usageAsked) await delay(10);
-  await harness.behavior.setSettings({ decisionNotifyThread: "thr_other1" });
+  await harness.behavior.setSettings({ threadKey: "other.thread" });
   usageGate = null;
   release();
   const movedUsage = await movingUsage;
   assert.deepEqual([movedUsage.status, movedUsage.notified, sent.length - sentBeforeMove], ["ok", "failed", 0]);
-  await harness.behavior.setSettings({ decisionNotifyThread: "thr_router1", decisionNotifyProvider: "" });
+  await harness.behavior.setSettings({ threadKey: "bb.thread" });
   scope = "";
 
   // The last card read, after usage, must still agree, including comments that don't change revision.
@@ -1026,22 +996,24 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
     assert.deepEqual([missing.posted, missing.notified], ["yes", "failed"]);
   }
   archived = false;
+  // Kata's author is the verified creator. When it is a thread other than the card's route,
+  // neither thread gets anything and the answer stays on the card.
+  reflag(revision, "1", { author: "thr_creator9" });
+  const differs = await reply({ requestId: "req-creator1", revision: revision++, scope: await live() });
+  assert.deepEqual([differs.status, differs.posted, differs.notified, (await detailOf("plans#d1")).decision!.answered],
+    ["ok", "yes", "failed", true]);
+  assert.match(differs.message, /creator and route differ/);
   assert.equal(attempts.length, beforeRaces);
 
-  requester = "thr_router1";
   usage = {};
-  const wake = await replyNow("req-wake1");
-  assert.deepEqual([wake.notified, wake.receipt, attempts.length - beforeRaces], ["yes", undefined, 1]);
-  assert.equal(lastSent().input[0]!.text, "[decision] r:d1.r1 plans#d1\nRead the answer on the card.");
-  requester = "thr_request1";
   busy = true;
   const queuedBusy = await replyNow("req-busy1");
   busy = false;
-  assert.deepEqual([queuedBusy.notified, queuedBusy.queuedUntil, queuedBusy.receipt, queuedBusy.routeRecorded], ["queued", undefined, "queued", true]);
+  assert.deepEqual([queuedBusy.notified, queuedBusy.queuedUntil, queuedBusy.routeRecorded], ["queued", undefined, true]);
   badResult = true;
   const invalid = await replyNow("req-badresult");
   badResult = false;
-  assert.deepEqual([invalid.notified, invalid.receipt, invalid.routeRecorded], ["failed", undefined, undefined]);
+  assert.deepEqual([invalid.notified, invalid.routeRecorded], ["failed", undefined]);
 
   // Kata lost the final unset response. A fresh show proves the write, so no Finish is needed.
   answered = answers();
@@ -1049,8 +1021,8 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   writeFileSync(join(dir, "clear-lost"), "attention_msg");
   const lostClear = await replyNow("req-lost-clear");
   rmSync(join(dir, "clear-lost"));
-  assert.deepEqual([lostClear.status, lostClear.notified, lostClear.receipt, answers() - answered, attempts.length - sentAt],
-    ["ok", "yes", "sent", 1, 2]);
+  assert.deepEqual([lostClear.status, lostClear.notified, answers() - answered, attempts.length - sentAt],
+    ["ok", "yes", 1, 1]);
   assert.doesNotMatch(lostClear.message, /finish|again/i);
   assert.equal((await detailOf("plans#d1")).decision!.recovery, undefined);
 
@@ -1071,7 +1043,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   before = writes().length;
   const retry = { requestId: "req-deliver", recovery, revision: ready.item!.revision, scope: ready.writer!.scope, attention: null, message: null, body: "" };
   const [delivered, repeated] = await Promise.all([reply(retry), reply(retry)]);
-  assert.deepEqual([delivered.notified, delivered.receipt, repeated.status, attempts.length - sentAt], ["yes", "sent", "conflict", 2]);
+  assert.deepEqual([delivered.notified, repeated.status, attempts.length - sentAt], ["yes", "conflict", 1]);
   assert.deepEqual(writes().slice(before).map(write => write[2]), ["--body=routed r:d1.r1 → thr_request1"]);
 
   // A change while saving the reservation is still caught before entering threads.send.
@@ -1088,25 +1060,21 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   kv.set = save;
   assert.deepEqual([duringReservation.posted, duringReservation.notified, attempts.length], ["yes", "failed", sentAt]);
 
-  // An ambiguous send, failed marker (actor rotated) or failed receipt cannot trigger another send on Finish.
-  for (const failure of ["timeout", "marker", "receipt", "both"]) {
+  // An ambiguous send or failed marker (actor rotated) cannot trigger another send on Finish.
+  for (const failure of ["timeout", "marker"]) {
     const requestId = `req-fail-${failure}`;
     writeFileSync(join(dir, "unset-fail"), "attention");
     sendHangs = failure === "timeout";
-    sendFails = failure === "receipt" || failure === "both" ? "thr_router1" : "";
-    if (failure === "marker" || failure === "both") afterSend = () => writeFileSync(token, "other");
+    if (failure === "marker") afterSend = () => writeFileSync(token, "other");
     const count = attempts.length;
     const priorKeys = await bb.storage.kv.list("reply:");
     const partial = await replyNow(requestId);
     assert.equal(partial.status, "partial");
-    assert.deepEqual([partial.notified, partial.routeRecorded, partial.receipt], sendHangs
-      ? ["failed", undefined, undefined] : ["yes", !afterSend, sendFails ? "failed" : "sent"]);
+    assert.deepEqual([partial.notified, partial.routeRecorded], sendHangs ? ["failed", undefined] : ["yes", false]);
     assert.doesNotMatch(partial.message, /private|keep it small/);
-    const expected = sendHangs ? 1 : 2;
     if (afterSend) rmSync(token);
     afterSend = undefined;
     sendHangs = false;
-    sendFails = "";
     rmSync(join(dir, "unset-fail"));
     const keys = (await bb.storage.kv.list("reply:")).filter(key => !priorKeys.includes(key));
     assert.equal(keys.length, 1);
@@ -1128,12 +1096,9 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
       writeFileSync(stateFile, posted);
     }
     const done = await reply({ requestId: "req-reloaded", priorRequestIds: [requestId], revision: revision - 1, scope: await live(), body: "" });
-    assert.deepEqual([done.posted, done.status, attempts.length - count], ["yes", "ok", expected]);
-    if (failure === "receipt") assert.equal(await bb.storage.kv.get(keys[0]!), undefined);
-    else {
-      assert.match(done.message, /unconfirmed/);
-      assert.equal((await detailOf("plans#d1")).decision!.recovery, "unconfirmed");
-    }
+    assert.deepEqual([done.posted, done.status, attempts.length - count], ["yes", "ok", 1]);
+    assert.match(done.message, /unconfirmed/);
+    assert.equal((await detailOf("plans#d1")).decision!.recovery, "unconfirmed");
   }
   assert.doesNotMatch(logs.join("\n"), /private|annotated line|keep it small|lean plan/i);
 
@@ -1239,15 +1204,5 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply with 
   assert.deepEqual([changed.status, writes().length - before], ["conflict", 0]);
   const notACard = await reply({ ref: "acme#a1", requestId: "req-reply5", revision: 7, message: "Pick the rollout date", scope: await live() });
   assert.deepEqual([notACard.status, notACard.message, writes().length - before], ["conflict", "This is no longer an open decision card. Nothing was written.", 0]);
-
-  // Without decisionNotifyThread nobody is told.
-  await harness.behavior.setSettings({ decisionNotifyThread: "" });
-  const quietWriter = (await detailOf("plans#d1")).writer!;
-  const sentSoFar = sent.length;
-  const quiet = await reply({ requestId: "req-reply6", revision: 20, round: 2, scope: quietWriter.scope });
-  assert.deepEqual([quiet.status, quiet.notified, sent.length - sentSoFar], ["ok", "off", 0]);
-  reflag(100, "1", { comments: [otherTab] });
-  const quietFinish = await reply({ requestId: "req-quiet", body: "", revision: 100, scope: quietWriter.scope });
-  assert.deepEqual([quietFinish.status, quietFinish.posted, attempts.length], ["ok", "no", prior]);
   await harness.lifecycle.dispose();
 });

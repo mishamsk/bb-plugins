@@ -194,12 +194,16 @@ Reply writes as Resolve does, with these differences:
    with the original tag and key. This requires the same question, card and
    route, a complete ledger and no previous dispatch.
 3. The two clears, exactly as Resolve's.
-4. **Direct delivery** is enabled when `decisionNotifyThread` is set. Set
-   `threadKey` to the metadata key containing the requester's exact bb thread ID
-   on each decision card. Reply never falls back to a link, parent or caller.
-   It checks the live thread, then verifies the card, round, requester, answer,
-   actor and settings again before sending. A missing, invalid, archived or
-   changed requester leaves the answer in Kata with a warning.
+4. **Direct delivery** goes to the thread that created the card, and only
+   there. Set `threadKey` to the metadata key in which the creator records its
+   exact bb thread ID on each decision card (the route). When Kata's `author`
+   for the card is a bb thread ID, it must be that route; if they differ,
+   nothing is sent. An author that is not a thread ID, such as a legacy actor
+   name, keeps the recorded route. Reply never falls back to the owner, a link,
+   parent or caller. It checks the live thread, then verifies the card, round,
+   requester, answer, actor and settings again before sending. A missing,
+   invalid, archived or changed requester, or a creator that differs from the
+   route, leaves the answer in Kata with a warning.
 5. The requester gets `[decision] r:<id> <qualified-ref>`, the quoted answer
    from Kata including notes, and instructions to check the question, current
    round, sole matching answer and any `applied r:<id>` before acting.
@@ -208,16 +212,11 @@ Reply writes as Resolve does, with these differences:
    idempotency key `ap-<id>`.
 6. Once bb reports sent or queued, Reply records
    `routed r:<id> → <requester-id>` on that card under the same actor guard.
-   The configured thread gets only
-   `[decision receipt] <qualified-ref> r:<id> → <requester-id>`.
-   If that thread is itself the requester, it gets one `[decision]` reference
-   asking it to read the card, without the quote or a second message.
+   No other thread gets a copy or receipt.
 
-Both sends queue behind an active turn. Reply checks the requester's provider
+The send queues behind an active turn. Reply checks the requester's provider
 and host, including matching model limits when available. Codex threads
-bypass subscription limits for both messages because credits may still be available.
-`decisionNotifyProvider` applies only when it matches the receipt thread's
-live provider. The latest
+bypass subscription limits because credits may still be available. The latest
 cached reading per account counts. If every matching account is limited,
 delivery waits until two minutes after the first account clears all applicable
 full windows. Unknown usage sends normally. Both pages show scheduled times
@@ -227,12 +226,12 @@ in local time and distinguish an ordinary busy queue from a scheduled send.
 deliver a posted answer. Finish uses the original quote and skips a round
 already marked routed or applied. Replies for the same card run one at a
 time. A timeout (10 seconds per bb send) or unknown response never triggers
-an immediate fallback. Marker and receipt failures are shown separately
-from acceptance. For each enabled reply the plugin saves digests of the
+an immediate fallback. Marker failures are shown separately
+from acceptance. For each reply the plugin saves digests of the
 submission and question in its existing KV, along with the hashed request
 tag and comment key for an unanswered retry. It marks dispatch pending before
 calling bb, and removes the guard once Kata confirms the final clear and
-a routing or application marker. While delivery is enabled, Finish requires
+a routing or application marker. Finish requires
 the original proof for every button answer, even with a routing marker.
 The writer looks up that proof by card UID and round, so changing the
 answer's source or request tag cannot bypass verification.
@@ -409,13 +408,11 @@ initiative shows its own until its settings are set.
 | `initiativeProject` | | Project that holds initiatives. By initiative needs it. |
 | `initiativeLabel` | | Label that marks initiatives; empty takes every item in the lanes. |
 | `laneKey`, `initiativeLaneValues` | | Lane key, and the comma-separated lanes By initiative shows, in order. Both needed for By initiative. |
-| `threadKey` | | Key holding the coordinator's bb thread id on an initiative or the requester's id on a decision card. |
+| `threadKey` | | Key holding the coordinator's bb thread id on an initiative, or on a decision card the id of the thread that created it, which alone gets Reply's answer. |
 | `attentionKey`, `attentionValues`, `attentionMessageKey` | | Attention key, comma-separated values that count as blocked, and the reason key. The only keys Resolve clears. |
 | `somedayKey` | | Key that parks an item. |
 | `recentDays` | 7 | Window for Recent, the closed toggle and Activity (1–30). |
 | `decisionLabel` | `decision` | Label that marks decision cards in `initiativeProject`. Empty hides Decisions. Set Mission control's `decisionLabel` to the same label. |
-| `decisionNotifyThread` | | Receipt thread id. Set to enable direct delivery. Empty disables both messages. |
-| `decisionNotifyProvider` | | Provider whose usage limit holds the receipt, by provider id (such as `claude-code`). `<provider>:<machine>` (a bb machine id or name) counts only that machine's accounts; `<provider>:<machine>:<model>` or `<provider>::<model>` also counts that model's own windows (such as `opus`), which are ignored otherwise. While it is at its limit the message is queued until 2 minutes after the reset. Empty sends it right away. |
 | `decisionFileHost` | | bb host id where `file` links on decision cards open (`bb machine list`); a host named on the card is ignored. Empty shows such paths as text with Copy. |
 | `writeActor` | | Kata actor that writes run as (`--as`). Empty keeps the page read-only. When the Kata token carries an identity, it must be this actor, or writes stay off. |
 
@@ -435,8 +432,6 @@ bb plugin config $P set attentionValues <value>,<value>
 bb plugin config $P set attentionMessageKey <key>
 bb plugin config $P set somedayKey <key>
 bb plugin config $P set writeActor <actor>
-bb plugin config $P set decisionNotifyThread <thread-id>
-bb plugin config $P set decisionNotifyProvider <provider-id>[:<machine>[:<model>]]
 bb plugin config $P set decisionFileHost <host-id>
 ```
 

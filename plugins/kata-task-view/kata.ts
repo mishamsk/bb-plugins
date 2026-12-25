@@ -44,6 +44,8 @@ export const issueSchema = z.object({
   body: optionalString,
   status: z.string().default("open"),
   owner: optionalString,
+  /** The actor Kata recorded as the issue's creator. */
+  author: optionalString,
   priority: z.number().nullish().transform(value => value ?? null),
   labels: z.array(z.string()).nullish().transform(value => value ?? []),
   metadata: metadataSchema,

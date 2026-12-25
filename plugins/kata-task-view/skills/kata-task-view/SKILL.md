@@ -13,8 +13,8 @@ bb plugin config kata-task-view --json
 
 `values.attentionKey`, `values.attentionValues` (comma-separated),
 `values.attentionMessageKey`, `values.somedayKey`, `values.threadKey`,
-`values.initiativeProject`, `values.laneKey`, `values.initiativeLaneValues`,
-`values.decisionLabel` and `values.decisionNotifyThread` name your conventions; an empty value means that part is not set up. Use them
+`values.initiativeProject`, `values.laneKey`, `values.initiativeLaneValues` and
+`values.decisionLabel` name your conventions; an empty value means that part is not set up. Use them
 with your normal Kata workflow (see the `kata-tasks` skill).
 
 ## Read a tab
@@ -87,28 +87,29 @@ with another identity turns writes off). Writes run as that actor:
   there (yours from chat, or an earlier Reply), Reply clears what is left
   without posting a second answer. Finish can deliver its own posted answer.
 
-For direct delivery, put the requester's exact live bb thread id in the
-card's metadata under the key named by `values.threadKey`. Links and parents do not set the
-destination. Leaving `decisionNotifyThread` empty disables all messages.
+For direct delivery, the thread that creates a decision card records its own
+exact live bb thread id in the card's metadata under the key named by
+`values.threadKey`. Only that thread gets the answer. When Kata's `author` for
+the card is a bb thread id, it must be that same id, or nothing is sent. An
+author that is not a thread id (a legacy actor) keeps the recorded id. The
+owner, links and parents never set the destination. A missing, invalid or
+archived creator leaves the answer on the card.
 
-- A requester receives `[decision] r:<id> <qualified-ref>` with the quoted
-  answer and notes. If it also receives receipts, it gets a single reminder
-  to read the card instead. Check the question and sole matching answer,
+- The creator receives `[decision] r:<id> <qualified-ref>` with the quoted
+  answer and notes, once. Check the question and sole matching answer,
   that `<id>` (`<short>.r<round>`) is current and that no `applied r:<id>`
   exists before acting. Describe the action in `applied r:<id> → <what>`
   with `--idempotency-key ap-<id>`.
 - Once bb accepts the send or queue entry, Reply posts
-  `routed r:<id> → <requester-id>`. A distinct `decisionNotifyThread`
-  gets only `[decision receipt] <qualified-ref> r:<id> → <requester-id>`.
-  Never relay this receipt or automatically forward button answers.
+  `routed r:<id> → <requester-id>`. No other thread gets a copy or receipt.
+  Never automatically forward button answers.
   A missing marker can mean an in-flight send, timeout or failed ledger write.
   Unconfirmed attempts stay blocked across restarts. Check the thread,
   queue and ledger before manual reconciliation. **Deliver posted answer**
   is for verified answers whose dispatch never began.
-- The requester uses its own provider and host. Codex subscription limits
-  alone never hold either message. `decisionNotifyProvider` applies only
-  when it matches the receipt thread's live provider.
-  Known limits queue messages until two minutes past reset.
+- The creator's own provider and host decide when it is sent. Codex
+  subscription limits alone never hold it. Known limits queue the message
+  until two minutes past reset.
 
 The plugin never closes, relabels, reassigns or moves items. Read the user's
 answer with `kata show <ref>`. On decision cards, distinguish the `answer`
