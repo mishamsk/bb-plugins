@@ -1,0 +1,12 @@
+{
+  "name": "bb-file-tree",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared Pierre file tree for bb plugins.",
+  "license": "MIT",
+  "exports": "./index.tsx",
+  "peerDependencies": {
+    "@pierre/trees": "1.5.0"
+  }
+}

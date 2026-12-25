@@ -1,0 +1,44 @@
+// Keep the SDK's exact relative path. Never trim, decode, or resolve a path
+// supplied by a diff or reinterpret a literal backslash as a folder.
+export function isFilePath(path: string) {
+  return path.length > 0 && !/^(?:[\\/]|[a-z]:[\\/])|[\0\p{Surrogate}]|\/\/|\/$|(?:^|[\\/])\.{1,2}(?:[\\/]|$)/iu.test(path);
+}
+
+export function parents(path: string) {
+  const result: string[] = [];
+  for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
+    result.push(path.slice(0, i + 1));
+  }
+  return result;
+}
+
+// Escape invisible controls and direction overrides in labels only. Escaping
+// the escape character keeps e.g. a literal "\u000a" distinct from a newline.
+function label(path: string) {
+  return path.replace(/[\\\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, c =>
+    c === "\\" ? "\\\\" : "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
+export function treePaths(paths: string[]) {
+  const byPath = new Map<string, string>();
+  const byLabel = new Map<string, string>();
+  const directories = new Set<string>();
+  for (const path of paths) {
+    if (!isFilePath(path) || byPath.has(path)) continue;
+    const name = label(path);
+    byPath.set(path, name);
+    byLabel.set(name, path);
+    for (const parent of parents(name)) directories.add(parent.slice(0, -1));
+  }
+  // A diff can replace a file with a directory (or vice versa). Pierre
+  // requires distinct names, even when the old file is marked deleted.
+  for (const [path, name] of byPath) {
+    if (!directories.has(name)) continue;
+    let alias = name + " (file)";
+    while (directories.has(alias) || byLabel.has(alias)) alias += " (file)";
+    byLabel.delete(name);
+    byLabel.set(alias, path);
+    byPath.set(path, alias);
+  }
+  return { byPath, byLabel, paths: [...byLabel.keys()] };
+}
