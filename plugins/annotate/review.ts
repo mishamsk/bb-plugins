@@ -42,7 +42,7 @@ export function collectReview(entries: FileNotes[], files: FileRef[]) {
   return { current, output: formatFiles(current), older: nonEmpty(older) };
 }
 
-type Metadata = Pick<PluginBrowserBbSdk["threads"], "getPluginMetadata" | "updatePluginMetadata">;
+export type Metadata = Pick<PluginBrowserBbSdk["threads"], "getPluginMetadata" | "updatePluginMetadata">;
 type Snapshot = { entries: FileNotes[] | null; saving: boolean; error: string | null };
 const limit = "Notes exceed the thread’s 256 KiB limit. Copy or shorten them before closing.";
 
@@ -50,7 +50,7 @@ const limit = "Notes exceed the thread’s 256 KiB limit. Copy or shorten them b
 // shares the writer, including edits made while an older write is in flight.
 const drafts = new Map<string, ReturnType<typeof createDraft>>();
 
-export type ReviewTarget = Target | { type: "file"; id: string };
+export type ReviewTarget = Target | { type: "file"; id: string } | { type: "refs"; from: string; to: string };
 
 export function reviewDraft(threads: Metadata, threadId: string, environmentId: string, target: ReviewTarget,
   onBackgroundError: (message: string) => void) {

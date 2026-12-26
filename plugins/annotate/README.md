@@ -2,6 +2,15 @@
 
 Choose **Annotate** in the thread header or thread menu to save notes in bb. The thread needs an environment. Git workspaces open **Changes**. Non-Git workspaces open **Files**. Export comments as [revdiff Markdown](https://github.com/umputun/revdiff#output-format). You don't need the revdiff CLI.
 
+## Browse a project without a thread
+
+1. Choose **Annotate** in the sidebar, then a project and one of its checkouts. The list has the project's own checkout on each machine and every ready bb environment. Worktrees that bb doesn't know about are not listed.
+2. In **Files**, search or expand the checkout and choose a UTF-8 text file. Additional folders and thread storage are not shown.
+3. In **Diff**, enter two commits, branches or tags. Annotate compares them directly, like `git diff <from> <to>`, and lists the changed files. Uncommitted changes are not included. The checkout must be on the bb server's machine.
+4. Comment as in a thread review and choose **Copy to clipboard**. Files copies the open file's notes and Diff copies the whole comparison's.
+
+These notes stay in memory and are lost when bb reloads. **Share as file** and **Send to composer** need a thread.
+
 ## Review one file in Files
 
 1. Choose **Files** and search or expand **Workspace**, a configured additional folder or **Thread storage · outside workspace**.
@@ -25,7 +34,7 @@ Choose **Annotate** in the thread header or thread menu to save notes in bb. The
 - **Share as file** saves a new `annotations/review-<UTC timestamp>-<random>.md` in the opening thread's storage. It keeps the review open and appends only “Please review and address my annotations in `<absolute path>`” to that thread's draft. If the composer is unavailable after saving, copy the displayed path.
 - **Send to composer** appends the Markdown directly to the matching on-screen draft and closes the review.
 
-You decide when to submit. Sharing needs a thread, even for a temporary review. Each click creates an independent snapshot of the current notes without the source, patch or earlier notes. Editing, clearing or closing the review leaves saved files intact. They follow bb's thread storage access and retention rules.
+You decide when to submit. Sharing and sending need a thread, even for a temporary review. Without one, only **Copy to clipboard** is shown. Each click creates an independent snapshot of the current notes without the source, patch or earlier notes. Editing, clearing or closing the review leaves saved files intact. They follow bb's thread storage access and retention rules.
 
 ## Saving and clearing
 

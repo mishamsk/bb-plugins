@@ -8,4 +8,6 @@ In a Changes review, export includes comments on hidden files. **Clear all** cle
 
 Both modes save notes with the thread. **Copy to clipboard** copies numbered revdiff notes. **Send to composer** appends them to the draft. **Share as file** saves a new Markdown snapshot in thread storage and appends a short instruction with its path. You decide when to send. Clearing notes leaves snapshots intact.
 
+To browse without a thread, choose **Annotate** in the sidebar. Pick a project and checkout, then open a file or compare two refs. These notes last until bb reloads. Copy them to the clipboard to keep them.
+
 For a temporary review, use **Annotate** on a file preview or patch. You can share it the same way from a thread. Closing that dialog discards its notes.

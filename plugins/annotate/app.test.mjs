@@ -10,7 +10,7 @@ after(() => window.close());
 for (const key of [
   "window", "document", "Element", "HTMLElement", "HTMLDivElement", "HTMLStyleElement",
   "HTMLTemplateElement", "HTMLButtonElement", "HTMLInputElement", "ShadowRoot", "SVGElement",
-  "customElements", "Node", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame",
+  "customElements", "FormData", "Node", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame",
 ]) globalThis[key] = window[key];
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 globalThis.CSSStyleSheet = class { replaceSync() {} };
@@ -353,8 +353,8 @@ test("a temporary review outside a thread can only copy", async t => {
   const slot = temporary(t, false, mockStorage, { kind: "new-thread", projectId: null });
   fireEvent.click(await slot.findByText("Comment on file"));
   fireEvent.change(slot.getByLabelText("Comment on b.ts (file-level)"), { target: { value: "Note" } });
-  assert.equal(slot.getByText("Share as file").disabled, true);
-  assert.equal(slot.getByText("Send to composer").disabled, true);
+  assert.equal(slot.queryByText("Share as file"), null);
+  assert.equal(slot.queryByText("Send to composer"), null);
   assert.equal(slot.getByText("Copy to clipboard").disabled, false);
   assert.deepEqual(slot.inspection.sdkCalls, []);
 });
@@ -560,4 +560,60 @@ test("unavailable Git still lets Files append notes to the owning composer", asy
   fireEvent.click(slot.getByText("Send to composer"));
   await waitFor(() => assert.ok(slot.inspection.composer.text.includes("## Extra/note.txt (file-level)\n**#1** Check")));
   assert.deepEqual(slot.inspection.composer.submits, []);
+});
+
+test("the project page browses a checkout's files and compares two refs without a thread", async t => {
+  const environment = { id: "tree", hostId: "server", path: "/work/tree", branchName: "feature", name: null };
+  const slot = renderSlot(app.navPanels[0], { subPath: "" }, {
+    composer: { scope: { kind: "new-thread", projectId: null } },
+    sdk: {
+      projects: {
+        list: () => [{ id: "empty", name: "Empty", sources: [] },
+          { id: "demo", name: "Demo", sources: [{ hostId: "server", path: "/work/demo", isDefault: true }] }],
+        paths: ({ environmentId }) => ({ truncated: false,
+          paths: [{ kind: "file", path: environmentId ? "tree.txt" : "main.txt", folderPath: null }] }),
+        fileContent: () => text("private text"),
+      },
+      environments: { list: ({ projectId }) => projectId === "demo" ? [environment] : [] },
+      hosts: { list: () => [{ id: "server", name: "Server" }] },
+    },
+    rpc: { diffRefs: () => ({ from: "a".repeat(40), to: "b".repeat(40),
+      files: [{ path: "b.ts", changeKind: "added", patch: patch("private text") }] }) },
+  });
+  t.after(() => slot.lifecycle.unmount());
+  const open = async path => {
+    const row = () => slot.container.querySelector("file-tree-container")?.shadowRoot.querySelector(`[data-bb-file="${path}"]`);
+    await waitFor(() => assert.ok(row()));
+    fireEvent.click(row());
+  };
+  const comment = async (path, value) => {
+    fireEvent.click(await slot.findByText("Comment on file"));
+    fireEvent.change(slot.getByLabelText(`Comment on ${path} (file-level)`), { target: { value } });
+    fireEvent.click(slot.getByText("Copy to clipboard"));
+    await slot.findByText("Copied");
+    return slot.inspection.experimental_clipboardWrites.at(-1).text;
+  };
+  await slot.findByText("Demo");
+  fireEvent.change(slot.getByLabelText("Project"), { target: { value: "demo" } });
+  // The project's own checkout works without an environment.
+  await open("main.txt");
+  assert.match(await comment("main.txt", "Main note"), /File · Demo · \/work\/demo · main\.txt · SHA-256 [\s\S]*Main note/);
+  assert.equal(slot.queryByText("Share as file"), null);
+
+  const picker = slot.getByLabelText("Checkout");
+  fireEvent.change(picker, { target: { value: within(picker).getByText("feature · /work/tree").value } });
+  await open("tree.txt");
+  await slot.findByText("Comment on file");
+  assert.deepEqual(slot.inspection.sdkCalls.filter(call => call.method === "projects.fileContent").at(-1).args[0].environmentId, "tree");
+
+  fireEvent.click(slot.getByText("Diff"));
+  fireEvent.change(slot.getByLabelText("From ref"), { target: { value: "main" } });
+  fireEvent.change(slot.getByLabelText("To ref"), { target: { value: "feature" } });
+  fireEvent.click(slot.getByText("Compare"));
+  const copied = await comment("b.ts", "Diff note");
+  assert.match(copied, /Diff · Demo · feature · \/work\/tree · main \(a{12}\) → feature \(b{12}\)/);
+  assert.ok(copied.endsWith("## b.ts (file-level)\n**#1** Diff note\n"));
+  assert.deepEqual(slot.inspection.rpcCalls.map(call => call.input), [
+    { checkout: { projectId: "demo", environmentId: "tree" }, from: "main", to: "feature" }]);
+  assert.ok(slot.inspection.sdkCalls.every(call => !call.method.startsWith("threads.")));
 });

@@ -208,12 +208,12 @@ export function ExportButtons({ threadId, environmentId, context, output, close,
       <button type="button" className={button + " max-md:flex-1"} disabled={!output || sharing} onClick={() => exportNotes("copy")}>
         {output && copied === output ? "Copied" : "Copy to clipboard"}
       </button>
-      <button type="button" className={button + " max-md:flex-1"} disabled={!output || !threadId || sharing}
+      {threadId && <><button type="button" className={button + " max-md:flex-1"} disabled={!output || sharing}
         title="Save a new file in thread storage and append its path to the draft"
         onClick={() => exportNotes("share")}>{sharing ? "Saving…" : "Share as file"}</button>
       <button type="button" className="cursor-pointer rounded-md bg-primary px-2 py-1.5 text-xs font-medium text-primary-foreground disabled:cursor-default disabled:opacity-50 pointer-coarse:min-h-10 max-md:flex-1"
         title={composer ? "Append to the draft without sending" : "Open this thread to use its composer"}
-        disabled={!output || !composer || sharing} onClick={() => exportNotes("send")}>Send to composer</button>
+        disabled={!output || !composer || sharing} onClick={() => exportNotes("send")}>Send to composer</button></>}
     </div>
   </>;
 }

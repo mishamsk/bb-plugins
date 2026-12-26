@@ -2,14 +2,25 @@ import { experimental_showErrorToast as showErrorToast, useSdk } from "@get-bb/p
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { formatNotes } from "./annotations";
 import { button, ExportButtons, showDialog } from "./editor";
-import { reviewDraft, type FileNotes, type ReviewTarget } from "./review";
+import { reviewDraft, type FileNotes, type Metadata, type ReviewTarget } from "./review";
 
-export type Context = { threadId: string; environmentId: string };
+// Without a thread, environmentId is the ID of the project browser's checkout.
+export type Context = { threadId?: string; environmentId: string };
+
+// Notes without a thread stay in this window until it reloads.
+const notes: Awaited<ReturnType<Metadata["getPluginMetadata"]>> = {};
+const memory: Metadata = {
+  getPluginMetadata: async () => notes,
+  updatePluginMetadata: async ({ set, remove }) => {
+    for (const key of remove ?? []) delete notes[key];
+    return Object.assign(notes, set);
+  },
+};
 
 // The caller keys the review by context and target.
 export function useDraft({ threadId, environmentId }: Context, target: ReviewTarget) {
   const sdk = useSdk();
-  const [draft] = useState(() => reviewDraft(sdk.threads, threadId, environmentId, target,
+  const [draft] = useState(() => reviewDraft(threadId ? sdk.threads : memory, threadId ?? "", environmentId, target,
     message => showErrorToast({ error: new Error(message), fallbackMessage: message })));
   const { entries, saving, error } = useSyncExternalStore(draft.subscribe, draft.snapshot);
   return { draft, entries, saving, error };
@@ -53,7 +64,7 @@ export function ReviewFooter({ threadId, environmentId, draft, count, context, o
 
   return <>
     <footer className="flex flex-wrap items-center gap-2 border-t border-border bg-card px-3 py-2 text-xs">
-      <span role="status" className="mr-auto text-muted-foreground">{label && "This file · "}{count} {count === 1 ? "note" : "notes"} · {error ? "Unsaved" : saving ? "Saving…" : entries?.length ? "Saved" : "Autosave on"}</span>
+      <span role="status" className="mr-auto text-muted-foreground">{label && "This file · "}{count} {count === 1 ? "note" : "notes"} · {error ? "Unsaved" : !threadId ? "Kept until bb reloads" : saving ? "Saving…" : entries?.length ? "Saved" : "Autosave on"}</span>
       <button type="button" className={button} disabled={!entries?.length} onClick={() => setConfirm(true)}>Clear all</button>
       <ExportButtons threadId={threadId} environmentId={environmentId} context={context}
         output={output} validate={validate} close={close} />

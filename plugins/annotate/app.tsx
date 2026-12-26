@@ -12,6 +12,7 @@ import { createContext, useContext, useMemo, useState } from "react";
 import { formatNotes, type Note } from "./annotations";
 import { button, Editor, ExportButtons, showDialog, type Viewer } from "./editor";
 import { AnnotateOverlay, openAnnotate } from "./changes";
+import { ProjectBrowser } from "./browser";
 import { digest, readSource } from "./source";
 
 export default definePluginApp(app => {
@@ -30,6 +31,7 @@ export default definePluginApp(app => {
     },
   });
   app.slots.experimental_appOverlay({ id: "changes", component: AnnotateOverlay });
+  app.slots.navPanel({ id: "projects", title: "Annotate", icon: "MessageSquare", path: "projects", component: ProjectBrowser });
 });
 
 // Markdown Preview bypasses the source renderer. Keep bb's preview (including

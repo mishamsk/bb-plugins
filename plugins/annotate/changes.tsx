@@ -16,7 +16,7 @@ import { collectReview } from "./review";
 import { EarlierNotes, Message, ReviewFooter, useDraft, Warning, type Context } from "./draft";
 import { Files, type Selection } from "./files";
 
-type Request = Context & { source?: { path: string; patch: string } };
+type Request = Required<Context> & { source?: { path: string; patch: string } };
 type Scope = { environmentId: string; target: Target };
 
 // The overlay outlives any expanded patch, even when bb collapses a Viewed file.
@@ -273,7 +273,7 @@ function Comparison({ threadId, environmentId, target, headSha, refreshingHead, 
   </>;
 }
 
-function Tree({ files, selected, onSelect }: { files: ChangedFile[]; selected?: string; onSelect: (path: string) => void }) {
+export function Tree({ files, selected, onSelect }: { files: (Pick<ChangedFile, "path" | "changeKind"> & Partial<Pick<ChangedFile, "origin">>)[]; selected?: string; onSelect: (path: string) => void }) {
   const { paths, byLabel, gitStatus } = useMemo(() => {
     const byLabel = new Map<string, string>();
     const gitStatus = files.map(({ path, changeKind, origin }): GitStatusEntry => {

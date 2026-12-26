@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+
+- Open **Annotate** in the sidebar to browse any project's worktrees and checkouts without a thread. Annotate a file, or compare two refs and annotate the diff.
+- Reviews without a thread stay in memory and export with **Copy to clipboard**. **Share as file** and **Send to composer** are hidden there.
+
 ## 0.4.0
 
 - **Share as file** saves a new Markdown snapshot in thread storage and adds a short instruction with its path to the draft. You decide when to send. Editing or clearing notes leaves snapshots intact.

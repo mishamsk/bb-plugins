@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-annotate",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
   "author": "mishamsk",
   "license": "MIT",
@@ -16,7 +16,7 @@
   },
   "bb": {
     "name": "Annotate",
-    "description": "Annotate Git changes or one text file. Copy numbered revdiff notes, append them to the draft or share a Markdown snapshot in thread storage.",
+    "description": "Annotate Git changes or one text file, in a thread or in any project’s checkout. Copy numbered revdiff notes, append them to the draft or share a Markdown snapshot in thread storage.",
     "branding": { "icon": "MessageSquare" },
     "server": "./server.ts",
     "app": "./app.tsx"
