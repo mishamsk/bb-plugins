@@ -134,16 +134,21 @@ count as waiting. Background and queued work appear separately.
 
 Only Now leads and open delivery owners linked by `threadKey` qualify.
 Idle threads older than `inactiveHours` (default 48 hours) appear unless
-covered by a human request, displayed Ready task or queued work. The age
-uses bb's `updatedAt`, so reading or renaming a thread may postpone the
-warning. Missing reads can suppress inactive entries.
+they have pending questions, worker prompts, dependency waits, displayed
+Ready tasks or queued work. A human request covers its thread and any
+explicit decision thread links. Without a thread on the ticket, the board
+uses its delivery owner or initiative lead for this check only.
+The age uses bb's `updatedAt`, so reading or renaming a thread may postpone
+the warning. Incomplete thread, Ready or all-project reads hide this list.
 
 ## Partial data
 
 A cut-off all-project list marks all totals partial. Missing tickets can
 retain their last known state from the previous complete read in memory.
-A child-count gap marks the affected initiative partial. Tickets with
-unreadable parents stay visible with the missing reference. When Kata fails,
+A child-count gap marks the affected initiative partial and suppresses
+inactivity for its owners. Tickets with unreadable parents stay visible
+with the missing reference. Both cases still allow saving the board.
+When Kata fails,
 the page shows the last good board for those settings as stale if available,
 with partial totals in both lanes.
 A failed bb read can retain owner chips for two cache periods without creating

@@ -414,12 +414,15 @@ test("Ready exhausting the board deadline preserves a failed coordinator and its
   assert.deepEqual(await harness.behavior.callRpc("badge", {}), { count: 1 });
 });
 
-test("failed and partial Ready reads preserve newly raised and resolved alerts through reload", async t => {
+test("local gaps and incomplete Ready reads preserve newly raised and resolved alerts through reload", async t => {
   let flags: "none" | "open" | "error" = "none";
   let preview: "ok" | "error" | "partial" = "ok";
   t.mock.method(KataClient.prototype, "list", async () => {
     if (flags === "error") throw new Error("Kata unavailable");
-    const issues = [issueSchema.parse({ qualified_id: "acme#work", short_id: "work", labels: ["initiative"], metadata: { lane: "now" } })];
+    const issues = [
+      issueSchema.parse({ qualified_id: "acme#work", short_id: "work", labels: ["initiative"], metadata: { lane: "now" }, child_counts: { total: 1, open: 1 } }),
+      issueSchema.parse({ qualified_id: "tools#orphan", short_id: "orphan", parent: { qualified_id: "tools#gone" } }),
+    ];
     if (flags === "open") issues.push(issueSchema.parse({ qualified_id: "acme#ask", short_id: "ask", labels: ["decision"], metadata: { attention: "needs-human" } }));
     return { issues, truncated: false, total: null };
   });
@@ -439,7 +442,10 @@ test("failed and partial Ready reads preserve newly raised and resolved alerts t
   for (const raised of [true, false]) {
     flags = raised ? "open" : "none";
     preview = raised ? "error" : "partial";
-    assert.deepEqual((await refresh()).unavailable, ["ready"]);
+    const current = await refresh();
+    assert.deepEqual(current.unavailable, ["ready"]);
+    assert.ok(current.now[0].totals.partial);
+    assert.equal(current.standalone[0].missingParent, "tools#gone");
     ({ harness } = await harness.lifecycle.reload(plugin));
     flags = "error";
     preview = "ok";
@@ -511,12 +517,16 @@ test("independent Now leads and delivery owners count once regardless of parenta
   const rows = ["lead1", "lead2", "owner", "unrelated"].map(id => threadRow(id, {
     title: id === "unrelated" ? "PR owner: widgets" : id, parentThreadId: null, updatedAt: cutoff - 100,
   }));
+  let unread = "";
   const { bb, harness } = createFakePluginHost({
     pluginId: "mission-control",
-    settings: { kataServer: "https://kata.example", laneKey: "lane", laneNowValue: "now", laneNextValue: "next", threadKey: "bb.thread" },
+    settings: { kataServer: "https://kata.example", laneKey: "lane", laneNowValue: "now", laneNextValue: "next",
+      threadKey: "bb.thread", attentionKey: "work.attention", attentionValues: "needs-human" },
     sdk: { threads: {
       list: async ({ threadIds }) => rows.filter(row => threadIds?.includes(row.id)),
-      experimental_listDescendants: async ({ threadIds }) => ({ threads: threadIds.map(threadId => ({ threadId, descendantIds: [] })) }),
+      experimental_listDescendants: async ({ threadIds }) => ({
+        threads: threadIds.filter(id => id !== unread).map(threadId => ({ threadId, descendantIds: [] })),
+      }),
     } },
   });
   t.after(() => harness.lifecycle.dispose());
@@ -528,4 +538,17 @@ test("independent Now leads and delivery owners count once regardless of parenta
   assert.deepEqual(board.now[0].deliveries.map(item => [item.project, item.ref]), [["tools", "tools#build"], ["tools", "tools#docs"]]);
   assert.equal(board.now[0].deliveries[0].activity?.threadId, "owner");
   assert.equal(board.next[0].lead, null);
+
+  const refresh = () => harness.behavior.callRpc("missionSnapshot", { refresh: true }) as Promise<MissionSnapshot>;
+  unread = "lead2";
+  assert.deepEqual((await refresh()).inactive, []);
+  unread = "";
+  issues.push(issueSchema.parse({
+    qualified_id: "tools#ask", short_id: "ask", parent: { qualified_id: "home#same" }, labels: ["decision"],
+    metadata: { "work.attention": "needs-human", "decision.links": [{ kind: "thread", threadId: "lead2" }] },
+  }));
+  const waiting = await refresh();
+  assert.deepEqual(waiting.inactive.map(item => item.threadId), ["owner"]);
+  issues.find(issue => issue.qualified_id === "tools#build")!.blocked_by = [{ qualified_id: "tools#docs", status: "open" }];
+  assert.deepEqual((await refresh()).inactive, []);
 });

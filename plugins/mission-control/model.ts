@@ -195,7 +195,7 @@ export function initiativeIndex(config: Config, list: KataList, projectListStale
     }
   }
   const initiativeFor = (ref: string) => lanes.has(ref) ? ref : rolled.placement.get(ref)?.initiative ?? null;
-  return { rolled, issues, lanes, owners, initiativeFor, truncated: list.truncated };
+  return { rolled, issues, lanes, owners, initiativeFor, truncated: list.truncated, projectListStale };
 }
 
 function readyByInitiative({ index, config, ready }: BoardInput) {
@@ -216,14 +216,35 @@ function readyByInitiative({ index, config, ready }: BoardInput) {
   return grouped;
 }
 
+/** A decision can name waiting threads without assigning the ticket to them. */
+function decisionThreads(issue: KataIssue): string[] {
+  const raw = meta(issue, "decision.links");
+  if (!raw) return [];
+  let links: unknown;
+  try { links = JSON.parse(raw); } catch { return []; }
+  return Array.isArray(links) ? links.flatMap(link =>
+    (link?.kind === "thread" || link?.kind === "thread-storage") && typeof link.threadId === "string"
+      ? [link.threadId.trim()] : []) : [];
+}
+
 /** Only explicitly linked Now leads and open delivery owners can be inactive. */
 function inactiveOwners(input: BoardInput, covered: Set<string>): MissionSnapshot["inactive"] {
   const cutoff = input.fetchedAt - input.config.inactiveHours * 3_600_000;
   const inactive: MissionSnapshot["inactive"] = [];
+  for (const { lane, root, issue } of input.index.lanes.values()) {
+    if (lane !== "now") continue;
+    const waiting = issue.blocked_by.some(link => (link.status ?? input.index.issues.get(link.qualified_id)?.status) !== "closed");
+    if (root.lead && (root.totals.partial || waiting)) covered.add(root.lead);
+    for (const delivery of root.deliveries) {
+      if (delivery.state === "done" || delivery.state === "dropped") continue;
+      const owner = delivery.thread ?? root.lead;
+      if (owner && (root.totals.partial || delivery.state === "waiting")) covered.add(owner);
+    }
+  }
   for (const [id, { role }] of input.index.owners) {
     const row = input.nowRows?.get(id);
     const status = input.threads.get(id)?.status;
-    if (!row || covered.has(id) || (status !== "idle" && status !== "question") || row.queuedWork === "waiting"
+    if (!row || covered.has(id) || status !== "idle" || row.hasPendingInteraction || input.workerWaits?.get(id)?.length || row.queuedWork === "waiting"
       || row.activity?.activePlanModeCount || row.updatedAt === undefined || !Number.isFinite(row.updatedAt) || row.updatedAt >= cutoff) continue;
     inactive.push({ threadId: id, title: row.title || row.titleFallback || id, updatedAt: row.updatedAt, role });
   }
@@ -236,14 +257,14 @@ export function buildBoard(input: BoardInput) {
   const { issues, lanes, owners, rolled, truncated, initiativeFor } = index;
   const warnings: string[] = [];
   const unavailable = new Set(input.unavailable);
-  const missingChildren = [...lanes.values()].some(({ root }) => root.totals.partial);
-  const partial = rolled.partial || missingChildren;
-  if (partial) {
+  // Unplaced tickets and child-count gaps are local. Only a list gap compromises the whole snapshot.
+  if (truncated || index.projectListStale) {
     unavailable.add("work");
-    if (truncated) warnings.push("Kata returned only part of the work. All totals are partial.");
-    if (rolled.unplaced.length) warnings.push("Some parents could not be read. Their tickets are listed with the missing references.");
-    if (!truncated && missingChildren) warnings.push("Some child tickets could not be read. Affected totals are partial.");
+    warnings.push("Kata returned only part of the work. All totals are partial.");
+  } else if ([...lanes.values()].some(({ root }) => root.totals.partial)) {
+    warnings.push("Some child tickets could not be read. Affected totals are partial.");
   }
+  if (rolled.unplaced.length) warnings.push("Some parents could not be read. Their tickets are listed with the missing references.");
   if (input.ready === null || input.ready?.truncated) unavailable.add("ready");
   const group = (ref: string | null) => {
     const target = ref ? lanes.get(ref) : undefined;
@@ -255,6 +276,7 @@ export function buildBoard(input: BoardInput) {
   const decisions: DecisionEntry[] = [];
   const stalled = new Set<string>();
   const cardOwners = new Set<string>();
+  const covered = new Set<string>();
   const human = new Set(rolled.needsYou);
   const decisionStates = new Map(rolled.decisions.map(d => [d.ref, d.state]));
   const work = (ref: string): Work => {
@@ -289,7 +311,12 @@ export function buildBoard(input: BoardInput) {
     if (human.has(ref)) {
       const thread = meta(issue, config.threadKey);
       if (thread) cardOwners.add(thread);
+      // A threadless request covers the nearest explicit owner for inactivity only.
+      const delivery = placement.delivery && issues.get(placement.delivery);
+      const owner = thread || (delivery && meta(delivery, config.threadKey)) || lanes.get(context.initiativeRef ?? "")?.root.lead;
+      if (owner) covered.add(owner);
       if (decisionStates.get(ref) === "needs-you") {
+        for (const id of decisionThreads(issue)) covered.add(id);
         decisions.push({ id: `decision:${ref}`, ...ticket(issue), question: message, attention: signal, ...context });
         continue;
       }
@@ -301,7 +328,6 @@ export function buildBoard(input: BoardInput) {
     });
   }
   const previews = readyByInitiative(input);
-  const covered = new Set(cardOwners);
   const activity = (id: string): Coordinator => input.threads.get(id) ?? (input.threadsUnavailable
     ? { threadId: id, title: null, status: "unknown", detail: null } : classifyThread(id, undefined));
   const now: Initiative[] = [], next: Initiative[] = [];
@@ -358,7 +384,7 @@ export function buildBoard(input: BoardInput) {
   const leads = new Map(now.flatMap(item => item.coordinator ? [[item.coordinator.threadId, item.coordinator] as const] : []));
   const count = (...statuses: CoordinatorStatus[]) => [...leads.values()].filter(thread => statuses.includes(thread.status)).length;
   const running = count("running"), waiting = count("waiting"), failed = count("failed"), idle = count("idle", "question");
-  const threadCountsPartial = partial || unavailable.has("coordinators") || [...owners.keys()].some(id => input.threads.get(id)?.status === "missing");
+  const threadCountsPartial = unavailable.has("work") || unavailable.has("coordinators") || [...owners.keys()].some(id => input.threads.get(id)?.status === "missing");
   return {
     fetchedAt: input.fetchedAt, truncated, now, next, standalone, awaitingCreator, blocked, other, decisions, requests, warnings,
     counters: {
@@ -366,7 +392,7 @@ export function buildBoard(input: BoardInput) {
       decay: config.decayKey ? decay : null,
     },
     unavailable: [...unavailable],
-    inactive: input.threadsUnavailable || truncated || unavailable.has("ready") ? [] : inactiveOwners(input, covered),
+    inactive: input.threadsUnavailable || unavailable.size ? [] : inactiveOwners(input, covered),
     summary: {
       ...(input.nowRows ? { nowThreads: countNowThreads(input.nowRows, cardOwners, threadCountsPartial) } : {}),
       inFlight: now.length, running, waiting, failed, idle, unstaffed: now.filter(item => !item.lead).length,
