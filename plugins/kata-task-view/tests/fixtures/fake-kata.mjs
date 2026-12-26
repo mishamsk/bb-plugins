@@ -219,7 +219,9 @@ if (words === "projects list") {
   state.metadata[args[3]] = args[4];
   state.revision += 1;
   saveFor(args[2], state);
-  print({ issue: { revision: state.revision }, event: { actor: recordedActor() }, changed: true });
+  // With the set-author file, Kata records the answer as that actor.
+  const setAuthor = env.FAKE_KATA_SET_AUTHOR_FILE && existsSync(env.FAKE_KATA_SET_AUTHOR_FILE) ? readFileSync(env.FAKE_KATA_SET_AUTHOR_FILE, "utf8") : null;
+  print({ issue: { revision: state.revision }, event: { actor: setAuthor ?? recordedActor() }, changed: true });
 } else if (args[0] === "comment") {
   // Indistinguishable to the caller from a lost response after commit.
   if (env.FAKE_KATA_COMMENT_LOST_FILE && existsSync(env.FAKE_KATA_COMMENT_LOST_FILE)
@@ -280,8 +282,10 @@ if (words === "projects list") {
       { type: "parent", from: { qualified_id: "acme#a2", status: "open" }, to: { qualified_id: ref, status: "open" } }]
     : [];
   const card = isCard(ref) ? readDecision() : null;
+  // With the foreign file, Kata answers the ref with an issue of another project (tools).
+  const foreign = env.FAKE_KATA_FOREIGN_FILE && existsSync(env.FAKE_KATA_FOREIGN_FILE) ? { project_id: 2 } : {};
   print({
-    web_url, issue: { ...subject, body: "Decide **when** to roll out." }, links, children: [],
+    web_url, issue: { ...subject, ...foreign, body: "Decide **when** to roll out." }, links, children: [],
     comments: [{ uid: "cmt-friday", author: "bo", body: "Friday works for me.", created_at: daysAgo(1) }, ...card?.comments ?? []],
     ...card?.truncated ? { comments_truncated: true } : {},
   });

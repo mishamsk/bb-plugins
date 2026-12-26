@@ -556,6 +556,22 @@ export default async function plugin(bb: BbPluginApi) {
     ...emptyDetail(config), state: "error", error: { kind: "failed", message }, missing: { movedTo: movedTo(config, uid, ref) },
   });
 
+  /**
+   * Whether `show` is an issue of the project its ref names: by Kata's project list (read now when
+   * not cached; an older copy will do, as project ids never change) and the short ID. Null when
+   * that cannot be told, which never counts as a match.
+   */
+  async function ownedBy(run: Run, ref: string, show: KataShow): Promise<boolean | null> {
+    const at = ref.indexOf("#");
+    if (show.issue.short_id !== ref.slice(at + 1)) return false;
+    if (show.issue.project_id === null) return null;
+    const known = await projects.get(run, false);
+    ensureCurrent(run);
+    if (!known.value) return null;
+    const project = known.value.find(each => each.name === ref.slice(0, at));
+    return project ? project.id === show.issue.project_id : null;
+  }
+
   async function readDetail(run: Run, ref: string): Promise<TaskDetail> {
     const { config } = run;
     const signal = deadline(run);
@@ -571,11 +587,11 @@ export default async function plugin(bb: BbPluginApi) {
       return { ...base, state: "error", error: failureOf(error) };
     }
     ensureCurrent(run);
-    // The ref names its project: an issue Kata returns from another project is never shown for it.
-    const project = projects.cached(config)?.value?.find(each => each.name === ref.slice(0, ref.indexOf("#")));
-    if (project && show.issue.project_id !== null && show.issue.project_id !== project.id) {
-      return missingDetail(config, ref, undefined, `Kata answered ${ref} with an issue from another project, so it is not shown.`);
-    }
+    // The ref names its project: an issue Kata returns from another project is never shown for it,
+    // nor one whose project cannot be confirmed.
+    const owned = await ownedBy(run, ref, show);
+    if (owned === false) return missingDetail(config, ref, undefined, `Kata answered ${ref} with an issue from another project, so it is not shown.`);
+    if (owned === null) return { ...base, state: "error", error: { kind: "failed", message: `Kata's project list could not confirm that ${ref} is in its project, so it is not shown.` } };
     let digest: KataDigest | null = null;
     let activityError: string | null = null;
     if (show.issue.project_id !== null) {
@@ -660,7 +676,8 @@ export default async function plugin(bb: BbPluginApi) {
     if (request.kind !== "reply") return enqueue();
     const previous = replies.get(request.ref);
     const job = (previous ? previous.then(enqueue, enqueue) : enqueue()).then(async result => {
-      if (!facts.delivery) return result;
+      // A write Kata recorded as another actor sends nothing (check the answer and its author in Kata).
+      if (!facts.delivery || result.wroteAs) return result;
       const delivered = await deliverAnswer({ sdk: bb.sdk, kv: bb.storage.kv, ...facts.delivery }).catch(() => null);
       details.get(request.ref)?.clear();
       invalidate([detailTag(request.ref)]);
@@ -886,10 +903,16 @@ export default async function plugin(bb: BbPluginApi) {
     const conflict = (message: string, posted: WriteResult["posted"] = "no"): WriteResult => ({ status: "conflict", step: "preflight", posted, message, fresh: s.fresh() });
     try {
       let card: KataIssue;
-      try { card = showIssue(await kata.show(ref), ref); } catch (error) {
+      let owned: boolean | null;
+      try {
+        const shown = await kata.show(ref);
+        card = showIssue(shown, ref);
+        owned = await ownedBy(run, ref, shown);
+      } catch (error) {
         log("preflight", failureOf(error).kind);
         return { status: "error", step: "preflight", posted: "no", message: `Nothing was written: ${failureOf(error).message}`, fresh: null };
       }
+      if (owned !== true) return conflict(`Kata did not confirm that ${ref} is in its own project. Nothing was written.`);
       if (card.uid !== uid) return conflict(`${ref} now names another issue than the card you read. Nothing was written.`);
       if (card.status !== "open" || !isDecision(card, config)) return conflict("This is no longer an open decision card. Nothing was written.");
       if (card.revision === null) return { status: "error", step: "preflight", posted: "no", message: "Nothing was written: Kata did not report the card's revision.", fresh: null };
@@ -902,6 +925,9 @@ export default async function plugin(bb: BbPluginApi) {
       const rawValue = card.metadata[config.attentionKey];
       const rawMessage = config.attentionMessageKey ? card.metadata[config.attentionMessageKey] : undefined;
       const flagged = rawValue?.trim() === HUMAN_ATTENTION;
+      // The message is the question only beside the needs-human flag, or with no flag at all; one
+      // beside another flag (set since) belongs to that flag and stays.
+      const leftMessage = rawMessage !== undefined && (flagged || !rawValue?.trim());
       const changed = card.revision !== request.revision;
       const own = async (id: string) => (await readDelivery(kv, uid, id).catch(() => null))?.requestId === request.requestId;
       const delivery = (id: string) => { facts.delivery = { config, kata, ref, uid, answerId: id, current: currentFor(run, request, facts, config) }; };
@@ -928,7 +954,6 @@ export default async function plugin(bb: BbPluginApi) {
       if (changed) return conflict("The card changed since it was read. Nothing was written; review it and try again.");
       if (pending) return await saveAnswer(pending, false);
       if (!answerId) return conflict("Nothing is left to finish: no answer to this card is being saved or recorded.");
-      const leftMessage = rawMessage !== undefined && (flagged || !rawValue?.trim());
       const record = await readDelivery(kv, uid, answerId).catch(() => null);
       const sendable = record?.state === "pending" || record?.state === "failed";
       if (!flagged && !leftMessage && !sendable) return conflict("Nothing is left to finish.");
@@ -947,7 +972,7 @@ export default async function plugin(bb: BbPluginApi) {
       async function saveAnswer(answer: PendingAnswer, fresh: boolean): Promise<WriteResult> {
         if (answer.actor !== live.actor) return conflict(`The answer being saved was started as ${answer.actor}, and writes now post as ${live.actor}. Nothing was written.`);
         if (Date.now() - answer.at > PENDING_MAX_AGE_MS) return conflict("The answer being saved is too old to post again safely. Check the card's comments, and record the answer in Kata by hand.");
-        s.plan(["comment", "answer", ...flagged ? ["attention" as const] : [], ...rawMessage !== undefined ? ["message" as const] : []]);
+        s.plan(["comment", "answer", ...flagged ? ["attention" as const] : [], ...leftMessage ? ["message" as const] : []]);
         if (fresh) {
           try { await savePending(kv, uid, answer); } catch {
             return { status: "error", step: "preflight", posted: "no", fresh: s.fresh(), message: "The answer could not be saved before posting it, so nothing was written." };
@@ -982,11 +1007,16 @@ export default async function plugin(bb: BbPluginApi) {
         done.push("answer");
         log("answer", "recorded");
         await dropPending(kv, uid);
-        delivery(commentId);
         const answerAs = s.otherActor("answer", recorded.actor);
-        if (answerAs) return answerAs;
+        if (answerAs) {
+          // As in 0.9.0, nothing is sent for an answer Kata recorded as someone else; it stays on the card.
+          await saveDelivery(kv, uid, commentId, { state: "failed", requestId: answer.requestId, to: null, at: null,
+            reason: `Kata recorded the answer as ${recorded.actor}, not ${live.actor}; check its author in Kata before sending it.` }).catch(() => {});
+          return answerAs;
+        }
+        delivery(commentId);
         if (recorded.revision === null) return stop("attention", new KataError("refused", "Kata did not report the revision to guard the clear with"), " Use Finish to clear it.");
-        const cleared = await clearFlag(s, ref, recorded.revision, flagged ? rawValue : undefined, rawMessage);
+        const cleared = await clearFlag(s, ref, recorded.revision, flagged ? rawValue : undefined, leftMessage ? rawMessage : undefined);
         if ("status" in cleared) return { ...cleared, message: `${cleared.message} Finish on the card clears the rest.` };
         return { status: "ok", step: null, posted: answer.requestId === request.requestId ? "yes" : "no", fresh: s.fresh(),
           message: answer.requestId === request.requestId ? `Answer posted${s.asWhom()}, recorded, and the flag cleared.${s.unreported()}` : "The answer started earlier is posted, recorded, and the flag cleared." };

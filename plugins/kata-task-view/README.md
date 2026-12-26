@@ -207,7 +207,8 @@ write checks the card again first.
 Reply writes as Resolve does, with these differences:
 
 1. The preflight is `kata show <ref> --json`: the item must still be the same
-   issue (its UID is the one the page showed), an open decision card, flagged
+   issue (its UID is the one the page showed), in the project its ref names
+   (by Kata's project list, read when not cached), an open decision card, flagged
    `needs-human` with no `decision.answer_id`, at the revision, flag and message
    the page showed. Otherwise nothing is written. A card that already has an
    answer, or one another request is still saving, refuses a new answer.
@@ -219,7 +220,9 @@ Reply writes as Resolve does, with these differences:
 3. `kata meta set <ref> decision.answer_id <comment-uid> --if-match <R> --as=<actor> --json`
    records the answer: the comment's UID from Kata's receipt, at the revision R
    the page showed (a comment does not change it), returning R2.
-4. The two clears, exactly as Resolve's, from R2.
+4. The two clears, exactly as Resolve's, from R2. The message is cleared only
+   beside the `needs-human` flag or with no flag at all: one that came with
+   another flag set since stays.
 5. The answer goes once to the card's creator (see below).
 
 Before the comment the plugin saves, in its own storage under the card's UID,
@@ -249,7 +252,8 @@ This is the answer recorded on <project#short> (decision.answer_id <uid>). Handl
 The plugin keeps one delivery record per card UID and answer id: **pending**
 (not sent yet), **sending** (written before bb is asked), **sent** or
 **queued**, **failed** (certainly not sent: no valid route, a creator other
-than the route, a missing or archived thread, an unreadable answer) and
+than the route, a missing or archived thread, an unreadable answer, an answer
+Kata recorded as an actor other than `writeActor`) and
 **unconfirmed** (a send started and its outcome is unknown, or one cut off by
 a restart). Only pending and failed can be sent, so an answer goes to its
 creator at most once. The send queues behind an active turn, and waits for the

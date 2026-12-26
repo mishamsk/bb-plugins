@@ -501,7 +501,7 @@ test("decision cards: states from fields, one Reply recorded by answer_id and se
   const dir = mkdtempSync(join(tmpdir(), "kata-task-view-decisions-"));
   const kataLog = join(dir, "kata.log");
   const decisionFile = join(dir, "decision.json");
-  const kataEnv = `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DECISION_STATE=${decisionFile}; FAKE_KATA_UNSET_FAIL_FILE=${join(dir, "unset-fail")}; FAKE_KATA_DECISION_CLOSED_FAIL=${join(dir, "closed-fail")}; FAKE_KATA_COMMENT_LOST_FILE=${join(dir, "comment-lost")}`;
+  const kataEnv = `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DECISION_STATE=${decisionFile}; FAKE_KATA_UNSET_FAIL_FILE=${join(dir, "unset-fail")}; FAKE_KATA_DECISION_CLOSED_FAIL=${join(dir, "closed-fail")}; FAKE_KATA_COMMENT_LOST_FILE=${join(dir, "comment-lost")}; FAKE_KATA_SET_AUTHOR_FILE=${join(dir, "set-author")}; FAKE_KATA_FOREIGN_FILE=${join(dir, "foreign")}`;
   type Send = { threadId: string; input: { text: string }[]; sendAt?: number };
   const attempts: Send[] = [];
   let archived = false;
@@ -706,6 +706,45 @@ test("decision cards: states from fields, one Reply recorded by answer_id and se
   count = writes().length;
   const tidy = await reply(left, "", "req-part");
   assert.deepEqual([tidy.status, writes().slice(count).map(args => args.slice(0, 4).join(" "))], ["ok", ["meta unset plans#d1 attention", "meta unset plans#d1 attention_msg"]]);
+
+  // An answer saved while the creator re-flags the card for something else: Finish records it and
+  // clears nothing of the new flag, its message included.
+  reflag(80);
+  const tenth = await detailOf("plans#d1");
+  writeFileSync(join(dir, "comment-lost"), "");
+  await reply(tenth, "B", "req-reflag");
+  rmSync(join(dir, "comment-lost"));
+  writeFileSync(decisionFile, JSON.stringify({ ...card(), revision: 81, metadata: { ...card().metadata, attention: "stuck", attention_msg: "Waiting on CI" } }));
+  const reflagged = await detailOf("plans#d1");
+  count = writes().length;
+  const recordedOnly = await reply(reflagged, "", "req-reflag2");
+  assert.deepEqual([recordedOnly.status, writes().slice(count).map(args => args[0] === "comment" ? "comment" : args.slice(0, 2).join(" ")), card().metadata.attention, card().metadata.attention_msg, Boolean(card().metadata["decision.answer_id"])],
+    ["ok", ["comment", "meta set"], "stuck", "Waiting on CI", true]);
+
+  // An answer Kata records as another actor is never sent; the answer stays on the card.
+  reflag(90);
+  writeFileSync(join(dir, "set-author"), "someone-else");
+  const sentBefore = attempts.length;
+  const otherActor = await reply(await detailOf("plans#d1"), "B", "req-actor");
+  rmSync(join(dir, "set-author"));
+  const unsentAnswer = await detailOf("plans#d1");
+  assert.deepEqual([otherActor.wroteAs, otherActor.notified, attempts.length - sentBefore, unsentAnswer.decision?.delivery?.state, /someone-else/.test(unsentAnswer.decision?.delivery?.reason ?? "")],
+    ["someone-else", undefined, 0, "failed", true]);
+
+  // A ref Kata answers with an issue of another project is neither shown nor written, on a fresh
+  // start with nothing cached.
+  reflag(95);
+  ({ bb, harness } = await harness.lifecycle.reload(plugin));
+  writeFileSync(join(dir, "foreign"), "");
+  const foreign = await detailOf("plans#d1");
+  assert.deepEqual([foreign.item, foreign.missing], [null, { movedTo: null }]);
+  rmSync(join(dir, "foreign"));
+  const local = await detailOf("plans#d1");
+  writeFileSync(join(dir, "foreign"), "");
+  count = writes().length;
+  const crossProject = await reply(local, "B", "req-foreign");
+  rmSync(join(dir, "foreign"));
+  assert.deepEqual([crossProject.status, /own project/.test(crossProject.message), writes().length - count], ["conflict", true, 0]);
 
   // A changed card, a ref that now names another issue, and a card that is not asking write nothing.
   reflag(70);
