@@ -1,0 +1,8 @@
+{
+  "name": "bb-initiative-rollup",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The initiative counting rules shared by the kata-task-view and mission-control plugins: roots, membership, delivery states, human requests and partial totals across Kata projects. Pure TypeScript, source only; each plugin's build bundles it.",
+  "license": "MIT"
+}
