@@ -37,7 +37,7 @@ export type DecisionDelivery = {
 
 /**
  * What a decision card says. The four optional fields are always set by the task view; they are
- * optional only so Mission control's card modal, which retires in agentic-infra#zvft, compiles.
+ * optional only so Mission control's card modal compiles until it is retired.
  */
 export type Decision = {
   state: DecisionState;

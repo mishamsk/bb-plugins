@@ -22,7 +22,8 @@ projects:
 
 Each initiative header links back to Mission control when that plugin is
 installed, and Mission control links each initiative to its tasks here
-(`initiatives/<ref>` under the page shows one initiative).
+(`initiatives/<ref>` under the page shows one initiative). Any item, a decision
+card in any project included, opens from a link; see [Links](#links).
 
 Every row shows priority, ref, title, owner, labels, the attention flag,
 open blockers, the parent and when it last changed. Selecting a row opens its
@@ -118,10 +119,16 @@ comes from Kata metadata alone, never from comments:
 - **Needs you**: open, with `attentionKey` set to `needs-human` (listed in
   `attentionValues`) and no `decision.answer_id`. `attentionMessageKey` holds
   the one-line question. The tab counts these.
-- **Answered, awaiting the creator**: open, with `decision.answer_id` (the ID
-  of the saved reply). The creator reads it, handles it and closes the ticket.
+- **Answered, awaiting the creator**: open, with `decision.answer_id` (the UID
+  of the comment that holds the answer). The creator reads it, handles it and
+  closes the ticket with the outcome. The delivery it belongs to stays open.
 - **Open, not asking you**: open, with neither; for example flagged `stuck`.
 - **Closed**: handled; listed for the `recentDays` window, collapsed at the bottom.
+
+A changed question is a new linked decision ticket, and the old one closes as
+superseded; nothing about that is special here. Old comments, including the
+`answer r:…`, `routed` and `applied` lines of earlier versions, show as plain
+history and decide nothing.
 
 The card's detail shows the question, its options as A/B/C rows with the
 recommended one marked, its links, and its body rendered as Markdown. Every
@@ -133,7 +140,7 @@ cannot be read is named and left out, so the body always shows:
 | `decision.options` | JSON list of `{"key": "A", "label": "..."}`. |
 | `decision.recommendation` | An option's key, such as `B` (that option is marked), or free text. |
 | `decision.links` | JSON list of links, each with a `label` and a `kind`: `thread` (`threadId`) opens the thread; `thread-storage` (`threadId`, a relative `path`) and `file` (an absolute `path`) open bb's file preview; `url` (`href`, http or https) opens the page. A `file` link opens on `decisionFileHost`, never on a host the card names; without that setting its path shows as text with Copy. Any other kind, or a link missing its fields, shows its label only. |
-| `decision.round` | The round of the question, `1` when the key is absent. When it is set but blank or not a whole number, Reply is off for that card. |
+| `decision.answer_id` | The UID of the comment that holds the human answer. Reply sets it; an answer saved from chat sets it the same way. |
 
 On a decision card **Reply** replaces Comment and Resolve. Type an answer, or
 tap an option to put its key in the box (`B`, or `B: <your text>` when you
@@ -190,126 +197,93 @@ in the order added), then the reply box's text;
 the preview and the length check include them. The viewer is registered with
 no file extensions, so bb never uses it for a file on its own.
 
-A reply whose outcome is unknown is held as sent: a retry, a new request after
-new write settings, or a review for a changed question in the same round sends
-exactly that text again, never edits made since, until the task view has
-checked the card for the earlier request's answer. Only a new round lets it
-go. Those edits stay on the draft; when the earlier reply turns out to be on
-the card (from a send's result, or a fresh read showing the round answered and
-the flag cleared), the card says
-"Your earlier answer is on the card; your later edits were not sent" (or
-"An answer for this round is already on the card; …" when only a card read,
-or a Finish under another answer, shows it) and keeps
-them to copy, or to send as a new reply while the round still takes one.
-**Reply: finish** sends no text, so it is never refused for length; Reply's
-length check measures the comment Kata gets (answer line and quoting).
+An answered card shows its answer, the comment `decision.answer_id` names
+(marked **Answer** in the comments too), and where its delivery to the creator
+stands. An open card that is neither flagged nor answered shows **Open · not
+asking you** with no Reply; a closed one shows **Handled** and needs nothing.
+A card Kata could not read again shows the last copy marked as older, and every
+write checks the card again first.
 
 Reply writes as Resolve does, with these differences:
 
-1. The preflight is `kata show <ref> --json`: the item must still be an open
-   decision card, at the revision, flag, message and round the page showed.
-   Otherwise nothing is written. It also looks for an answer for the round
-   already on the card (a comment whose first line starts
-   `answer r:<short>.r<round>`, from Reply or from the decision thread's
-   chat). With one there, no second answer is posted: Reply clears what is left
-   of the flag and message (a message of only spaces included) under the same
-   guards, says whether the answer there is this reply's own, and refuses with
-   "An answer for round N is already on the card." when nothing is left. Only
-   this reply's own answer (one whose `req` tag is this request's, or one of up
-   to three earlier requests of the same reply that a restart or new write
-   settings replaced; the tag hashes the request id alone) counts as posted and can be delivered. Under any other answer,
-   from chat or a Reply on another page, the flag clears, the page keeps your
-   text (it was not posted), and nobody is told. When Kata cuts the card's comments off and
-   none of those shown is an answer, Reply refuses rather than risk a second
-   one.
-2. The comment is the answer line
-   `answer r:<short>.r<round> · src button · req <tag>` (`<short>` is the id
-   after `#`; `<tag>` is 8 hex characters of the request id's hash), then your
-   text, each line quoted with `> `.
-   Its idempotency key comes from the original write scope, request id, card
-   and round. If a comment times out and a fresh read confirms the round is
-   still unanswered, **Start a new reply** can retry the identical submission
-   with the original tag and key. This requires the same question, card and
-   route, a complete ledger and no previous dispatch.
-3. The two clears, exactly as Resolve's.
-4. **Direct delivery** goes to the thread that created the card, and only
-   there. Set `threadKey` to the metadata key in which the creator records its
-   exact bb thread ID on each decision card (the route). When Kata's `author`
-   for the card is a bb thread ID, it must be that route; if they differ,
-   nothing is sent. An author that is not a thread ID, such as a legacy actor
-   name, keeps the recorded route. Reply never falls back to the owner, a link,
-   parent or caller. It checks the live thread, then verifies the card, round,
-   requester, answer, actor and settings again before sending. A missing,
-   invalid, archived or changed requester, or a creator that differs from the
-   route, leaves the answer in Kata with a warning. Except for a changed
-   requester, a retry cannot help, so once both clears are verified the card
-   offers no delivery retry.
-5. The requester gets `[decision] r:<id> <qualified-ref>`, the quoted answer
-   from Kata including notes, and instructions to check the question, current
-   round, sole matching answer and any `applied r:<id>` before acting.
-   Here `<id>` means `<short>.r<round>`. After applying the answer, the
-   requester describes the action in `applied r:<id> → <what>` with
-   idempotency key `ap-<id>`.
-6. Once bb reports sent or queued, Reply records
-   `routed r:<id> → <requester-id>` on that card under the same actor guard.
-   No other thread gets a copy or receipt.
+1. The preflight is `kata show <ref> --json`: the item must still be the same
+   issue (its UID is the one the page showed), an open decision card, flagged
+   `needs-human` with no `decision.answer_id`, at the revision, flag and message
+   the page showed. Otherwise nothing is written. A card that already has an
+   answer, or one another request is still saving, refuses a new answer.
+2. `kata comment <ref> --body=<text> --as=<actor> --idempotency-key bb-ktv-<key> --json`.
+   The comment is your answer exactly as written, with your notes: nothing is
+   added to it. The key comes from the card's UID and the draft's request id,
+   never the write scope, so a retry after a restart posts the same comment at
+   most once.
+3. `kata meta set <ref> decision.answer_id <comment-uid> --if-match <R> --as=<actor> --json`
+   records the answer: the comment's UID from Kata's receipt, at the revision R
+   the page showed (a comment does not change it), returning R2.
+4. The two clears, exactly as Resolve's, from R2.
+5. The answer goes once to the card's creator (see below).
 
-The send queues behind an active turn. Reply checks the requester's provider
-and host, including matching model limits when available. Codex threads
-bypass subscription limits because credits may still be available. The latest
-cached reading per account counts. If every matching account is limited,
-delivery waits until two minutes after the first account clears all applicable
-full windows. Unknown usage sends normally. Both pages show scheduled times
-in local time and distinguish an ordinary busy queue from a scheduled send.
+Before the comment the plugin saves, in its own storage under the card's UID,
+the request id, the key and the exact text it posts, and after it the comment's
+UID. That record is the only thing that stops a second answer while one is
+being saved; it is dropped once `decision.answer_id` holds the comment. Nothing
+reads comment text to decide anything.
 
-**Check uncertain deliveries before acting.** A partial clear can still
-deliver a posted answer. Finish uses the original quote and skips a round
-already marked routed or applied. Replies for the same card run one at a
-time. A timeout (10 seconds per bb send) or unknown response never triggers
-an immediate fallback. Marker failures are shown separately
-from acceptance. For each reply the plugin saves digests of the
-submission and question in its existing KV, along with the hashed request
-tag and comment key for an unanswered retry. It marks dispatch pending before
-calling bb, and removes the guard once Kata confirms the final clear and
-a routing or application marker. Finish requires
-the original proof for every button answer, even with a routing marker.
-The writer looks up that proof by card UID and round, so changing the
-answer's source or request tag cannot bypass verification.
-No message content goes into this guard. An unresolved dispatch blocks
-another delivery across restarts. Check the card, thread and queue and
-reconcile the ledger manually. An external sweep can race the send,
-so do not automatically relay button answers, even if a marker is missing.
+**Delivery** goes to the thread that created the card, and only there. Set
+`threadKey` to the metadata key in which the creator records its exact bb
+thread ID on each decision card (the route). When Kata's `author` for the card
+is a bb thread ID, it must be that route; if they differ, nothing is sent. An
+author that is not a thread ID, such as a legacy actor name, keeps the recorded
+route. There is no receipt, copy or fallback to the owner, a link, parent or
+caller. Before sending, the plugin reads the card again: the same UID, still
+open, still a decision, `decision.answer_id` still the answer, and the live
+thread found. The creator gets:
 
-When the answer posts but the flag or message is not cleared, the page keeps
-your reply and its request, says the answer is posted, and Reply finishes the
-remaining step without posting it again; a finish that fails again still says
-the answer is posted. After a restart or new write settings, such a reply
-offers **Start a new reply**, whose finish finds the answer on the card. A card whose answer for the round is
-on it while its flag or question is still set offers **Reply: finish**
-instead of the reply box. After a lost write response, the writer checks
-Kata again. If both fields are already clear and the original answer is
-verified, delivery can proceed. **Deliver posted answer** recovers a verified
-answer when no dispatch began. It never posts another answer or clears fields.
+```text
+[decision answered] <project#short> · <title>
 
-A draft is bound to its card, round, question, requester and routing settings.
-Changes require review. A submitted reply cannot be redirected on Finish,
-even after a scope change. Finish verifies the original question and answer
-before each clear, including from another page. A changed answer with the
-same author and request tag fails verification too. Recovery requires the
-expected revision of the guarded final clear. **Use for round N** starts a separate request
-after you review a new round.
+> <the answer as recorded, notes included>
 
-After installing a new version of this plugin or Mission control, install
-both and **reload bb**: an earlier version still running in the page shares
-the reply drafts but sends replies without their notes.
+This is the answer recorded on <project#short> (decision.answer_id <uid>). Handle it, record the outcome and close the decision. Keep the delivery open; ask a changed question as a new linked decision.
+```
+
+The plugin keeps one delivery record per card UID and answer id: **pending**
+(not sent yet), **sending** (written before bb is asked), **sent** or
+**queued**, **failed** (certainly not sent: no valid route, a creator other
+than the route, a missing or archived thread, an unreadable answer) and
+**unconfirmed** (a send started and its outcome is unknown, or one cut off by
+a restart). Only pending and failed can be sent, so an answer goes to its
+creator at most once. The send queues behind an active turn, and waits for the
+creator's own usage limit: Reply checks its provider and host, including
+matching model limits when available; Codex threads bypass subscription limits
+because credits may still be available. If every matching account is limited,
+the send waits until two minutes after the first one clears. Unknown usage
+sends now. A bb send times out after 10 seconds and is never retried.
+
+**Finish.** When a reply stops part way, the card offers **Finish** instead of
+the reply box, and Finish completes what is left, posting nothing new: it
+records an answer still being saved (posting its saved text under its saved key,
+so at most once, from any page and after a restart), clears a flag or message
+left behind, and sends a pending or failed delivery. It acts only on the card
+as you read it (the same revision). A Finish with nothing left writes nothing.
+
+A reply whose outcome is unknown is held as sent: a retry sends exactly that
+text again under the same request, never edits made since. When the answer
+turns out to be on the card, the edits stay as **not sent**, to copy or
+discard, and so does any text in the box once the card stops asking. A draft
+is bound to its card (UID) and question: one written for another question, or
+another card at this ref, waits for your review (**Use for this question**).
+Drafts are kept in the browser's local storage, so a reload keeps unsent text
+and the request of a send whose outcome is not known.
 
 ## Writes
 
-Comment and Resolve (and Reply, on decision cards) show only on items flagged with one of `attentionValues`,
-and only when `writeActor`, `attentionKey` and `attentionValues` are set and
-Kata would record the writes as `writeActor`. The plugin checks every kata call against a fixed
-table before it starts: the reads above, `meta get`, `status`, and these
-writes. Nothing else can run.
+Comment and Resolve show only on items flagged with one of `attentionValues`,
+Reply and Finish only on open decision cards, and all of them only when
+`writeActor`, `attentionKey` and `attentionValues` are set and Kata would
+record the writes as `writeActor`. The plugin checks every kata call against a
+fixed table before it starts: the reads above, `meta get`, `status`, and these
+writes: `comment`, `meta unset` of the two attention keys, and `meta set` of
+`decision.answer_id` with `--if-match`. Nothing else can run.
 
 **The actor.** Replies post as `writeActor`, passed to kata as one argument
 (`--as=<actor>`). The plugin follows Kata's actor rule (anything but blank or
@@ -384,7 +358,7 @@ wait in the same queue as reads; right before each kata process starts, retries
 included, the write checks again that its scope is still live. A display
 setting changed meanwhile does not stop it.
 
-Each reply draft has one request id. Kata's idempotency key is derived from the
+Each draft has one request id. For Comment and Resolve, Kata's idempotency key is derived from the
 scope and the request id, so retries under the same scope post a draft at most
 once, and as a scope lives at most three days, Kata's seven-day memory of a key
 covers them with four days to spare for clock skew. A request id reused under a
@@ -419,10 +393,9 @@ daemon, and that clocks are roughly right. Outside BB, it can be fooled by:
   not atomic with its change notice, so that one step can complete on the
   previously configured server (the one whose item the confirmation showed).
   Later steps stop.
-- An answer the decision thread posts in chat after Reply's preflight reads the
-  card and before Reply posts its own: the round then has two answers, the
-  chat's and the button's. Reply checks the ledger again before sending
-  and holds competing answers for review. A change after that check can still race delivery.
+- An answer recorded from chat after Reply's preflight reads the card and
+  before Reply records its own: `--if-match` on `decision.answer_id` refuses
+  Reply's, so its comment stays as plain history and the chat's answer counts.
 
 Recent can miss a close for one refresh, and still say it is complete: a close
 Kata records only through provider sync (which logs no close event), or an item
@@ -523,16 +496,37 @@ echo '{"tab":"decisions"}' > /tmp/tab.json
 bb plugin rpc call kata-task-view view --input-file /tmp/tab.json --json
 ```
 
-Mission control checks `replyStatus` (no input) for both `reply: true` and
-`directReply: true` before enabling Reply. This check never contacts Kata.
-Update both plugins and reload bb if direct replies are unavailable on an
-older version. The writer rejects requests missing the card's binding.
-The modal reads a card with `detail` and answers
-it with `reply`, the same calls this page makes, so every rule above applies
-to a reply sent from there. The card's UI and its drafts are shared code
-(`packages/decision-card` in this repository) that both plugins build in; the
-drafts live in one store per page, so a reply started in either page shows,
-with the same request, in the other.
+`replyStatus` (no input, never contacts Kata) says whether replies can go
+out (`reply`), whether Comment and Resolve can (`taskWrites`), and
+`directReply: true`. Mission control's card modal reads cards with `detail`
+and answers them with `reply`, the old shape this version no longer serves; it
+is being retired in favour of the links below.
+
+## Links
+
+Tasks is the one place to review a card. Another plugin or an agent opens an
+exact item with the page's panel route, as a link or with
+`toPluginPanel("tasks", { subPath })`:
+
+```text
+/plugins/kata-task-view/tasks/<tab>/<project%23short>[/<uid>]
+/plugins/kata-task-view/tasks/initiatives/<initiative%23ref|all>/<project%23short>[/<uid>]
+```
+
+- `<tab>` is `decisions`, `ready`, `in-progress`, `blocked` or `recent`; it
+  picks the list beside the card. Decision cards open from `decisions`.
+- The item is always a project-qualified ref, percent-encoded (`#` is `%23`).
+  A bare short ID is never looked up: it could name a card in another project.
+- `<uid>` is the issue's Kata UID. With it, the page shows that issue only:
+  if the ref now names another issue, it says so and, when a read knows where
+  the UID went, offers **Open it at <ref>**.
+- A ref that is not in its project, or that this Kata token cannot read,
+  shows **This card is not here**, never another card in its place. Writes
+  check the card's UID and revision again in its own project.
+- The route survives a reload and back and forward navigation; so do drafts.
+
+For example, `decisions/acme%23d1x2/01EXAMPLECARD…` opens that decision card
+from any page, with or without an initiative, whichever project owns it.
 
 ## Requirements
 

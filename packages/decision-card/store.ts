@@ -79,7 +79,7 @@ export type Submitted = { text: string; body: string; annotations: Annotation[] 
 
 /**
  * What a reply was written for: the card (its UID) and its question. `round` and `binding` are
- * ignored: Mission control's card modal, which retires in agentic-infra#zvft, still passes them.
+ * ignored: Mission control's card modal still passes them until it is retired.
  */
 export type DraftTarget = { uid?: string | null | undefined; question: string | null; round?: number | undefined; binding?: string | undefined };
 export const targetFor = (item: Pick<CardItem, "uid">, decision: Pick<Decision, "question">): DraftTarget => ({ uid: item.uid ?? null, question: decision.question });
@@ -479,8 +479,8 @@ export function answerInputOf(item: CardItem, writer: Writer, draft: Pick<Draft,
 }
 
 /**
- * Legacy: the round-based reply input of Mission control's card modal, which retires in
- * agentic-infra#zvft. The task view refuses it. Do not use it for anything new.
+ * Legacy: the round-based reply input of Mission control's card modal, kept until that modal is
+ * retired. The task view refuses it. Do not use it for anything new.
  */
 export function replyInputOf(item: CardItem, decision: { round?: number | undefined; binding?: string | undefined; question: string | null }, writer: Writer, draft: Pick<Draft, "requestId" | "target">, text: string) {
   return {

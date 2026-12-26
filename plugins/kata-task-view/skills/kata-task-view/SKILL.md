@@ -52,12 +52,28 @@ nested initiatives; each delivery has a `state`, `owner` (its thread),
 `target` (`targetKey`) and its `members`. `partial: true` means some work could
 not be read; never read it as zero. Refs are always `project#short`.
 
-One item, with body, comments, links and recent activity:
+One item, with body, comments, links and recent activity. The ref must be
+project-qualified; add `"uid"` to get that exact issue or a `missing` result,
+never another one:
 
 ```sh
-printf '{"ref":"<project>#<id>"}' > "$TMPDIR/item.json"
+printf '{"ref":"<project>#<id>","uid":"<issue-uid>"}' > "$TMPDIR/item.json"
 bb plugin rpc call kata-task-view detail --input-file "$TMPDIR/item.json" --json
 ```
+
+## Link the user to a card
+
+Tasks is where the user reviews a card. Link to the panel route, in any
+project, with or without an initiative (`#` percent-encoded as `%23`):
+
+```text
+/plugins/kata-task-view/tasks/<tab>/<project%23short>[/<uid>]
+/plugins/kata-task-view/tasks/initiatives/<initiative%23ref|all>/<project%23short>[/<uid>]
+```
+
+Use `decisions` as `<tab>` for a decision card, and add the issue UID whenever
+you have it. A bare short ID never opens. A ref that is missing from its
+project, or now names another UID, shows a fallback and never another card.
 
 ## Flag that you need the user
 
@@ -67,11 +83,20 @@ counts toward its initiative's requests for the user, who can answer it. Any
 other value in `attentionValues` (such as `stuck`) marks a stall, not a
 request. Clear both keys yourself once it is resolved another way.
 
-A decision ticket (labelled `decisionLabel`, in any project) shows under
-**Needs you** while it is open, flagged `needs-human` and has no
-`decision.answer_id`. With `decision.answer_id` set it is answered and waits for
-its creator, who closes it after handling the answer. The page never reads a
-state from comment text.
+A decision ticket (labelled `decisionLabel`, in any project) is one question.
+It shows under **Needs you** while it is open, flagged `needs-human` and has no
+`decision.answer_id`. With `decision.answer_id` set it is answered and waits
+for its creator. Open with neither, it is not asking anyone. The page never
+reads a state from comment text.
+
+When the user answers a decision in chat instead, record it the same way:
+post their answer (with any notes) as one comment, set `decision.answer_id`
+to that comment's UID (`kata show <ref> --json`, `.comments[].uid`, never the
+numeric id) with `--if-match` on the revision you read, then clear
+`attentionKey` and `attentionMessageKey`. The card stays open. As the creator,
+handle the answer, then close only the decision with the outcome; the delivery
+stays open. A changed question is a new decision ticket linked to the old one,
+which closes as superseded.
 
 Mission control offers **Review & resolve** for ordinary `needs-human`
 requests when Tasks supports that flag and writes are enabled. Comment
@@ -80,7 +105,7 @@ the Tasks revision guard. Neither closes the task or sends a notification.
 
 ## What the page writes
 
-Only on items flagged with one of `attentionValues`, and only when
+Only on items flagged with one of `attentionValues` (and open decision cards), and only when
 `writeActor` is set and Kata would record writes as that actor (a Kata token
 with another identity turns writes off). Writes run as that actor:
 
@@ -89,24 +114,27 @@ with another identity turns writes off). Writes run as that actor:
   `attentionMessageKey`, each with `--if-match` and `--if-value`, only if the
   item has not changed since the user opened it.
 
-- **Reply**, on decision cards only (items labelled `decisionLabel`, in any
-  project) instead of Comment and Resolve: an answer comment
-  whose first line is `answer r:<short>.r<round> · src button · req <tag>`
-  (the tag names the request; parse the line by its prefix), followed by
-  the user's text quoted with `> `. The user can attach notes to lines of
-  the card's description: the text then starts, for each noted region, with
-  those lines quoted (`> `, so `> > ` in the comment), a blank line and the
-  note about them, before any overall reply; read each note against the
-  lines just above it. Notes on the card's linked documents follow, each
-  as a reference line (`> <label> · <path>:L12–L15` for Markdown lines,
-  `> <label> · <path> @ <css selector>` for an HTML element, or
-  `(excerpt only: <why>)` when no place was found), a quoted excerpt
-  (`> "<excerpt>"`, at most 200 characters), a blank line and the note:
-  open the file at that place to read the context. Then the two clears, as in Resolve, only
-  if the card is still open, on the same round and unchanged. A round gets
-  one answer: when a comment starting `answer r:<short>.r<round>` is already
-  there (yours from chat, or an earlier Reply), Reply clears what is left
-  without posting a second answer. Finish can deliver its own posted answer.
+- **Reply**, on decision cards that need the user, instead of Comment and
+  Resolve: one comment holding the user's answer exactly as written; then
+  `kata meta set <ref> decision.answer_id <comment-uid> --if-match <revision>`;
+  then the two clears, as in Resolve, only if the card is still the same
+  issue (UID), open and unchanged. The user can attach notes to lines of the
+  card's description: the text then starts, for each noted region, with those
+  lines quoted (`> `), a blank line and the note about them, before any
+  overall reply; read each note against the lines just above it. Notes on the
+  card's linked documents follow, each as a reference line
+  (`> <label> · <path>:L12–L15` for Markdown lines, `> <label> · <path> @ <css selector>`
+  for an HTML element, or `(excerpt only: <why>)` when no place was found), a
+  quoted excerpt (`> "<excerpt>"`, at most 200 characters), a blank line and
+  the note: open the file at that place to read the context.
+- **Finish**, on a card a reply left part way: records an answer still being
+  saved (at most once), clears a flag or message left behind, and sends a
+  pending or failed delivery. It posts nothing new.
+
+A card takes one answer: a recorded `decision.answer_id`, or an answer the
+plugin is still saving for that card UID, refuses another. The plugin's own
+records (per card UID, and per card UID and answer id for delivery) stop
+duplicates across pages and restarts; nothing is read from comment text.
 
 For direct delivery, the thread that creates a decision card records its own
 exact live bb thread id in the card's metadata under the key named by
@@ -116,22 +144,16 @@ author that is not a thread id (a legacy actor) keeps the recorded id. The
 owner, links and parents never set the destination. A missing, invalid or
 archived creator leaves the answer on the card.
 
-- The creator receives `[decision] r:<id> <qualified-ref>` with the quoted
-  answer and notes, once. Check the question and sole matching answer,
-  that `<id>` (`<short>.r<round>`) is current and that no `applied r:<id>`
-  exists before acting. Describe the action in `applied r:<id> → <what>`
-  with `--idempotency-key ap-<id>`.
-- Once bb accepts the send or queue entry, Reply posts
-  `routed r:<id> → <requester-id>`. No other thread gets a copy or receipt.
-  Never automatically forward button answers.
-  A missing marker can mean an in-flight send, timeout or failed ledger write.
-  Unconfirmed attempts stay blocked across restarts. Check the thread,
-  queue and ledger before manual reconciliation. **Deliver posted answer**
-  is for verified answers whose dispatch never began.
+- The creator receives `[decision answered] <project#short> · <title>`, the
+  quoted answer and notes, and the `decision.answer_id`, once. Read the answer
+  on the card by that id, handle it, record the outcome and close the decision.
+- Delivery is sent at most once per answer: a send whose outcome is unknown
+  shows as unconfirmed on the card and is never repeated. Check the creator
+  thread and queue before acting on it by hand.
 - The creator's own provider and host decide when it is sent. Codex
   subscription limits alone never hold it. Known limits queue the message
   until two minutes past reset.
 
 The plugin never closes, relabels, reassigns or moves items. Read the user's
-answer with `kata show <ref>`. On decision cards, distinguish the `answer`
-comment from the same actor's `routed` marker.
+answer with `kata show <ref> --json`: on a decision card it is the comment
+whose `uid` equals `decision.answer_id`.
