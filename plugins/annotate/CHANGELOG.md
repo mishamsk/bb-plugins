@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- Compare refs in a checkout on any machine. When its machine is offline, commits are compared in the project's checkout on the first machine online. A ref the checkout lacks is fetched from its remote first, without tags or working tree changes.
+- Ref fields suggest local branches, the latest 10 commits and **Current worktree**, which includes uncommitted and untracked files.
+- Comparisons larger than 8 MB are refused, down from 32 MB.
+
 ## 0.5.0
 
 - Open **Annotate** in the sidebar to browse any project's worktrees and checkouts without a thread. Annotate a file, or compare two refs and annotate the diff.

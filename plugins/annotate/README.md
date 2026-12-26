@@ -6,7 +6,11 @@ Choose **Annotate** in the thread header or thread menu to save notes in bb. The
 
 1. Choose **Annotate** in the sidebar, then a project and one of its checkouts. The list has the project's own checkout on each machine and every ready bb environment. Worktrees that bb doesn't know about are not listed.
 2. In **Files**, search or expand the checkout and choose a UTF-8 text file. Additional folders and thread storage are not shown.
-3. In **Diff**, enter two commits, branches or tags. Annotate compares them directly, like `git diff <from> <to>`, and lists the changed files. Uncommitted changes are not included. The checkout must be on the bb server's machine.
+3. In **Diff**, enter or pick two commits, branches or tags. Suggestions list the checkout's local branches, its latest 10 commits and **Current worktree**, the checkout's working state with uncommitted and untracked files. Annotate compares them directly, like `git diff <from> <to>`, and lists the changed files.
+   - Commits are compared on the checkout's machine. When it is offline, Annotate uses the project's own checkout on the first machine that is online and names that machine in the title.
+   - A ref that the checkout doesn't have is fetched once from its remote: the current branch's remote, else `origin`, else the only remote. The fetch takes no tags and changes no branch, files or index.
+   - **Current worktree** needs the checkout's own machine to be online.
+   - A comparison must be under 8 MB.
 4. Comment as in a thread review and choose **Copy to clipboard**. Files copies the open file's notes and Diff copies the whole comparison's.
 
 These notes stay in memory and are lost when bb reloads. **Share as file** and **Send to composer** need a thread.

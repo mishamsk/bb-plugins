@@ -1,16 +1,20 @@
-import { experimental_useBranches as useBranches, useRpc, useSdk, type PluginBrowserBbSdk } from "@get-bb/plugin-sdk/app";
+import { experimental_useRpcQuery as useQuery, useRpc, useSdk, type PluginBrowserBbSdk } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Note } from "./annotations";
 import { Tree } from "./changes";
 import { Message, ReviewFooter, useDraft, Warning } from "./draft";
 import { button, Editor } from "./editor";
 import { Files, type Selection } from "./files";
-import type { refsContract, RefFile } from "./refs";
+import { refsContract, type Endpoint, type RefFile } from "./refs";
 import { collectReview } from "./review";
 import type { Checkout } from "./source";
 
 type Project = Awaited<ReturnType<PluginBrowserBbSdk["projects"]["list"]>>[number];
 type RefDiff = { from: string; to: string; files: RefFile[] };
+// The checkout's working state, including uncommitted and untracked files.
+const worktree = "Current worktree";
+const endpoint = (text: string): Endpoint => text === worktree ? { worktree: true } : { ref: text };
+const side = (text: string, sha: string) => sha === "worktree" ? worktree : `${text} (${sha.slice(0, 12)})`;
 const picker = button + " min-w-0 max-w-[45vw] max-sm:w-full max-sm:max-w-full";
 
 // The project's own checkouts come first, then its other environments. A
@@ -117,7 +121,8 @@ function RefForm({ checkout, onDiff }: {
   checkout: Checkout; onDiff: (diff: { title: string; result: RefDiff } | undefined) => void;
 }) {
   const rpc = useRpc<typeof refsContract>();
-  const { branches, remoteBranches } = useBranches({ projectId: checkout.route.projectId, hostId: checkout.hostId });
+  // Suggestions are optional: refs can always be typed.
+  const suggestions = useQuery({ contract: refsContract, method: "refSuggestions", input: { checkout: checkout.route } }).data;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const active = useRef(true);
@@ -134,8 +139,10 @@ function RefForm({ checkout, onDiff }: {
     setError("");
     onDiff(undefined);
     try {
-      const result = await rpc.call("diffRefs", { checkout: checkout.route, from, to });
-      const title = `${from} (${result.from.slice(0, 12)}) → ${to} (${result.to.slice(0, 12)})`;
+      const result = await rpc.call("diffRefs", { checkout: checkout.route, from: endpoint(from), to: endpoint(to) });
+      // Commits may be compared on another machine when this one is offline.
+      const title = `${side(from, result.from)} → ${side(to, result.to)}`
+        + (result.hostId === checkout.hostId ? "" : ` · on ${result.machine}`);
       if (active.current) onDiff({ title, result });
     } catch (cause) {
       if (active.current) setError(cause instanceof Error ? cause.message : "Could not compare these refs.");
@@ -150,7 +157,9 @@ function RefForm({ checkout, onDiff }: {
         autoComplete="off" autoCapitalize="off" spellCheck={false}
         className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 font-mono text-sm" />)}
       <datalist id="annotate-refs">
-        {[...branches, ...remoteBranches].map(name => <option key={name} value={name} />)}
+        <option value={worktree} />
+        {suggestions?.branches.map(name => <option key={name} value={name} />)}
+        {suggestions?.commits.map(({ sha, subject }) => <option key={sha} value={sha.slice(0, 12)} label={subject} />)}
       </datalist>
       <button className={button} disabled={loading}>{loading ? "Comparing…" : "Compare"}</button>
     </form>

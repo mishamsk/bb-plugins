@@ -2,24 +2,52 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 const ref = z.string().trim().min(1).max(256);
+/** One side of a comparison: a commit-ish, or the checkout's working tree including untracked files. */
+const endpoint = z.union([z.object({ ref }).strict(), z.object({ worktree: z.literal(true) }).strict()]);
+export type Endpoint = z.infer<typeof endpoint>;
 const file = z.object({
   path: z.string(),
   changeKind: z.enum(["added", "modified", "deleted", "renamed", "copied", "type_changed"]),
   patch: z.string(),
 });
 export type RefFile = z.infer<typeof file>;
+/** Resolved commits, or `worktree` for the working tree side. */
+const diff = z.object({ from: z.string(), to: z.string(), files: z.array(file) });
+const suggestions = z.object({
+  branches: z.array(z.string()),
+  commits: z.array(z.object({ sha: z.string(), subject: z.string() })),
+});
+export type Suggestions = z.infer<typeof suggestions>;
+// An environment, or the project's own checkout on a machine.
+const checkout = z.union([
+  z.object({ projectId: z.string(), environmentId: z.string() }).strict(),
+  z.object({ projectId: z.string(), hostId: z.string() }).strict(),
+]);
 
 export const refsContract = defineRpcContract({
   diffRefs: {
-    input: z.object({
-      // An environment, or the project's own checkout on a machine.
-      checkout: z.union([
-        z.object({ projectId: z.string(), environmentId: z.string() }).strict(),
-        z.object({ projectId: z.string(), hostId: z.string() }).strict(),
-      ]),
-      from: ref, to: ref,
-    }),
-    output: z.object({ from: z.string(), to: z.string(), files: z.array(file) }),
+    input: z.object({ checkout, from: endpoint, to: endpoint }),
+    // The machine that ran the comparison.
+    output: diff.extend({ hostId: z.string(), machine: z.string() }),
+  },
+  refSuggestions: { input: z.object({ checkout }), output: suggestions },
+});
+
+/** The plugin's `bb.host` entry, which runs git on the machine that has the checkout. */
+export const hostContract = defineRpcContract({
+  suggestions: {
+    // Local branches and the latest commits, read only.
+    experimental_retryable: true,
+    input: z.object({ path: z.string().min(1) }).strict(),
+    output: suggestions,
+  },
+  diff: {
+    // Not retryable: a ref missing from the checkout is fetched from its remote.
+    input: z.object({ path: z.string().min(1), from: endpoint, to: endpoint }).strict(),
+    // Refusals are results, so their message reaches the user as written.
+    output: z.discriminatedUnion("ok", [
+      diff.extend({ ok: z.literal(true) }), z.object({ ok: z.literal(false), message: z.string() }),
+    ]),
   },
 });
 

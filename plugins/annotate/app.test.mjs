@@ -577,8 +577,11 @@ test("the project page browses a checkout's files and compares two refs without 
       environments: { list: ({ projectId }) => projectId === "demo" ? [environment] : [] },
       hosts: { list: () => [{ id: "server", name: "Server" }] },
     },
-    rpc: { diffRefs: () => ({ from: "a".repeat(40), to: "b".repeat(40),
-      files: [{ path: "b.ts", changeKind: "added", patch: patch("private text") }] }) },
+    rpc: {
+      refSuggestions: () => ({ branches: ["main"], commits: [{ sha: "c".repeat(40), subject: "Latest" }] }),
+      diffRefs: () => ({ from: "a".repeat(40), to: "worktree", hostId: "server", machine: "Server",
+        files: [{ path: "b.ts", changeKind: "added", patch: patch("private text") }] }),
+    },
   });
   t.after(() => slot.lifecycle.unmount());
   const open = async path => {
@@ -614,12 +617,15 @@ test("the project page browses a checkout's files and compares two refs without 
 
   fireEvent.click(slot.getByText("Diff"));
   fireEvent.change(slot.getByLabelText("From ref"), { target: { value: "main" } });
-  fireEvent.change(slot.getByLabelText("To ref"), { target: { value: "feature" } });
+  // Suggestions: the current worktree, local branches and the latest commits.
+  await waitFor(() => assert.deepEqual([...slot.container.querySelectorAll("#annotate-refs option")].map(option => option.value),
+    ["Current worktree", "main", "c".repeat(12)]));
+  fireEvent.change(slot.getByLabelText("To ref"), { target: { value: "Current worktree" } });
   fireEvent.click(slot.getByText("Compare"));
   const copied = await comment("b.ts", "Diff note");
-  assert.match(copied, /Diff · Demo · feature · \/work\/tree · main \(a{12}\) → feature \(b{12}\)/);
+  assert.match(copied, /Diff · Demo · feature · \/work\/tree · main \(a{12}\) → Current worktree/);
   assert.ok(copied.endsWith("## b.ts (file-level)\n**#1** Diff note\n"));
-  assert.deepEqual(slot.inspection.rpcCalls.map(call => call.input), [
-    { checkout: { projectId: "demo", environmentId: "tree" }, from: "main", to: "feature" }]);
+  assert.deepEqual(slot.inspection.rpcCalls.filter(call => call.method === "diffRefs").map(call => call.input), [
+    { checkout: { projectId: "demo", environmentId: "tree" }, from: { ref: "main" }, to: { worktree: true } }]);
   assert.ok(slot.inspection.sdkCalls.every(call => !call.method.startsWith("threads.")));
 });

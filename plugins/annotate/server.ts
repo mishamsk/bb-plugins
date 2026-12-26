@@ -1,55 +1,82 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { experimental_PluginRpcRefusal as Refusal, type BbPluginApi } from "@get-bb/plugin-sdk";
-import { refsContract, splitPatches } from "./refs.ts";
+import { hostContract, refsContract } from "./refs.ts";
 
-const run = promisify(execFile);
+type Checkout = { projectId: string; environmentId: string } | { projectId: string; hostId: string };
+type Place = { hostId: string; path: string };
+// A fetch can take a while on a slow network.
+const compareTimeout = 2 * 60_000;
+const offline = (machine: string) => new Refusal({ code: "conflict", message: `${machine} is offline. Try again when it is back.` });
 
 // Thread reviews live entirely in the bb client. The project browser needs the
-// server only to compare two refs, with read-only git commands.
+// server only to compare refs, which the plugin's host entry does with git on
+// a machine that has the project's repository.
 export default function plugin(bb: BbPluginApi) {
+  const host = bb.hosts.experimental_client({ contract: hostContract });
+
+  // The selected checkout, then the project's own checkout on each other machine.
+  async function places(checkout: Checkout, signal?: AbortSignal) {
+    const { sources } = await bb.sdk.projects.get({ projectId: checkout.projectId, signal });
+    const selected = "environmentId" in checkout
+      ? await bb.sdk.environments.get({ environmentId: checkout.environmentId, signal })
+      : sources.find(source => source.hostId === checkout.hostId);
+    const list: Place[] = [];
+    for (const { hostId, path } of [...selected ? [selected] : [], ...sources]) {
+      if (path && !list.some(item => item.hostId === hostId)) list.push({ hostId, path });
+    }
+    const hosts = new Map((await bb.sdk.hosts.list({ signal })).map(item => [item.id, item]));
+    const name = (hostId: string) => hosts.get(hostId)?.name ?? "The checkout’s machine";
+    const online = list.filter(item => hosts.get(item.hostId)?.status === "connected");
+    return { selected: selected?.path ? list[0] : null, list, online, name };
+  }
+
+  // Report a machine that went away during the call as offline.
+  async function reach<T>(hostId: string, machine: string, signal: AbortSignal | undefined, call: () => Promise<T>) {
+    try {
+      return await call();
+    } catch (error) {
+      if (signal?.aborted || error instanceof Refusal) throw error;
+      const now = await bb.sdk.hosts.get({ hostId, signal }).catch(() => null);
+      if (now?.status !== "connected") throw offline(machine);
+      throw new Refusal({ code: "conflict",
+        message: `Could not reach ${machine}: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  }
+
   bb.rpc.register(refsContract, {
     async diffRefs({ checkout, from, to }, { experimental_signal: signal }) {
-      const { hostId, path: cwd } = "environmentId" in checkout
-        ? await bb.sdk.environments.get({ environmentId: checkout.environmentId, signal })
-        : (await bb.sdk.projects.get({ projectId: checkout.projectId, signal })).sources
-          .find(source => source.hostId === checkout.hostId) ?? { hostId: checkout.hostId, path: null };
-      if (!cwd) throw new Refusal({ code: "not_found", message: "This checkout has no folder." });
-      if (hostId !== (await bb.sdk.system.config()).primaryHostId) {
-        throw new Refusal({ code: "invalid",
-          message: "This checkout is on another machine. Refs can only be compared on the bb server’s machine." });
-      }
-
-      async function git(...args: string[]) {
-        const { stdout } = await run("git", args, {
-          cwd: cwd!, signal, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-        });
-        return stdout;
-      }
-      async function commit(ref: string) {
-        const message = `“${ref}” is not a commit in this checkout.`;
-        if (ref.startsWith("-")) throw new Refusal({ code: "invalid", message });
-        try {
-          return (await git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`)).trim();
-        } catch (error) {
-          const { stderr } = error as { stderr?: string };
-          throw new Refusal({ code: "invalid",
-            message: stderr?.includes("not a git repository") ? "This checkout is not a Git repository."
-              : stderr ? message : `Could not run git in ${cwd}.` });
+      const { selected, list, online, name } = await places(checkout, signal);
+      let target: Place | undefined;
+      // Only the checkout's own machine has its working tree. Commits can come
+      // from the first machine online that has the project.
+      if ("worktree" in from || "worktree" in to) {
+        if (!selected) throw new Refusal({ code: "not_found", message: "This checkout has no folder." });
+        if (!online.includes(selected)) {
+          throw new Refusal({ code: "conflict",
+            message: `${name(selected.hostId)} is offline. Comparing with the current worktree needs this checkout’s machine.` });
+        }
+        target = selected;
+      } else {
+        target = online[0];
+        if (!target) {
+          throw new Refusal({ code: "conflict", message: list.length
+            ? `Every machine with this project is offline (${list.map(item => name(item.hostId)).join(", ")}). Try again when one is back.`
+            : "This project has no checkout to compare refs in." });
         }
       }
+      const { hostId, path } = target;
+      const result = await reach(hostId, name(hostId), signal,
+        () => host.call("diff", { path, from, to }, { hostId, signal, timeoutMs: compareTimeout }));
+      if (!result.ok) throw new Refusal({ code: "invalid", message: result.message });
+      return { from: result.from, to: result.to, files: result.files, hostId, machine: name(hostId) };
+    },
 
-      const [a, b] = [await commit(from), await commit(to)];
-      // A fixed layout and no external programs, whatever the user's git config
-      // says. --relative keeps to the checkout if it is a repository subfolder.
-      const diff = (...args: string[]) => git("diff", "--no-color", "--no-ext-diff", "--no-textconv",
-        "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", "--relative", ...args, a, b, "--");
-      try {
-        return { from: a, to: b, files: splitPatches(await diff("--name-status", "-z"), await diff("--patch")) };
-      } catch (error) {
-        if ((error as { code?: string }).code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw error;
-        throw new Refusal({ code: "invalid", message: "This diff is larger than 32 MB. Compare closer refs." });
-      }
+    // Suggestions come from the checkout's machine, else the first one online.
+    async refSuggestions({ checkout }, { experimental_signal: signal }) {
+      const { selected, online, name } = await places(checkout, signal);
+      const target = selected && online.includes(selected) ? selected : online[0];
+      if (!target) throw new Refusal({ code: "conflict", message: "Every machine with this project is offline." });
+      const { hostId, path } = target;
+      return reach(hostId, name(hostId), signal, () => host.call("suggestions", { path }, { hostId, signal }));
     },
   });
 }

@@ -5,12 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import { getSingularPatch } from "@pierre/diffs";
 import { lineNote } from "./annotations.ts";
-import { splitPatches, type RefFile } from "./refs.ts";
+import hostEntry from "./host.ts";
+import { splitPatches, type Endpoint, type RefFile } from "./refs.ts";
 import plugin from "./server.ts";
 
-function fixture(t: TestContext, hostId = "server") {
+type Diff = { from: string; to: string; files: RefFile[]; hostId: string; machine: string };
+
+// The selected checkout is on "desk". The project also has a checkout on "laptop".
+function fixture(t: TestContext, online = { desk: true, laptop: true }) {
   const path = mkdtempSync(join(tmpdir(), "annotate-refs-"));
   const git = (...args: string[]) => execFileSync("git", args, { cwd: path, encoding: "utf8" }).trim();
   git("init", "-q");
@@ -19,18 +24,29 @@ function fixture(t: TestContext, hostId = "server") {
   git("config", "commit.gpgSign", "false");
   git("config", "diff.noprefix", "true");
   git("config", "diff.submodule", "log");
-  const { bb, harness } = createFakePluginHost({ sdk: {
-    environments: { get: async () => ({ hostId, path }) as never },
-    system: { config: async () => ({ primaryHostId: "server" }) as never },
-  } });
+  const host = experimental_createHostEntryHarness(hostEntry);
+  const hosts = Object.entries(online).map(([id, connected]) => ({ id, name: id[0].toUpperCase() + id.slice(1),
+    status: connected ? "connected" : "disconnected" }));
+  const { bb, harness } = createFakePluginHost({
+    sdk: {
+      environments: { get: async () => ({ hostId: "desk", path }) as never },
+      projects: { get: async () => ({ sources: [{ hostId: "laptop", path }, { hostId: "desk", path }] }) as never },
+      hosts: { list: async () => hosts as never, get: async ({ hostId }) => hosts.find(item => item.id === hostId) as never },
+    },
+    experimental_callHostRpc: ({ method, input }) => host.experimental_call(method as never, input as never),
+  });
   plugin(bb);
   t.after(async () => {
     await harness.lifecycle.dispose();
+    await host.experimental_dispose();
     rmSync(path, { recursive: true });
   });
-  const diff = (from: string, to: string) => harness.callRpc("diffRefs",
-    { checkout: { projectId: "demo", environmentId: "env" }, from, to }) as Promise<{ from: string; to: string; files: RefFile[] }>;
-  return { path, git, diff };
+  const checkout = { projectId: "demo", environmentId: "env" };
+  const side = (ref: string): Endpoint => ref === "worktree" ? { worktree: true } : { ref };
+  const diff = (from: string, to: string) => harness.callRpc("diffRefs", { checkout, from: side(from), to: side(to) }) as Promise<Diff>;
+  const suggest = () => harness.callRpc("refSuggestions", { checkout }) as Promise<{ branches: string[]; commits: { sha: string }[] }>;
+  const machines = () => harness.experimental_hostRpcCalls.map(call => call.hostId);
+  return { path, git, diff, suggest, machines };
 }
 
 test("two refs become one patch per file, including renames, submodules and type changes", async t => {
@@ -70,6 +86,52 @@ test("two refs become one patch per file, including renames, submodules and type
   assert.throws(() => splitPatches("M\0a\0", ""), /Could not read/);
 });
 
-test("a checkout on another machine is refused", async t => {
-  await assert.rejects(fixture(t, "laptop").diff("HEAD", "HEAD"), /on another machine/);
+test("a ref only on the remote is fetched and compared, and the worktree side includes untracked files", async t => {
+  const { path, git, diff, suggest, machines } = fixture(t);
+  const remote = mkdtempSync(join(tmpdir(), "annotate-remote-"));
+  t.after(() => rmSync(remote, { recursive: true }));
+  execFileSync("git", ["init", "-q", "--bare", remote]);
+  git("remote", "add", "origin", remote);
+  writeFileSync(join(path, "a.txt"), "one\n");
+  git("add", "-A");
+  git("commit", "-qm", "one");
+  git("checkout", "-qb", "topic");
+  writeFileSync(join(path, "a.txt"), "two\n");
+  git("commit", "-qam", "two");
+  const topic = git("rev-parse", "HEAD");
+  git("push", "-q", "origin", "topic");
+  git("checkout", "-q", "-");
+  git("branch", "-qD", "topic");
+  git("update-ref", "-d", "refs/remotes/origin/topic");
+
+  const fetched = await diff("HEAD", "topic");
+  assert.equal(fetched.to, topic);
+  assert.deepEqual(fetched.files.map(file => [file.path, file.changeKind]), [["a.txt", "modified"]]);
+  assert.equal(git("rev-parse", "origin/topic"), topic);
+  await assert.rejects(diff("HEAD", "gone"), /“gone” is not a commit in this checkout or on origin/);
+
+  writeFileSync(join(path, "a.txt"), "edited\n");
+  writeFileSync(join(path, "new.txt"), "fresh\n");
+  const status = git("status", "--porcelain");
+  const worktree = await diff("HEAD", "worktree");
+  assert.equal(worktree.to, "worktree");
+  assert.deepEqual(worktree.files.map(file => [file.path, file.changeKind]), [["a.txt", "modified"], ["new.txt", "added"]]);
+  assert.deepEqual((await diff("worktree", "HEAD")).files.map(file => file.changeKind), ["modified", "deleted"]);
+  // The checkout's own index is untouched.
+  assert.equal(git("status", "--porcelain"), status);
+
+  const { branches, commits } = await suggest();
+  assert.ok(branches.length > 0 && !branches.includes("topic"));
+  assert.equal(commits[0].sha, git("rev-parse", "HEAD"));
+  assert.deepEqual(new Set(machines()), new Set(["desk"]));
+});
+
+test("commits are compared on another machine when the checkout's is offline, the worktree is not", async t => {
+  const { git, diff, machines } = fixture(t, { desk: false, laptop: true });
+  git("commit", "-q", "--allow-empty", "-m", "one");
+  const result = await diff("HEAD", "HEAD");
+  assert.deepEqual([result.hostId, result.machine, machines()], ["laptop", "Laptop", ["laptop"]]);
+  await assert.rejects(diff("HEAD", "worktree"), /Desk is offline\. Comparing with the current worktree needs this checkout’s machine/);
+  await assert.rejects(fixture(t, { desk: false, laptop: false }).diff("HEAD", "HEAD"),
+    /Every machine with this project is offline \(Desk, Laptop\)/);
 });
