@@ -178,7 +178,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   const resolve = (revision: number, requestId: string) => call("resolve", { ref: "acme#a1", body: "Done.", requestId, revision, attention: "stuck", message: "Waiting on access" });
 
   // Two forced reads share a show while activity is pending. A replacement question with
-  // the same flag must still stop the comment inside the write queue.
+  // the same flag must still stop Resolve inside the write queue.
   const question = (revision: number, message: string) => writeFileSync(join(dir, "state.json"),
     JSON.stringify({ revision, metadata: { attention: "needs-human", attention_msg: message } }));
   question(7, "Ship to staging?");
@@ -200,13 +200,10 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   const reviewed = { ref: "acme#a1", body: "Yes", requestId: "req-guard", revision: joined.item!.revision, attention: joined.item!.attention, message: joined.item!.attentionMessage };
   for (const input of [reviewed, { ...reviewed, revision: 8 }, { ...reviewed, message: "Ship to production?" },
     { ...reviewed, revision: 8, attention: "stuck", message: "Ship to production?" }]) {
-    const result = await call("guardedComment", input);
+    const result = await call("resolve", input);
     assert.deepEqual([result.status, result.step, result.posted, result.fresh?.revision], ["conflict", "preflight", "no", 8]);
   }
   assert.deepEqual(writesSince(start), []);
-  assert.equal((await call("guardedComment", { ...reviewed, revision: 8, message: "Ship to production?" })).posted, "yes");
-  assert.deepEqual(writesSince(start), ["comment acme#a1 --body=Yes --as=tester"]);
-  assert.equal(state().metadata.attention, "needs-human");
 
   // A revision other than the one shown writes nothing; a conflict on clearing stops before the message.
   flag(20);
@@ -458,11 +455,6 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   await harness.behavior.setSettings({ writeActor: "tester" });
   scope = (await scopeOf())!;
 
-  await harness.behavior.setSettings({ attentionValues: "needs-human,stuck,needs-human" });
-  assert.equal((await harness.behavior.callRpc("replyStatus", null) as { taskWrites: boolean }).taskWrites, true);
-  await harness.behavior.setSettings({ attentionValues: "needs-human,stuck" });
-  scope = (await scopeOf())!;
-
   // Regression: the connect-timeout retry checks the settings again before it launches.
   writeFileSync(join(dir, "connect"), "");
   writeFileSync(join(dir, "hold"), "");
@@ -564,7 +556,7 @@ test("decision cards: states from fields, one Reply recorded by answer_id and se
   const decisions = await view("decisions");
   assert.deepEqual([refs(decisions.decisions!.needsYou), refs(decisions.decisions!.answered), refs(decisions.decisions!.open), refs(decisions.decisions!.closed)],
     [["plans#d1", "tools#d8"], ["plans#d2"], ["plans#d3"], ["plans#d4"]]);
-  assert.deepEqual(await harness.behavior.callRpc("replyStatus", null), { reply: true, taskWrites: true, directReply: true });
+  assert.deepEqual(await harness.behavior.callRpc("replyStatus", null), { reply: true, directReply: true });
 
   // The card's metadata, every field checked: links bb can open, unknown kinds as text, a file link on decisionFileHost.
   const shown = await detailOf("plans#d1", { uid: "uid-d1" });

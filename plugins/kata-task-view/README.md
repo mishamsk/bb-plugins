@@ -39,10 +39,10 @@ your grouping, toggles and density per browser. `j`/`k` or the arrow keys move
 between rows, Enter opens one, and Esc closes the detail.
 
 In the detail pane, web URLs in titles and attention messages open directly.
-Selecting a list row still opens the item. Mission control
-0.13.0 and later can also show this composer for ordinary `needs-human`
-requests. Its **Review & resolve** dialog shares drafts with Tasks in the same
-page. Comment and Resolve leave the issue open and send no notifications.
+Selecting a list row still opens the item. **Review in Tasks** in Mission
+control [opens the same detail](#links) for decisions and ordinary
+`needs-human` requests. Comment and Resolve leave the issue open and send
+no notifications.
 
 The page is read-only on Kata except for writes on items that need you:
 **Comment** and **Resolve**, and **Reply** on decision cards (see
@@ -170,11 +170,9 @@ note. HTML shows as static markup in a sandboxed frame: none of the report's
 scripts run, it loads nothing (images and fonts only when embedded as data),
 and its links only move within it, so content a report builds with scripts
 (charts, generated tables) shows blank. The note joins the reply draft of the
-card whose Annotate opened the file; each Annotate binds that plugin's preview
-tab anew, so the same file opened from a card in Tasks and another in Mission
-control keeps each tab on its own card. When
-no card opened it (after a reload, say), pick one of the cards you can reply
-to that are shown in the page; nothing is picked for you. Notes never quote the document, only a compact
+card whose Annotate opened the file. Using Annotate again on the same file
+sets the card for that preview tab anew. After a reload, pick a card from
+the open cards that take replies. Notes include only a compact
 reference and a short excerpt (at most 200 characters):
 
 ```text
@@ -312,8 +310,7 @@ actor Kata reported.
 **Comment**
 
 1. `kata meta get <ref> --json`. If the item is no longer flagged, nothing is
-   written. Mission control uses `guardedComment`, which also checks that
-   the revision, flag and message still match the request shown in the dialog.
+   written.
 2. `kata comment <ref> --body=<text> --as=<actor> --idempotency-key bb-ktv-<id> --json`
 
 **Resolve** first lists exactly what it will write and asks you to confirm. It
@@ -500,11 +497,9 @@ echo '{"tab":"decisions"}' > /tmp/tab.json
 bb plugin rpc call kata-task-view view --input-file /tmp/tab.json --json
 ```
 
-`replyStatus` (no input, never contacts Kata) says whether replies can go
-out (`reply`), whether Comment and Resolve can (`taskWrites`), and
-`directReply: true`. Mission control's card modal reads cards with `detail`
-and answers them with `reply`, the old shape this version no longer serves; it
-is being retired in favour of the links below.
+`replyStatus` takes no input and never contacts Kata. It returns
+`directReply: true` and a `reply` flag indicating whether decision replies
+are enabled.
 
 ## Links
 

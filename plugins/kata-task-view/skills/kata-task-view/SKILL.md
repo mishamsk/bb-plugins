@@ -98,10 +98,10 @@ handle the answer, then close only the decision with the outcome; the delivery
 stays open. A changed question is a new decision ticket linked to the old one,
 which closes as superseded.
 
-Mission control offers **Review & resolve** for ordinary `needs-human`
-requests when Tasks supports that flag and writes are enabled. Comment
-posts to Kata. Confirmed Resolve also clears the attention keys under
-the Tasks revision guard. Neither closes the task or sends a notification.
+Mission control's **Review in Tasks** opens the same item by qualified ref
+and UID. Decisions open on Decisions and ordinary `needs-human` requests
+open on Blocked. Use browser Back to return to the board. Comment and
+Resolve leave the task open and send no notification.
 
 ## What the page writes
 

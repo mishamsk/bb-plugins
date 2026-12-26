@@ -25,10 +25,7 @@ export const currentWriteResult = (result: unknown): WriteResult => {
   return { status: "unknown", step: null, posted: "unknown", message: `${message} Reload to check what was written.`, fresh: null };
 };
 
-/**
- * The shared card (bb-kata-decision-card) declares these shapes as plain types, for Mission
- * control too; this fails to compile when the contract and the card drift apart.
- */
+/** Fail compilation if the contract and the decision card types drift apart. */
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type CardShapesMatch = [
   Same<Decision, Card.Decision>, Same<DecisionLink, Card.DecisionLink>, Same<Writer, Card.Writer>, Same<WriteResult, Card.WriteResult>,

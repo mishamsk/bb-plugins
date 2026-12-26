@@ -363,5 +363,6 @@ export function parseDecision(issue: KataIssue, item: Item, config: Config, comm
     state: item.status === "closed" ? "closed" : item.decision ?? "open",
     question: meta(issue, config.attentionMessageKey), options, recommendedKey, recommendation, links, unreadable,
     answer: answerId ? { id: answerId, author: comment?.author || null, body: comment ? comment.body : null, at: comment?.created_at ?? null } : null,
+    delivery: null, saving: false, leftover: false,
   };
 }

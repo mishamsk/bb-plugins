@@ -1,4 +1,4 @@
-import { experimental_FilePreview as FilePreview, experimental_usePluginId as usePluginId, Markdown, type ExperimentalFilePreviewFile, type ExperimentalLiveFileTarget, type PluginFileOpenerProps } from "@get-bb/plugin-sdk/app";
+import { experimental_FilePreview as FilePreview, Markdown, type ExperimentalFilePreviewFile, type ExperimentalLiveFileTarget, type PluginFileOpenerProps } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { cx } from "./glyphs.tsx";
 import { cardFor, cardsVersion, choicesFor, docKey, docKind, excerptOf, isDocNote, markdownPlace, meaningfulElement, openedRecord, selectorFor, sourceFor, subscribeCards, tabKey, type CardForNotes, type DocKind } from "./linked.ts";
@@ -39,8 +39,7 @@ const smallButton = "inline-flex min-h-7 items-center rounded-md px-2.5 text-xs 
  */
 export function DocNotesViewer({ path, source }: PluginFileOpenerProps) {
   useSyncExternalStore(subscribeCards, cardsVersion);
-  // This plugin's tab for this file: an Annotate open from either plugin binds only its own tab.
-  const tab = tabKey(usePluginId(), { kind: source.kind, threadId: source.threadId, path });
+  const tab = tabKey({ kind: source.kind, threadId: source.threadId, path });
   const kind = docKind(path);
   const opened = tab ? openedRecord(tab) : null;
   const target: ExperimentalLiveFileTarget | null = opened?.target
@@ -80,7 +79,7 @@ export function DocNotesViewer({ path, source }: PluginFileOpenerProps) {
           {card ? null : <option value="" disabled>Pick a card…</option>}
           {card && !choices.some(each => each.ref === card.ref) ? <option value={card.ref}>{card.ref} · {card.title}</option> : null}
           {choices.map(each => <option key={each.ref} value={each.ref}>{each.ref} · {each.title}</option>)}
-        </select> : <span className="text-muted-foreground">No card you can reply to is open. Open the card (Tasks → Decisions, or Mission control), then use Annotate on its link.</span>}
+        </select> : <span className="text-muted-foreground">No card you can reply to is open. Open the card in Tasks → Decisions, then use Annotate on its link.</span>}
       </div>
       {card ? <CardNotes key={card.ref} card={card} doc={doc} selection={selection?.ref === card.ref ? selection : null} onDone={() => setSelection(null)} />
         : choices.length > 0 ? <p className="text-muted-foreground">Pick the card your notes go to, then select text below.</p> : null}
@@ -163,7 +162,6 @@ function CardNotes({ card, doc, selection, onDone }: { card: CardForNotes; doc: 
   const add = () => {
     if (!selection || !note.trim()) return;
     const from = source(selection);
-    // The quote holds the reference too: a bundle built before sources still sends it.
     const annotation: Annotation = { id: newRequestId(), start: selection.start, end: selection.end, quote: linkedQuote(from, selection), note: note.trim(), source: from };
     writes.annotate(card.ref, list => [...list, annotation], card.scope, card.target);
     onDone();

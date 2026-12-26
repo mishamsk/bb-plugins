@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "private": true,
   "type": "module",
-  "description": "The Kata decision card UI shared by the kata-task-view and mission-control plugins: the card, its reply box and the reply drafts. Source only; each plugin's build bundles it.",
+  "description": "Decision cards, notes and reply drafts for Kata task view, plus the plain web link renderer used by Mission control.",
   "license": "MIT",
   "bb": {
     "pluginTailwindContent": ["*.tsx"]

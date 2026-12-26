@@ -7,12 +7,9 @@ import { currentWriteResult } from "../ui/current.ts";
 import { localClock, outcomeMessage } from "bb-kata-decision-card/outcome.ts";
 import { SPLIT } from "../ui/layout.ts";
 
-test("the shared card fixture is exactly a detail this server sends", () => {
-  // `card.json` is the detail as it is now; `detail.json` is the older shape Mission control's
-  // retiring card modal still reads in its tests, and this server no longer sends.
-  const fixture = (name: string) => JSON.parse(readFileSync(new URL(`../node_modules/bb-kata-decision-card/fixtures/${name}`, import.meta.url), "utf8"));
-  assert.equal(detailSchema.safeParse(fixture("card.json")).success, true);
-  assert.equal(detailSchema.safeParse(fixture("detail.json")).success, false);
+test("the card fixture is exactly a detail this server sends", () => {
+  const fixture = new URL("../node_modules/bb-kata-decision-card/fixtures/card.json", import.meta.url);
+  assert.equal(detailSchema.safeParse(JSON.parse(readFileSync(fixture, "utf8"))).success, true);
 });
 
 test("an open item takes the wide side: the list is a fixed column beside it from 900px, the detail the rest", () => {

@@ -77,16 +77,15 @@ export type Draft = {
 /** A reply's held text. */
 export type Submitted = { text: string; body: string; annotations: Annotation[] };
 
-/**
- * What a reply was written for: the card (its UID) and its question. `round` and `binding` are
- * ignored: Mission control's card modal still passes them until it is retired.
- */
-export type DraftTarget = { uid?: string | null | undefined; question: string | null; round?: number | undefined; binding?: string | undefined };
-export const targetFor = (item: Pick<CardItem, "uid">, decision: Pick<Decision, "question">): DraftTarget => ({ uid: item.uid ?? null, question: decision.question });
-const sameTarget = (a: DraftTarget, b: DraftTarget) => (a.uid ?? null) === (b.uid ?? null) && a.question === b.question;
+/** The card and question a reply was written for. */
+export type DraftTarget = { uid: string | null; question: string | null };
+export const targetFor = (item: Pick<CardItem, "uid">, decision: Pick<Decision, "question">): DraftTarget => ({ uid: item.uid, question: decision.question });
+const sameTarget = (a: DraftTarget, b: DraftTarget) => a.uid === b.uid && a.question === b.question;
 
-export const upgradeMessage = "Direct replies require updated versions of Tasks and Mission control. Update both plugins and reload bb.";
-export const unavailableReply = (): WriteResult => ({ status: "error", posted: "no", step: "preflight", fresh: null, message: upgradeMessage + " Nothing was sent." });
+export const unavailableReply = (): WriteResult => ({
+  status: "error", posted: "no", step: "preflight", fresh: null,
+  message: "Tasks could not verify this card or its reply settings. Reload bb and check the card. Nothing was sent.",
+});
 
 export const newRequestId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9-]/g, "").slice(0, 64);
 
@@ -300,7 +299,6 @@ export function settleDraft(draft: Draft, result: Pick<WriteResult, "posted" | "
  */
 export type WriteKind = "comment" | "resolve" | "reply";
 export type WriteEntry = { draft: Draft; busy: WriteKind | null; result: WriteResult | null };
-type Store = { entries: Map<string, WriteEntry>; listeners: Set<() => void> };
 
 /** Each draft under its own key, so two bb windows editing different items never overwrite each other. */
 const SAVED_PREFIX = "bb-kata-decision-card/draft@2:";
@@ -338,19 +336,8 @@ function save(ref: string, draft: Draft) {
   } catch { /* full or blocked storage: the draft stays in memory */ }
 }
 
-/**
- * One store per page, shared by every plugin bundle that carries this module (the Kata task view
- * and Mission control). The key names the draft shape: a bundle built for another shape keeps its
- * own store, so it never reads drafts it does not understand.
- */
-const STORE_KEY = Symbol.for("bb-kata-decision-card/writes@2");
-const store: Store = (() => {
-  const holder = globalThis as typeof globalThis & { [STORE_KEY]?: Store };
-  const found = holder[STORE_KEY];
-  if (found && found.entries instanceof Map && found.listeners instanceof Set) return found;
-  return holder[STORE_KEY] = { entries: loadSaved(), listeners: new Set() };
-})();
-const { entries, listeners } = store;
+const entries = loadSaved();
+const listeners = new Set<() => void>();
 /** Subscribe to every change in the store, for React's useSyncExternalStore. */
 export const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 export const entryOf = (ref: string): WriteEntry => {
@@ -473,20 +460,8 @@ export function replyMode(item: CardItem, decision: Decision, writer: Writer | n
 /** What Reply (or, with no text, Finish) sends for the card as this read shows it. */
 export function answerInputOf(item: CardItem, writer: Writer, draft: Pick<Draft, "requestId">, text: string): ReplyInput {
   return {
-    ref: item.ref, uid: item.uid ?? undefined, body: text, requestId: draft.requestId, scope: writer.scope, actor: writer.actor, attentionKey: writer.attentionKey,
+    ref: item.ref, uid: item.uid, body: text, requestId: draft.requestId, scope: writer.scope, actor: writer.actor, attentionKey: writer.attentionKey,
     revision: item.revision ?? 0, attention: item.attention, message: item.attentionMessage,
-  };
-}
-
-/**
- * Legacy: the round-based reply input of Mission control's card modal, kept until that modal is
- * retired. The task view refuses it. Do not use it for anything new.
- */
-export function replyInputOf(item: CardItem, decision: { round?: number | undefined; binding?: string | undefined; question: string | null }, writer: Writer, draft: Pick<Draft, "requestId" | "target">, text: string) {
-  return {
-    binding: draft.target || text ? draft.target?.binding ?? "" : decision.binding ?? "",
-    ref: item.ref, body: text, requestId: draft.requestId, priorRequestIds: [] as string[], scope: writer.scope, actor: writer.actor, attentionKey: writer.attentionKey,
-    revision: item.revision ?? 0, attention: item.attention, message: item.attention !== null ? item.attentionMessage : decision.question, round: decision.round ?? 1,
   };
 }
 

@@ -166,13 +166,13 @@ export const decisionSchema = z.object({
   /** The metadata keys that were set but could not be read. */
   unreadable: z.array(z.string()),
   /** The answer `decision.answer_id` records; null without one. */
-  answer: decisionAnswerSchema.nullable().optional(),
+  answer: decisionAnswerSchema.nullable(),
   /** Delivery of that answer to the creator, when Tasks recorded it; null otherwise. */
-  delivery: decisionDeliverySchema.nullable().optional(),
+  delivery: decisionDeliverySchema.nullable(),
   /** Tasks started saving an answer and has not recorded it: Finish records it, posting it at most once. */
-  saving: z.boolean().optional(),
+  saving: z.boolean(),
   /** The answer is recorded, but the needs-human flag or the message is still set: Finish clears them. */
-  leftover: z.boolean().optional(),
+  leftover: z.boolean(),
 }).strict();
 export type Decision = z.infer<typeof decisionSchema>;
 export type DecisionDelivery = z.infer<typeof decisionDeliverySchema>;
@@ -341,18 +341,13 @@ export const rpcContract = defineRpcContract({
     output: z.object({ missionControl: z.boolean() }).strict(),
   },
   replyStatus: {
-    experimental_description: "Whether direct requests and decisions can be answered now. Does not contact Kata.",
+    experimental_description: "Whether decision replies are enabled. Does not contact Kata.",
     input: z.object({}).strict().nullable(),
-    output: z.object({ reply: z.boolean(), taskWrites: z.boolean(), directReply: z.literal(true) }).strict(),
+    output: z.object({ reply: z.boolean(), directReply: z.literal(true) }).strict(),
   },
   comment: {
     experimental_description: "Post a comment as the configured write actor on an item flagged for attention.",
     input: z.object({ ref: refInput, body: bodyInput, requestId: requestIdInput, ...writerInput }).strict(),
-    output: writeResultSchema,
-  },
-  guardedComment: {
-    experimental_description: "Comment only if the reviewed revision, attention flag and message still match. Leave the flag set.",
-    input: guardedInput,
     output: writeResultSchema,
   },
   reply: {

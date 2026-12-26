@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cardFor, choicesFor, docKey, docTargetOf, excerptOf, markdownPlace, meaningfulElement, offerCard, openedFrom, selectorFor, sourceFor, tabKey, withdrawCard, type CardForNotes, type SelectorNode } from "bb-kata-decision-card/linked.ts";
+import { cardFor, choicesFor, docKey, docTargetOf, excerptOf, markdownPlace, meaningfulElement, offerCard, openedFrom, openedRecord, selectorFor, sourceFor, tabKey, withdrawCard, type CardForNotes, type SelectorNode } from "bb-kata-decision-card/linked.ts";
 import { composeReply, editedSinceSent, linkedNotes, linkedQuote, newDraft, notedAnnotations, onDescription, quoteLines, readNoteCount, writes, type Annotation, type NoteDoc, type NoteSource } from "../ui/draft.ts";
 import type { DecisionLink } from "../contract.ts";
 
@@ -125,9 +125,8 @@ test("the reply sends description notes first, then document notes grouped by fi
   assert.equal(composeReply("B.", [descriptionNote("n1", "On the title.")], report), "> Rollout plan\n\nOn the title.\n\nB.");
 });
 
-test("document notes share the draft store unchanged: an older bundle still sends their reference, and description notes keep their meaning", () => {
+test("document notes retain their references and stay separate from description notes", () => {
   const note = docNote("d1", rollout, "Ship it", { kind: "lines" }, "Yes.", { start: 5, end: 5 });
-  // An older bundle quotes `quote` as a description note: the same lines the reply sends now.
   assert.equal(`${quoteLines(note.quote)}\n\nYes.`, composeReply("", [note], null, links));
   assert.deepEqual(notedAnnotations([descriptionNote("n1", "x"), note]).map(each => each.id), ["n1"]);
   writes.annotate("plans#l1", list => [...list, descriptionNote("n1", "x"), note], "scope-a");
@@ -141,10 +140,9 @@ test("document notes share the draft store unchanged: an older bundle still send
 test("a document's notes go only to the card an Annotate opened its tab from, or to the card picked for that open", () => {
   const target = docTargetOf(links[0]!)!;
   // How the viewer is opened: bb hands it the thread and storage path, or the host path.
-  const tasks = tabKey("kata-task-view", { kind: "thread-storage", threadId: "thr_one", path: "reports/report.md" })!;
-  const board = tabKey("mission-control", { kind: "thread-storage", threadId: "thr_one", path: "reports/report.md" })!;
-  assert.equal(tabKey("kata-task-view", target), tasks);
-  assert.equal(tabKey("kata-task-view", { kind: "host", threadId: "thr_x", path: "/srv/plan.html" }), tabKey("kata-task-view", docTargetOf(links[1]!)!));
+  const tasks = tabKey({ kind: "thread-storage", threadId: "thr_one", path: "reports/report.md" })!;
+  assert.equal(tabKey(target), tasks);
+  assert.equal(tabKey({ kind: "host", threadId: "thr_x", path: "/srv/plan.html" }), tabKey(docTargetOf(links[1]!)!));
   assert.equal(docTargetOf({ kind: "thread-storage", label: "Data", threadId: "thr_one", path: "data.csv" }), null);
 
   offerCard(card("plans#c1"));
@@ -152,17 +150,14 @@ test("a document's notes go only to the card an Annotate opened its tab from, or
   // Shown cards are only offered: none is chosen until an Annotate open or a pick.
   assert.equal(cardFor(tasks, null), null);
   assert.deepEqual(choicesFor(target).map(each => each.ref), ["plans#c1", "plans#c2"]);
-  openedFrom("kata-task-view", card("plans#c1"), target);
+  openedFrom(card("plans#c1"), target);
   assert.equal(cardFor(tasks, null)?.ref, "plans#c1");
-  // The same file opened from another card in Mission control: its own tab, its own card.
-  openedFrom("mission-control", card("plans#c4"), target);
-  assert.deepEqual([cardFor(tasks, null)?.ref, cardFor(board, null)?.ref], ["plans#c1", "plans#c4"]);
   // A pick for the tab's open counts; a later Annotate into that tab wins over it.
-  const open = (globalThis as Record<symbol, { opened: Map<string, { open: number }> }>)[Symbol.for("bb-kata-decision-card/doc-notes@2")]!.opened.get(tasks)!.open;
+  const open = openedRecord(tasks)!.open;
   assert.equal(cardFor(tasks, { ref: "plans#c2", open })?.ref, "plans#c2");
-  openedFrom("kata-task-view", card("plans#c3"), target);
+  openedFrom(card("plans#c3"), target);
   assert.equal(cardFor(tasks, { ref: "plans#c2", open })?.ref, "plans#c3");
-  // Its panel closes (Mission control closes its modal on Annotate): the open still names the card.
+  // Closing the panel keeps the document tied to its card.
   offerCard(card("plans#c3"));
   withdrawCard("plans#c3", "gone");
   assert.equal(cardFor(tasks, null)?.ref, "plans#c3");
@@ -178,12 +173,8 @@ test("a host file's identity includes its host, and a malformed source is a plai
   assert.notEqual(docKey(hostA), docKey(hostB));
   const notes = [docNote("a1", hostA, "One", { kind: "excerpt", why: "x" }, "A first."), docNote("b1", hostB, "Two", { kind: "excerpt", why: "x" }, "B."), docNote("a2", hostA, "Three", { kind: "excerpt", why: "x" }, "A second.")];
   assert.deepEqual(linkedNotes(notes).map(each => each.id), ["a1", "a2", "b1"]);
-  // A source this bundle does not know (another shape, or garbage): quoted as a description note, never thrown on.
+  // A malformed source: quoted as a description note, never thrown on.
   const odd = [{ id: "o1", start: 0, end: 0, quote: "Old quote", note: "Odd.", source: { label: "R", path: "r.md", link: 0, at: { kind: "lines" } } }, { id: "o2", start: 0, end: 0, quote: "Q", note: "Null.", source: null }] as unknown as Annotation[];
   assert.equal(odd.every(onDescription), true);
   assert.equal(composeReply("", odd, null, links), "> Old quote\n\nOdd.\n\n> Q\n\nNull.");
-  // A binding of another shape in the registry is skipped, not thrown on.
-  (globalThis as Record<symbol, { opened: Map<string, unknown> }>)[Symbol.for("bb-kata-decision-card/doc-notes@2")]!.opened.set("odd", { ref: "plans#c9" });
-  withdrawCard("plans#c9", "done");
-  assert.equal(cardFor("odd", null), null);
 });

@@ -658,7 +658,7 @@ export default async function plugin(bb: BbPluginApi) {
   type Shown = { scope: string; actor: string; attentionKey: string };
   type Guarded = { revision: number; attention: string; message: string | null };
   type ReplyRequest = { kind: "reply"; ref: string; uid: string; body: string; requestId: string; revision: number; attention: string | null; message: string | null } & Shown;
-  type WriteRequest = (({ kind: "comment"; ref: string; body: string; requestId: string; guard?: Guarded }
+  type WriteRequest = (({ kind: "comment"; ref: string; body: string; requestId: string }
     | ({ kind: "resolve"; ref: string; body: string; requestId: string } & Guarded)) & Shown) | ReplyRequest;
   /** What a reply leaves for after the queue: the answer to send to the creator, if any. */
   type Facts = { generation: number; delivery?: Omit<DeliveryContext, "sdk" | "kv"> };
@@ -829,8 +829,7 @@ export default async function plugin(bb: BbPluginApi) {
         log("preflight", "not flagged");
         return { status: "conflict", step: "preflight", posted: "no", message: "The item changed: it no longer needs attention. Nothing was written.", fresh };
       }
-      const guard = request.kind === "comment" ? request.guard : request;
-      if (guard && (meta.revision !== guard.revision || fresh.attention !== guard.attention || fresh.attentionMessage !== (guard.message?.trim() || null))) {
+      if (request.kind === "resolve" && (meta.revision !== request.revision || fresh.attention !== request.attention || fresh.attentionMessage !== (request.message?.trim() || null))) {
         log("preflight", "changed");
         return { status: "conflict", step: "preflight", posted: "no", message: "The item changed since it was read. Nothing was written; review it and try again.", fresh };
       }
@@ -1060,18 +1059,15 @@ export default async function plugin(bb: BbPluginApi) {
       const methods = await bb.sdk.plugins.experimental_discoverRpc({ pluginId: "mission-control" }).catch(() => []);
       return { missionControl: methods.some(method => method.pluginId === "mission-control") };
     },
-    // Cheap and Kata-free, for Mission control's Reply link: whether a reply can go out at all.
     replyStatus: async () => {
       const config = await readConfig().catch(() => null);
       const enabled = config && writesEnabled(config) && missingSettings(config).length === 0;
       return {
         directReply: true as const,
-        taskWrites: Boolean(enabled && config.attentionValues.includes("needs-human")),
         reply: Boolean(enabled && missingDecisionSettings(config).length === 0),
       };
     },
     comment: input => write({ kind: "comment", ...input }),
-    guardedComment: ({ revision, attention, message, ...input }) => write({ kind: "comment", ...input, guard: { revision, attention, message } }),
     resolve: input => write({ kind: "resolve", ...input }),
     reply: input => write({ kind: "reply", ...input }),
   }, { experimental_discoverable: true });

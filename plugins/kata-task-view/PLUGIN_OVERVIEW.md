@@ -14,10 +14,14 @@ The page reads task-level Kata items across your projects. Your Kata conventions
 - **Recent**: what closed in the last days, with reason, message and evidence kinds.
 
 Selecting an item opens its body, comments, links and recent activity.
+Mission control’s **Review in Tasks** opens the same detail for decisions
+and ordinary requests using the project-qualified reference and ticket UID.
 
 ## Answering items that need you
 
-With a write actor set, an item flagged for attention can be answered from its detail: **Comment** posts a reply as that actor, and **Resolve** posts it and clears the flag, only if the item has not changed since you opened it. A decision card has **Reply** instead: it shows the question, options, recommendation and links, posts your answer as one comment, records it as the card's answer (`decision.answer_id`), clears the flag under the same guard, and sends the answer once to the thread that created the card, as recorded on it, and to no other thread. The card stays open for its creator and shows its answer and delivery; **Finish** completes a reply that stopped part way, never posting or sending twice. Links from other plugins open the exact card, in any project, by project-qualified ref and UID. Comment and Resolve leave the task open and send no notification. These are the plugin's only writes to Kata.
+With a write actor set, **Comment** posts a reply on a flagged item as that actor. **Resolve** posts it and clears the flag only if the item has stayed unchanged since you opened it. Both leave the task open and send no notification.
+
+On a decision card, review the question, options, recommendation and links. **Reply** posts your answer and notes as one comment, records its UID in `decision.answer_id`, clears the flag under the same guard and sends the answer once to the creator alone. The card stays open for its creator and shows its answer and delivery. **Finish** completes a reply that stopped part way, never posting or sending twice.
 
 ## Requirements
 

@@ -35,10 +35,6 @@ export type DecisionDelivery = {
   reason: string | null;
 };
 
-/**
- * What a decision card says. The four optional fields are always set by the task view; they are
- * optional only so Mission control's card modal compiles until it is retired.
- */
 export type Decision = {
   state: DecisionState;
   question: string | null;
@@ -47,12 +43,12 @@ export type Decision = {
   recommendation: string | null;
   links: DecisionLink[];
   unreadable: string[];
-  answer?: DecisionAnswer | null | undefined;
-  delivery?: DecisionDelivery | null | undefined;
+  answer: DecisionAnswer | null;
+  delivery: DecisionDelivery | null;
   /** This task view started saving an answer and has not recorded it yet: Finish records it, posting it at most once. */
-  saving?: boolean | undefined;
+  saving: boolean;
   /** The answer is recorded, but the needs-human flag or the message is still set: Finish clears them. */
-  leftover?: boolean | undefined;
+  leftover: boolean;
 };
 
 export type Writer = {
@@ -74,10 +70,6 @@ export type WriteResult = {
   notified?: "yes" | "failed" | "off" | "queued" | undefined;
   queuedUntil?: number | undefined;
   queuedFor?: string | undefined;
-  /** Legacy fields the task view no longer sends; Mission control's retiring modal still names them. */
-  routeRecorded?: boolean | undefined;
-  receipt?: "sent" | "queued" | "failed" | undefined;
-  receiptQueuedUntil?: number | undefined;
   fresh: { revision: number; attention: string | null; attentionMessage: string | null } | null;
 };
 
@@ -85,7 +77,7 @@ export type WriteResult = {
 export type CardItem = {
   ref: string;
   /** The issue's immutable UID; a reply names it, so it lands only on this card. */
-  uid?: string | null | undefined;
+  uid: string | null;
   title: string;
   status: string;
   attention: string | null;
@@ -96,12 +88,11 @@ export type CardItem = {
 /**
  * What the reply RPC takes: the draft, and the writer and card as the page showed them. An empty
  * body is Finish: it records an answer already being saved, clears a flag left behind and
- * delivers a pending answer, and posts nothing new. `uid` is required by the task view; it is
- * optional here only so Mission control's retiring modal compiles.
+ * delivers a pending answer, and posts nothing new. Tasks refuses to send without a UID.
  */
 export type ReplyInput = {
   ref: string;
-  uid?: string | undefined;
+  uid: string | null;
   body: string;
   requestId: string;
   scope: string;
@@ -110,8 +101,6 @@ export type ReplyInput = {
   revision: number;
   attention: string | null;
   message: string | null;
-  /** Legacy: Mission control's retiring modal still reads it. The task view refuses an input that carries it. */
-  binding?: string | undefined;
 };
 
 /** Sends one reply and answers with its result, already checked for shape by the caller. */

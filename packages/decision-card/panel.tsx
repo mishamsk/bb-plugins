@@ -1,4 +1,4 @@
-import { experimental_FileLink as FileLink, experimental_usePluginId as usePluginId, Markdown, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { experimental_FileLink as FileLink, Markdown, UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Component, lazy, Suspense, useEffect, useId, useState, type ReactNode } from "react";
 import { WebText } from "./web-text.tsx";
 import { DOC_VIEWER_ID, docTargetOf, isDocNote, offerCard, openedFrom, withdrawCard, type CardForNotes } from "./linked.ts";
@@ -26,14 +26,12 @@ function StateBadge({ state }: { state: Decision["state"] }) {
  * Reply while it needs you, Finish while an answer is left part way. On these cards Reply
  * replaces Comment and Resolve.
  */
-export function DecisionPanel({ item, decision, writer, writesOff, reply, description = null, onAnnotateOpen, ago }: {
+export function DecisionPanel({ item, decision, writer, writesOff, reply, description = null, ago }: {
   item: CardItem; decision: Decision; writer: Writer | null; writesOff: string | null;
   /** Sends a reply, or with no text a Finish: the task view's own `reply` RPC. */
   reply: ReplyCall;
   /** The card's description as shown below it: notes on it go out in the order they show there. */
   description?: string | null;
-  /** Called once bb took an Annotate open, so a page over bb's panel can get out of its way. */
-  onAnnotateOpen?: (() => void) | undefined;
   /** Formats a comment's time ("4m ago"). */
   ago?: ((at: string | null) => string) | undefined;
 }) {
@@ -53,7 +51,7 @@ export function DecisionPanel({ item, decision, writer, writesOff, reply, descri
     return () => withdrawCard(item.ref, "gone");
   }, [offered, item.ref]);
   const linked = notesOf(draft).filter(isDocNote);
-  const answer = decision.answer ?? null;
+  const answer = decision.answer;
   return <section aria-label="Decision" className={cx("mx-5 mb-4 min-w-0 rounded-xl border p-4", decision.state === "needs-you" ? "border-destructive/40 bg-surface-destructive/60" : "border-border bg-surface-recessed/40")}>
     <div className="flex flex-wrap items-center gap-2">
       <StateBadge state={decision.state} />
@@ -86,12 +84,12 @@ export function DecisionPanel({ item, decision, writer, writesOff, reply, descri
       <p className="mb-1 text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">Links</p>
       <ul className="space-y-1">{decision.links.map((link, index) => <li key={index} className="flex min-w-0 items-baseline gap-2 text-sm wrap-anywhere">
         <span className="min-w-0"><DecisionLinkView link={link} /></span>
-        {offered ? <AnnotateLink card={offered} link={link} onOpen={onAnnotateOpen} /> : null}
+        {offered ? <AnnotateLink card={offered} link={link} /> : null}
       </li>)}</ul>
     </div> : null}
     {linked.length > 0 ? <LinkedNotes itemRef={item.ref} notes={linked} links={decision.links} writer={canReply ? writer : null} target={target} busy={busy} /> : null}
     {decision.unreadable.length > 0 ? <p className="mt-3 text-xs text-warning-text">Could not read {decision.unreadable.join(", ")} on this card; the description below has the full text.</p> : null}
-    {answer ? <AnswerView answer={answer} delivery={decision.delivery ?? null} ago={ago} /> : null}
+    {answer ? <AnswerView answer={answer} delivery={decision.delivery} ago={ago} /> : null}
     <DraftLeft itemRef={item.ref} draft={draft} busy={busy} mode={mode} takesReply={decision.state === "needs-you" && !decision.saving} description={description} links={decision.links} />
     {mode === "finish" ? <FinishBox item={item} decision={decision} writer={writer!} reply={reply} />
       : mode === "reply" ? <ReplyBox item={item} decision={decision} writer={writer!} target={target} reply={reply} description={description} />
@@ -170,16 +168,13 @@ function DecisionLinkView({ link }: { link: DecisionLink }) {
  * Annotate on a linked Markdown or HTML document: opens it in the "Annotate for card" viewer,
  * where notes on selected text join this card's reply.
  */
-function AnnotateLink({ card, link, onOpen }: { card: string; link: DecisionLink; onOpen: (() => void) | undefined }) {
+function AnnotateLink({ card, link }: { card: string; link: DecisionLink }) {
   const navigate = useBbNavigate();
-  const pluginId = usePluginId();
   const target = docTargetOf(link);
   if (!target) return null;
   const open = () => {
-    // Each open is a new binding of this plugin's viewer tab for the file: it wins over a card
-    // picked there for an earlier one; another plugin's tab for the same file keeps its own.
-    openedFrom(pluginId, JSON.parse(card), target);
-    if (navigate.experimental_openFilePreview({ target, location: null, opener: DOC_VIEWER_ID })) onOpen?.();
+    openedFrom(JSON.parse(card), target);
+    navigate.experimental_openFilePreview({ target, location: null, opener: DOC_VIEWER_ID });
   };
   return <button type="button" onClick={open} title="Open it to select text and add notes to this reply"
     className="shrink-0 rounded px-1.5 text-[11px] font-medium text-muted-foreground hover:bg-surface-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Annotate</button>;
@@ -314,7 +309,7 @@ function ReplyBox({ item, decision, writer, target, reply: call, description }: 
 function FinishBox({ item, decision, writer, reply: call }: { item: CardItem; decision: Decision; writer: Writer; reply: ReplyCall }) {
   const { busy } = useWriteEntry(item.ref);
   const reply = useReply(item, decision, writer, call, null);
-  const delivery = decision.delivery ?? null;
+  const delivery = decision.delivery;
   const steps = [
     decision.saving ? "record the answer started here (posted at most once)" : null,
     decision.saving || decision.leftover ? "clear the needs-human flag and message if the card is unchanged" : null,
@@ -347,7 +342,7 @@ export function DraftBlock({ itemRef, writer, draft, busy, target = null }: {
   const block = sendBlock(draft, writer.scope, target);
   if (block === "retarget" && target && draft.target) {
     const was = draft.target;
-    const otherCard = (was.uid ?? null) !== (target.uid ?? null);
+    const otherCard = was.uid !== target.uid;
     return <div className="rounded-lg border border-warning/40 p-3 text-xs text-warning-text" role="group" aria-label="Review before sending">
       <p>This reply was written for {otherCard ? "another card at this ref" : "an earlier question"}{was.question ? <>: <q className="wrap-anywhere">{was.question}</q></> : null}.
         {" "}The card now asks{target.question ? <>: <q className="wrap-anywhere">{target.question}</q></> : " something else"}.

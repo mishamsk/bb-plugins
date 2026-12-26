@@ -7,7 +7,6 @@ import type { DecisionLink } from "./types.ts";
  * and which card's reply it joins.
  */
 
-/** The id both plugins register the "Annotate for card" viewer under; the card's Annotate opens it by that id. */
 export const DOC_VIEWER_ID = "annotate-for-card";
 export const DOC_VIEWER_TITLE = "Annotate for card";
 
@@ -50,7 +49,7 @@ export function docKey(doc: { kind: string; threadId?: string | null; hostId?: s
 
 /**
  * Whether a note carries a well-formed linked-document source. A note whose `source` is absent or
- * malformed (an unknown shape from another bundle) is a plain note on the description.
+ * malformed is a plain note on the description.
  */
 export function isDocNote<T extends { source?: unknown }>(annotation: T): annotation is T & { source: NoteSource } {
   const source = annotation.source as Partial<NoteSource> | null | undefined;
@@ -176,28 +175,18 @@ export type CardForNotes = { ref: string; title: string; scope: string; target: 
 /** An Annotate open: the card it came from, as it was then, the file, and a fresh `open` number. */
 export type Opened = { card: CardForNotes; target: DocTarget; open: number };
 
-/**
- * The preview tab an open lands in: bb gives each plugin's viewer its own tab per file, so a
- * binding is per plugin and file. A host file's tab is by path: bb may not tell the viewer its host.
- */
-export function tabKey(pluginId: string, file: { kind: string; threadId?: string | null; path: string }): string | null {
-  if (file.kind === "thread-storage") return file.threadId ? `${pluginId}|thread-storage:${file.threadId}:${file.path}` : null;
-  return file.kind === "host" ? `${pluginId}|host:${file.path}` : null;
+/** bb identifies a host preview tab by path and may omit the host. */
+export function tabKey(file: { kind: string; threadId?: string | null; path: string }): string | null {
+  if (file.kind === "thread-storage") return file.threadId ? `thread-storage:${file.threadId}:${file.path}` : null;
+  return file.kind === "host" ? `host:${file.path}` : null;
 }
-type Registry = { cards: Map<string, CardForNotes>; opened: Map<string, Opened>; listeners: Set<() => void>; version: number };
 
-/**
- * One registry per page, shared by both plugins' bundles like the draft store (same rule: one
- * key, one shape, optional fields only). A card shown with Reply offers itself to the viewer's
- * picker while it is shown; Annotate on one of its links records the card for that document.
- */
-const REGISTRY_KEY = Symbol.for("bb-kata-decision-card/doc-notes@2");
-const registry: Registry = (() => {
-  const holder = globalThis as typeof globalThis & { [REGISTRY_KEY]?: Registry };
-  const found = holder[REGISTRY_KEY];
-  if (found && found.cards instanceof Map && found.opened instanceof Map && found.listeners instanceof Set) return found;
-  return holder[REGISTRY_KEY] = { cards: new Map(), opened: new Map(), listeners: new Set(), version: 0 };
-})();
+const registry = {
+  cards: new Map<string, CardForNotes>(),
+  opened: new Map<string, Opened>(),
+  listeners: new Set<() => void>(),
+  version: 0,
+};
 const changed = () => { registry.version++; for (const listener of registry.listeners) listener(); };
 
 export const subscribeCards = (listener: () => void) => { registry.listeners.add(listener); return () => { registry.listeners.delete(listener); }; };
@@ -212,29 +201,23 @@ export function offerCard(card: CardForNotes) {
 }
 /**
  * A card leaves the picker: its panel closed (`gone`), or it is shown and no longer takes a reply
- * (`done`), which also ends its Annotate opens. A closed panel keeps them: Mission control closes
- * its modal when it opens a document, and the viewer still knows the card.
+ * (`done`), which also ends its Annotate opens. A closed panel keeps its document associations.
  */
 export function withdrawCard(ref: string, why: "gone" | "done") {
   let touched = registry.cards.delete(ref);
-  if (why === "done") for (const [key, opened] of registry.opened) if (opened?.card?.ref === ref) { registry.opened.delete(key); touched = true; }
+  if (why === "done") for (const [key, opened] of registry.opened) if (opened.card.ref === ref) { registry.opened.delete(key); touched = true; }
   if (touched) changed();
 }
 
-/**
- * Annotate on a card's link, opened with plugin `pluginId`'s viewer: notes in that tab join the
- * card's reply, over any earlier pick there. Another plugin's tab for the same file keeps its own.
- */
-export function openedFrom(pluginId: string, card: CardForNotes, target: DocTarget) {
-  const key = tabKey(pluginId, target);
+/** A new Annotate open replaces any earlier pick for that document. */
+export function openedFrom(card: CardForNotes, target: DocTarget) {
+  const key = tabKey(target);
   if (!key) return;
   registry.opened.set(key, { card, target, open: registry.version + 1 });
   changed();
 }
-/** The open bound to a viewer tab, when well formed. */
 export function openedRecord(tab: string): Opened | null {
-  const opened = registry.opened.get(tab);
-  return opened && opened.card && typeof opened.card.ref === "string" && opened.target ? opened : null;
+  return registry.opened.get(tab) ?? null;
 }
 
 /** The cards a picker offers for a document (path for a host file): those linking it first, then the rest. */

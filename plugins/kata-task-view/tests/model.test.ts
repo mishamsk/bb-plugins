@@ -102,6 +102,7 @@ test("a decision card reads with every field optional, and splits by state", () 
   const [first] = groups.needsYou;
   assert.deepEqual(parseDecision(cards[0]!, first!, config), {
     state: "needs-you", question: null, options: [], recommendedKey: null, recommendation: "Ship it, then measure", links: [], unreadable: [], answer: null,
+    delivery: null, saving: false, leftover: false,
   });
   // An unflagged open card with no answer is open, never answered.
   const [stuck] = groups.open;
