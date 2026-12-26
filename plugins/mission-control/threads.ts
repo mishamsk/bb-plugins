@@ -63,11 +63,11 @@ export const WORKER_LIMIT = 200;
  * apply afterwards. A coordinator whose descendants could not be read is missing from the result;
  * one with more than WORKER_LIMIT of them is reported as cut off.
  */
-async function readWorkers(sdk: Sdk, coordinatorIds: string[], nowRows: Map<string, ThreadRow>, signal: AbortSignal): Promise<{ workers: Map<string, Workers>; cutOff: Set<string>; rows: Map<string, ThreadRow> }> {
+async function readWorkers(sdk: Sdk, coordinatorIds: string[], nowRows: Map<string, ThreadRow>, signal: AbortSignal): Promise<{ workers: Map<string, Workers>; cutOff: Set<string> }> {
   const workers = new Map<string, Workers>();
   const rows = new Map<string, ThreadRow>();
   const cutOff = new Set<string>();
-  if (coordinatorIds.length === 0) return { workers, cutOff, rows };
+  if (coordinatorIds.length === 0) return { workers, cutOff };
   const descendants = new Map<string, string[]>();
   for (let start = 0; start < coordinatorIds.length; start += 200) {
     const page = coordinatorIds.slice(start, start + 200);
@@ -97,7 +97,7 @@ async function readWorkers(sdk: Sdk, coordinatorIds: string[], nowRows: Map<stri
     }
     workers.set(id, state);
   }
-  return { workers, cutOff, rows };
+  return { workers, cutOff };
 }
 
 /** Distance to the root, or a confirmed archive. A missing row or cycle is uncertain. */
@@ -123,10 +123,8 @@ export type CoordinatorReads = {
   coordinators: Map<string, Coordinator>;
   /** Independent of the single status on the coordinator chip. */
   workerWaits: Map<string, Workers["waiting"]>;
-  /** Live roots and descendants with confirmed paths, before the wider inactivity read. */
+  /** Live roots and descendants with confirmed paths, for activity and inactivity. */
   nowRows: Map<string, ThreadRow>;
-  /** Known rows for the separate inactivity check. */
-  rows: Map<string, ThreadRow>;
   /** Threads whose own state could not be read completely; their classification may be wrong. */
   partial: Set<string>;
   /** Threads whose workers could not all be read; they show only what their own row proves. */
@@ -139,7 +137,7 @@ export async function readCoordinators(sdk: Sdk, threadIds: readonly string[], s
   const nowRows = new Map<string, ThreadRow>();
   const partial = new Set<string>();
   const workersUnread = new Set<string>();
-  if (ids.length === 0) return { coordinators: new Map(), partial, workersUnread, workerWaits: new Map(), nowRows, rows };
+  if (ids.length === 0) return { coordinators: new Map(), partial, workersUnread, workerWaits: new Map(), nowRows };
   for (const row of await listRows(sdk, ids, undefined, signal)) rows.set(row.id, row);
   const missing = ids.filter(id => !rows.has(id));
   // When the archived lookup fails, a thread that is still missing is unknown, not a broken link.
@@ -150,8 +148,8 @@ export async function readCoordinators(sdk: Sdk, threadIds: readonly string[], s
   }
   const live = ids.filter(id => rows.get(id)?.archivedAt === null);
   for (const id of live) nowRows.set(id, rows.get(id)!);
-  const { workers, cutOff, rows: workerRows } = await readWorkers(sdk, live, nowRows, signal)
-    .catch((): Awaited<ReturnType<typeof readWorkers>> => ({ workers: new Map(), cutOff: new Set(), rows: new Map() }));
+  const { workers, cutOff } = await readWorkers(sdk, live, nowRows, signal)
+    .catch((): Awaited<ReturnType<typeof readWorkers>> => ({ workers: new Map(), cutOff: new Set() }));
   const workerWaits = new Map<string, Workers["waiting"]>();
   for (const [id, state] of workers) if (state.waiting.length) workerWaits.set(id, state.waiting);
   const entries = await mapLimit(ids, 4, async (id): Promise<readonly [string, Coordinator]> => {
@@ -176,46 +174,5 @@ export async function readCoordinators(sdk: Sdk, threadIds: readonly string[], s
     }
     return [id, classifyThread(id, row, extra)] as const;
   });
-  return { coordinators: new Map(entries), partial, workersUnread, workerWaits, nowRows, rows: new Map([...workerRows, ...rows]) };
-}
-
-/** Only expand a single, known parent of all linked Now coordinators. Reuse the
- * worker reads, fetching extra siblings and deeper descendants in batches. */
-export async function readOwnerTree(sdk: Sdk, ids: string[], known: Map<string, ThreadRow>, signal: AbortSignal, refs: ReadonlySet<string> = new Set()) {
-  if (!ids.length) return null;
-  const root = known.get(ids[0]!)?.parentThreadId;
-  if (!root || ids.some(id => known.get(id)?.parentThreadId !== root || known.get(id)?.archivedAt !== null)) return null;
-
-  const result = await sdk.threads.experimental_listDescendants({ threadIds: [root], includeHidden: true, signal });
-  const below = result.threads.find(entry => entry.threadId === root)?.descendantIds;
-  if (!below) throw new Error("Missing thread tree");
-  const members = new Set(below);
-  if ([...known.keys()].some(id => !members.has(id))) throw new Error("Incomplete thread tree");
-  const extra = await listRows(sdk, below.filter(id => !known.has(id)), false, signal);
-  const rows = new Map(known);
-  for (const row of extra) rows.set(row.id, row);
-  const archived = await archivedParents(sdk, [root], rows, signal);
-  const live = new Map<string, ThreadRow>();
-  for (const id of members) {
-    const row = rows.get(id);
-    if (!row) throw new Error("Missing thread");
-    const depth = depthBelow(row, root, rows, archived);
-    if (depth === null) throw new Error("Incomplete thread ancestry");
-    if (depth !== "archived") live.set(id, row);
-  }
-
-  // A visible item still covers its ancestors after its worker or an intermediate
-  // thread is archived. Only look up refs absent from the live tree.
-  const covered = new Set(refs);
-  const missing = [...refs].filter(id => !live.has(id));
-  for (let start = 0; start < missing.length; start += 200) {
-    const threadIds = missing.slice(start, start + 200);
-    const ancestors = await sdk.threads.experimental_listAncestors({ threadIds, signal });
-    const found = new Set(ancestors.threads.map(entry => entry.threadId));
-    if (threadIds.some(id => !found.has(id))) throw new Error("Incomplete coverage ancestry");
-    for (const { ancestorIds } of ancestors.threads) {
-      for (const id of ancestorIds) if (live.has(id)) covered.add(id);
-    }
-  }
-  return { root, rows: live, covered };
+  return { coordinators: new Map(entries), partial, workersUnread, workerWaits, nowRows };
 }

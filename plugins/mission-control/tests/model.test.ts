@@ -1,112 +1,42 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { issueSchema, listPageSchema, parseShow, type KataIssue, type KataList } from "../kata.ts";
-import { buildBoard, classifyThread, sortByRank, type ThreadRow } from "../model.ts";
+import { issueSchema, listPageSchema, type KataIssue, type KataList } from "../kata.ts";
+import { buildBoard, classifyThread, initiativeIndex, type ThreadRow } from "../model.ts";
 import { parseConfig } from "../settings.ts";
 import { parseDysk } from "../disk/dysk.ts";
 import { readState } from "../ui/format.ts";
 
 const config = parseConfig({
-  project: "acme", initiativeLabel: "initiative", excludedLabels: "scratch",
+  initiativeLabel: "initiative", excludedLabels: "scratch",
   laneKey: "lane", laneNowValue: "now", laneNextValue: "next", rankKey: "rank",
   stageKey: "stage", appetiteKey: "appetite", hillKey: "hill", hillUphillValue: "up", hillDownhillValue: "down",
-  threadKey: "thread", attentionKey: "attention", attentionValues: "help-wanted,on-hold", attentionMessageKey: "attention_msg",
+  threadKey: "thread", attentionKey: "attention", attentionValues: "needs-human,help-wanted,on-hold", attentionMessageKey: "attention_msg",
 });
 
 const issue = (ref: string, fields: Record<string, unknown> = {}): KataIssue => issueSchema.parse({
   qualified_id: ref, short_id: ref.split("#")[1], title: `Title ${ref}`, labels: ["initiative"], metadata: {}, ...fields,
 });
-const link = (from: string, to: string, status = "open") => ({ type: "parent", from: { qualified_id: from, status }, to: { qualified_id: to, status: "open" } });
 const list = (issues: KataIssue[]): KataList => ({ issues, truncated: false, total: null });
-/** `kata show --json` as kata prints it: the subject has no qualified_id and its web_url is top level. */
-const show = (ref: string, fields: { links?: unknown[]; children?: unknown[] } = {}) => parseShow({
-  kata_api_version: 1, web_url: `https://kata.example/${ref}`, comments: [], labels: [],
-  issue: { uid: "01J0", short_id: ref.split("#")[1], title: `Title ${ref}`, status: "open", metadata: {} },
-  links: [], children: [], ...fields,
-}, ref);
+const root = (ref: string, metadata = {}) => issue(ref, { metadata: { lane: "now", ...metadata } });
 
-test("ranks ascending, puts unranked last and drops excluded labels", () => {
-  const sorted = sortByRank([
-    issue("acme#c"), issue("acme#d", { metadata: { rank: "12 invalid" } }),
-    issue("acme#b", { metadata: { rank: "2000" } }), issue("acme#a", { metadata: { rank: 1000 } }),
-  ], "rank");
-  assert.deepEqual(sorted.map(item => item.short_id), ["a", "b", "c", "d"]);
-
-  const board = buildBoard({
-    config, fetchedAt: 1, shows: new Map(), attention: [], threads: new Map(), counters: { triage: null, decay: null },
-    now: list([issue("acme#x", { labels: ["initiative", "scratch"] }), issue("acme#y")]),
-    next: list([]),
-  });
-  assert.deepEqual(board.now.map(item => item.ref), ["acme#y"]);
-  assert.equal(board.summary.unstaffed, 1);
-});
-
-test("maps custom attention flags but keeps child stalls and dependencies off the initiative", () => {
-  const shows = new Map([
-    ["acme#one", show("acme#one", {
-      links: [link("acme#kid", "acme#one"), link("other#remote", "acme#one", "closed"), link("acme#one", "acme#parent")],
-      children: [
-        issue("acme#kid", { parent: { qualified_id: "acme#one" }, blocked_by: [{ qualified_id: "acme#dep", status: "open" }] }),
-        // Closed or excluded children never count as blocked.
-        issue("acme#donekid", { status: "closed", parent: { qualified_id: "acme#one" }, blocked_by: [{ qualified_id: "acme#dep", status: "open" }] }),
-        issue("acme#hiddenkid", { labels: ["scratch"], parent: { qualified_id: "acme#one" }, blocked_by: [{ qualified_id: "acme#dep", status: "open" }] }),
-      ],
-    })],
-    ["acme#two", show("acme#two")],
-  ]);
-  const now = list([
-    issue("acme#one", { metadata: { rank: "1", thread: "thr_one", hill: "up", stage: "building", appetite: "M" } }),
-    issue("acme#two", { metadata: { rank: "2" }, blocked_by: [{ qualified_id: "acme#done", status: "closed" }] }),
-  ]);
-  const attention = [{ value: "help-wanted", issues: [
-    issue("acme#two", { metadata: { attention_msg: "Pick a vendor" } }),
-    issue("acme#grandkid", { labels: [], parent: { qualified_id: "acme#kid" } }),
-    issue("acme#stray", { labels: [] }),
-    issue("acme#hidden", { labels: ["scratch"] }),
-    // Decision cards need you: under their initiative (here a Next one), or under none; never as blockers.
-    issue("acme#card1", { labels: ["decision"], parent: { qualified_id: "acme#nextone" }, metadata: { attention_msg: "Pick A or B?" } }),
-    issue("acme#card2", { labels: ["decision"] }),
-    issue("acme#card3", { labels: ["decision", "scratch"] }),
-    // Outside the initiative project the label does not make a card: the task view would not show it as one.
-    issue("tools#card5", { labels: ["decision"] }),
-  ] }, { value: "on-hold", issues: [issue("acme#nextone", { labels: [] }), issue("acme#card4", { labels: ["decision"], parent: { qualified_id: "acme#one" } })] }];
-  const threads = new Map([["thr_one", { threadId: "thr_one", title: "Coordinator", status: "running" as const, detail: null }]]);
-
-  const board = buildBoard({
-    config, now, shows, attention, threads, fetchedAt: 1, counters: { triage: 2, decay: 0 },
-    next: list([issue("acme#nextone", { metadata: { stage: "shaped" } }), issue("acme#nexttwo", { blocked_by: [{ qualified_id: "acme#dep" }] })]),
-  });
-
-  const [one, two] = board.now;
-  assert.deepEqual(one!.children, { open: 2, closed: 2, total: 4 });
-  assert.deepEqual(one!.hill, { raw: "up", direction: "up" });
-  assert.equal(one!.coordinator?.status, "running");
-  assert.equal(two!.coordinator, null);
-  assert.deepEqual(board.blocked.map(entry => [entry.initiativeRef, entry.signal, entry.itemRef]), [
-    ["acme#one", "help-wanted", "acme#grandkid"],
-    ["acme#two", "help-wanted", "acme#two"],
-    ["acme#nextone", "on-hold", "acme#nextone"],
-  ]);
-  assert.equal(board.blocked.find(entry => entry.itemRef === "acme#two")!.reason, "Pick a vendor");
-  assert.equal(board.blocked.find(entry => entry.itemRef === "acme#nextone")!.lane, "next");
-  assert.deepEqual(board.other.map(entry => entry.itemRef), ["acme#stray", "tools#card5"]);
-  assert.equal(one!.blocked, false);
-  assert.equal(two!.blocked, true);
-  assert.deepEqual(board.next.map(item => item.blocked), [true, false]);
-  assert.deepEqual(board.summary, { inFlight: 2, running: 1, waiting: 0, failed: 0, idle: 0, unstaffed: 1, other: 0, blocked: 5, needsYou: 3 });
-  // Now's initiatives first, then Next's, then cards under neither.
-  assert.deepEqual(board.decisions.map(entry => [entry.ref, entry.initiativeRef, entry.lane, entry.question]), [
-    ["acme#card4", "acme#one", "now", null],
-    ["acme#card1", "acme#nextone", "next", "Pick A or B?"],
-    ["acme#card2", null, null, null],
-  ]);
-
-  // A card whose attention value could not be read now is carried from the last good board.
-  const carried = buildBoard({
-    config, now, shows, threads, fetchedAt: 2, counters: { triage: null, decay: null }, next: list([]),
-    attention: [{ value: "help-wanted", issues: [] }], carriedDecisions: [board.decisions[0]!],
-  });
-  assert.deepEqual([carried.decisions.map(entry => entry.ref), carried.summary.needsYou], [["acme#card4"], 1]);
+test("ranked roots, partial totals, unplaced requests and stalls use only visible issue identities", () => {
+  const parent = { qualified_id: "acme#one" };
+  const request = issue("tools#ask", { uid: "ask", labels: [], parent: { qualified_id: "lost#parent" }, metadata: { attention: "needs-human" } });
+  const issues = [
+    root("acme#two", { rank: "12 invalid", attention: "on-hold" }),
+    issue("acme#one", { metadata: { lane: "now", rank: 1 }, child_counts: { open: 3, total: 3 } }),
+    issue("tools#kid", { labels: [], parent, metadata: { attention: "help-wanted" } }),
+    issue("tools#excluded", { labels: ["scratch"], parent, metadata: { attention: "needs-human" } }),
+    issue("tools#deep", { labels: [], parent: { qualified_id: "tools#excluded" }, metadata: { attention: "needs-human" } }),
+    request, request, issue("tools#other", { labels: [], metadata: { attention: "on-hold" } }),
+  ];
+  const board = buildBoard({ config, fetchedAt: 1, index: initiativeIndex(config, list(issues)), threads: new Map() });
+  assert.deepEqual(board.now.map(item => [item.ref, item.blocked, item.totals.partial]), [["acme#one", false, true], ["acme#two", true, false]]);
+  assert.equal(board.now[0].totals.stalled, 1);
+  assert.deepEqual(board.requests.map(row => row.itemRef), ["tools#ask"]);
+  assert.deepEqual(board.standalone.map(row => [row.ref, row.missingParent]), [["tools#ask", "lost#parent"], ["tools#other", null]]);
+  assert.deepEqual(board.other.map(row => row.itemRef), ["tools#other"]);
+  assert.deepEqual([board.summary.blocked, board.summary.needsYou], [3, 1]);
 });
 
 test("a nested coordinator counts once for input even when its parent also sees the wait", () => {
@@ -116,19 +46,15 @@ test("a nested coordinator counts once for input even when its parent also sees 
     ["thr_nested", { threadId: "thr_nested", title: "Nested", status: "waiting" as const, detail: null }],
   ]);
   const board = buildBoard({
-    config, fetchedAt: 1, shows: new Map(), attention: [], threads, counters: { triage: null, decay: null }, next: list([]),
+    config, fetchedAt: 1, threads,
     workerWaits: new Map([["thr_lead", [{ threadId: "thr_nested", title: "Nested" }]]]),
-    now: list([issue("acme#lead", { metadata: { thread: "thr_lead" } }), issue("acme#nested", { metadata: { thread: "thr_nested" } })]),
+    index: initiativeIndex(config, list([root("acme#lead", { thread: "thr_lead" }), root("acme#nested", { thread: "thr_nested" })])),
   });
   assert.deepEqual(board.requests.map(entry => [entry.initiativeRef, entry.signal, entry.threadId]), [["acme#nested", "waiting for input", "thr_nested"]]);
   assert.deepEqual([board.summary.waiting, board.summary.blocked, board.summary.needsYou], [2, 0, 1]);
 });
 
-test("parses kata's show and list envelopes", () => {
-  const parsed = show("acme#one", { children: [issue("acme#kid", { parent: { qualified_id: "acme#one" } })] });
-  assert.equal(parsed.issue.qualified_id, "acme#one");
-  assert.equal(parsed.issue.web_url, "https://kata.example/acme#one");
-  assert.deepEqual(parsed.children.map(child => child.qualified_id), ["acme#kid"]);
+test("parses Kata list envelopes", () => {
   assert.deepEqual(listPageSchema.parse({ kata_api_version: 1, issues: null }).issues, []);
   assert.throws(() => listPageSchema.parse({}));
   assert.throws(() => listPageSchema.parse({ error: { message: "nope" } }));
@@ -255,38 +181,20 @@ test("lists accounts at their 5-hour limit until the window resets", async () =>
   ]);
 });
 
-test("Ready ranks visible Now work across projects and fresh flags replace stale entries across sections", () => {
+test("Ready ranks tasks by priority across projects under the nearest initiative", () => {
   const parent = { qualified_id: "acme#now" };
-  const task = (ref: string, fields = {}) => issue(ref, { parent, labels: [], priority: 1, updated_at: "2026-02-02", ...fields });
-  const input = {
-    config: { ...config, attentionValues: ["stuck", "needs-human"] }, fetchedAt: 1, threads: new Map(), counters: { triage: null, decay: null },
-    shows: new Map([["acme#now", show("acme#now", { links: [link("lib#parent", "acme#now")] })]]),
-    now: list([issue("acme#now", { blocked_by: [{ qualified_id: "lib#sequence" }] })]), next: list([issue("acme#next")]),
-    ready: list([
-      task("lib#high", { priority: 0, parent: { qualified_id: "lib#parent" } }),
-      task("acme#current"), task("acme#current"), task("acme#another"), task("acme#old", { updated_at: "2026-02-01" }),
-      task("acme#later", { priority: 2, updated_at: "2026-03-01" }), task("acme#unset", { priority: null }),
-      task("acme#ask"), task("acme#stall"), task("acme#flag", { metadata: { attention: "needs-human" } }),
-      task("acme#card", { labels: ["decision"] }), task("lib#hidden", { labels: ["scratch"], priority: 0 }),
-      task("acme#nested", { labels: ["initiative"], priority: 0 }), task("acme#nexttask", { parent: { qualified_id: "acme#next" } }),
-    ]),
-  };
-  const previous = buildBoard({ ...input, attention: [
-    { value: "stuck", issues: [task("acme#ask"), task("acme#stall", { labels: ["decision"] })] },
-  ] });
-  const board = buildBoard({ ...input, carried: previous.blocked, carriedDecisions: previous.decisions, attention: [
-    { value: "needs-human", issues: [task("acme#ask"), task("acme#stall"), task("acme#card", { labels: ["decision"] }),
-      task("lib#other", { parent: null }), task("lib#next", { parent: { qualified_id: "acme#next" } })] },
-    { value: "stuck", issues: [task("acme#card", { labels: ["decision"] }), task("acme#closed", { status: "closed" })] },
-  ] });
-  assert.deepEqual(board.now[0]?.ready?.map(item => item.ref), ["lib#high", "acme#another"]);
-  assert.equal("ready" in board.next[0]!, false);
-  assert.deepEqual(board.requests.map(row => [row.itemRef, row.lane]), [
-    ["acme#ask", "now"], ["acme#stall", "now"], ["lib#next", "next"], ["lib#other", null],
-  ]);
-  assert.deepEqual([board.decisions.map(row => row.ref), board.summary.needsYou, board.summary.blocked], [["acme#card"], 5, 0]);
-  const empty = buildBoard({ ...input, ready: list([]), attention: [] });
-  assert.deepEqual([empty.now[0]?.ready, empty.summary.blocked], [[], 0]);
-  const stalled = buildBoard({ ...input, attention: [{ value: "stuck", issues: [task("lib#child"), issue("acme#next")] }] });
-  assert.deepEqual([stalled.now[0]?.blocked, stalled.next[0]?.blocked, stalled.summary.blocked], [false, true, 2]);
+  const task = (ref: string, fields = {}) => issue(ref, { parent, labels: [], priority: 1, ...fields });
+  const tasks = [
+    task("lib#high", { priority: 0, parent: { qualified_id: "lib#parent" } }),
+    task("acme#current"), task("acme#another"), task("acme#ask", { metadata: { attention: "needs-human" } }),
+    task("acme#card", { labels: ["decision"] }), task("lib#hidden", { labels: ["scratch"], priority: 0 }),
+    task("acme#nested", { labels: ["initiative"], priority: 0, metadata: { lane: "next" } }),
+  ];
+  const board = buildBoard({
+    config, fetchedAt: 1, threads: new Map(), ready: list(tasks),
+    index: initiativeIndex(config, list([root("acme#now"), task("lib#parent"), ...tasks])),
+  });
+  assert.deepEqual(board.now[0].ready?.map(item => item.ref), ["lib#high", "acme#another"]);
+  assert.equal(board.next[0].parent, "acme#now");
+  assert.deepEqual([board.now[0].totals.needsYou, board.summary.needsYou], [1, 1]);
 });

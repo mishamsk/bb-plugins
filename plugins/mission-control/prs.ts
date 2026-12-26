@@ -1,6 +1,6 @@
 import type { PrRow, PrStatus } from "./contract.ts";
 import { KataError, type KataClient, type KataIssue, type KataList } from "./kata.ts";
-import { type initiativeIndex, isExcluded } from "./model.ts";
+import type { initiativeIndex } from "./model.ts";
 
 export type PrTarget = Pick<PrRow, "url" | "label" | "issues"> & { owner: string; repo: string; number: number };
 
@@ -15,6 +15,27 @@ export function parsePr(value: unknown): PrTarget | null {
 
 const link = (issue: KataIssue) => ({ ref: issue.qualified_id, title: issue.title, url: issue.web_url });
 const updated = (issue: KataIssue) => Date.parse(issue.updated_at ?? "") || 0;
+
+/** Only URLs recorded on this issue. A title or another ticket's metadata is never evidence. */
+export function recordedPrs(issue: KataIssue) {
+  const values: unknown[] = [];
+  let malformed = 0;
+  if ("work.pr_url" in issue.metadata) values.push(issue.metadata["work.pr_url"]);
+  if ("pr.urls" in issue.metadata) {
+    try {
+      const extra: unknown = JSON.parse(issue.metadata["pr.urls"]);
+      if (Array.isArray(extra)) for (const value of extra) values.push(value);
+      else malformed++;
+    } catch { malformed++; }
+  }
+  const targets = new Map<string, PrTarget>();
+  for (const value of values) {
+    const target = parsePr(value);
+    if (target) targets.set(target.url, target);
+    else malformed++;
+  }
+  return { targets: [...targets.values()], malformed };
+}
 
 // --all only pages in creation order. Apply the cap after merging both complete cursor reads.
 export async function linkedPrs(kata: Pick<KataClient, "list">, excluded: string[], signal: AbortSignal, index?: ReturnType<typeof initiativeIndex>) {
@@ -31,7 +52,8 @@ export async function linkedPrs(kata: Pick<KataClient, "list">, excluded: string
     }
     truncated ||= list.truncated;
     for (const issue of list.issues) {
-      if (isExcluded(issue, excluded)) continue;
+      if (issue.labels.some(label => excluded.includes(label))) continue;
+      if (index?.issues.has(issue.qualified_id) && !index.rolled.placement.has(issue.qualified_id)) continue;
       const prior = issues.get(issue.qualified_id);
       issues.set(issue.qualified_id, prior ? { ...issue, metadata: { ...prior.metadata, ...issue.metadata } } : issue);
     }
@@ -39,23 +61,11 @@ export async function linkedPrs(kata: Pick<KataClient, "list">, excluded: string
   const targets = new Map<string, PrTarget>();
   const newest = [...issues.values()].sort((a, b) => updated(b) - updated(a) || a.qualified_id.localeCompare(b.qualified_id));
   for (const issue of newest.slice(0, 200)) {
-    const values: unknown[] = [];
-    if ("work.pr_url" in issue.metadata) values.push(issue.metadata["work.pr_url"]);
-    if ("pr.urls" in issue.metadata) {
-      try {
-        const extra: unknown = JSON.parse(issue.metadata["pr.urls"]);
-        if (Array.isArray(extra)) for (const value of extra) values.push(value);
-        else malformed++;
-      } catch { malformed++; }
-    }
-    const ref = index?.initiativeFor(issue);
+    const ref = index?.initiativeFor(issue.qualified_id);
     const initiative = ref && index?.lanes.get(ref)?.issue;
-    const seen = new Set<string>();
-    for (const value of values) {
-      const target = parsePr(value);
-      if (!target) { malformed++; continue; }
-      if (seen.has(target.url)) continue;
-      seen.add(target.url);
+    const links = recordedPrs(issue);
+    malformed += links.malformed;
+    for (const target of links.targets) {
       const entry = targets.get(target.url) ?? target;
       entry.issues.push({ item: link(issue), initiative: initiative ? link(initiative) : null });
       targets.set(target.url, entry);

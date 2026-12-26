@@ -1,3 +1,4 @@
+import { DEFAULT_LABELS } from "bb-initiative-rollup/index.ts";
 import { z } from "zod";
 import { parseEnv } from "./exec.ts";
 
@@ -37,9 +38,11 @@ export const settingsDescriptors = {
   kataEnv: { type: "string", label: "Kata environment", description: "Extra KEY=VALUE entries for kata's environment, separated by ;. Secret: it can hold credentials.", secret: true, experimental_schema: envSchema },
   kataTimeoutSeconds: { type: "number", label: "Kata timeout (seconds)", description: "Time limit for each kata call.", default: 20, experimental_schema: seconds(5, 120) },
 
-  project: text("Kata project", "Project that holds your initiatives. Required."),
-  initiativeLabel: text("Initiative label", "Label that marks initiatives."),
-  excludedLabels: text("Excluded labels", "Comma-separated labels; items with any of them are always dropped."),
+  initiativeLabel: { ...text("Initiative label", "Label identifying initiative roots in any Kata project. Required."), default: DEFAULT_LABELS.initiative },
+  reviewLabel: { ...text("Review label", "Review rounds grouped under a delivery."), default: DEFAULT_LABELS.review },
+  fixLabel: { ...text("Fix label", "Review fixes grouped under a delivery."), default: DEFAULT_LABELS.fix },
+  targetKey: { ...text("Target repository key", "Metadata key for the target bb project."), default: "bb.project" },
+  excludedLabels: text("Excluded labels", "Comma-separated labels; exclude these items and their descendants."),
   laneKey: text("Lane key", "Metadata key for the lane. Required."),
   laneNowValue: text("Now lane value", "Lane value for Now. Required."),
   laneNextValue: text("Next lane value", "Lane value for Next."),
@@ -49,12 +52,12 @@ export const settingsDescriptors = {
   hillKey: text("Hill key", "Metadata key for the hill position."),
   hillUphillValue: text("Uphill value", "Hill value shown as uphill."),
   hillDownhillValue: text("Downhill value", "Hill value shown as downhill."),
-  threadKey: text("Thread key", "Metadata key holding the coordinator's bb thread id. Decision replies use the Kata task view's thread key on the card itself."),
-  inactiveHours: { type: "number", label: "Inactive threads (hours)", description: "Show uncovered coordinators and PR owners inactive longer than this.", default: 48, experimental_schema: z.number().int().positive() },
+  threadKey: text("Thread key", "Metadata key holding the initiative lead’s or delivery owner’s bb thread ID. Decision replies use the Kata task view's thread key on the card itself."),
+  inactiveHours: { type: "number", label: "Inactive threads (hours)", description: "Show Now leads and delivery owners inactive longer than this.", default: 48, experimental_schema: z.number().int().positive() },
   attentionKey: text("Attention key", "Metadata key that flags an item as needing attention."),
-  attentionValues: text("Attention values", "Comma-separated flags. needs-human requests input. Other values indicate a stall. Decision cards always go to Needs you."),
+  attentionValues: text("Attention values", "Comma-separated flags. needs-human requests input. Other values indicate a stall."),
   attentionMessageKey: text("Attention message key", "Metadata key with the reason text."),
-  decisionLabel: { type: "string", label: "Decision label", description: "Label that marks decision cards: open items flagged for attention with this label show under Needs you instead of Blocked. Empty treats them as any other flagged item.", default: "decision" },
+  decisionLabel: { ...text("Decision label", "One ticket per question in any Kata project."), default: DEFAULT_LABELS.decision },
   ideaLabel: text("Idea label", "Label for ideas, for the triage counter."),
   triageStageValue: text("Triage stage value", "Stage value of ideas waiting for triage."),
   decayKey: text("Decay key", "Metadata key set on decay candidates."),
@@ -81,7 +84,7 @@ export type Config = {
     executable: string; server: string; authToken: string | null;
     env: Record<string, string>; timeoutMs: number;
   };
-  project: string;
+  targetKey: string; reviewLabel: string; fixLabel: string;
   initiativeLabel: string;
   excludedLabels: string[];
   laneKey: string; laneNowValue: string; laneNextValue: string;
@@ -119,8 +122,9 @@ export function parseConfig(raw: RawSettings): Config {
       env,
       timeoutMs: num(raw.kataTimeoutSeconds, 20) * 1000,
     },
-    project: str(raw.project),
-    initiativeLabel: str(raw.initiativeLabel),
+    targetKey: str(raw.targetKey, "bb.project"),
+    reviewLabel: str(raw.reviewLabel, DEFAULT_LABELS.review), fixLabel: str(raw.fixLabel, DEFAULT_LABELS.fix),
+    initiativeLabel: str(raw.initiativeLabel, DEFAULT_LABELS.initiative),
     excludedLabels: commaList(raw.excludedLabels),
     laneKey: str(raw.laneKey), laneNowValue: str(raw.laneNowValue), laneNextValue: str(raw.laneNextValue),
     rankKey: str(raw.rankKey), stageKey: str(raw.stageKey), appetiteKey: str(raw.appetiteKey),
@@ -128,7 +132,7 @@ export function parseConfig(raw: RawSettings): Config {
     threadKey: str(raw.threadKey),
     inactiveHours: positive(raw.inactiveHours, 48),
     attentionKey: str(raw.attentionKey), attentionValues: commaList(raw.attentionValues), attentionMessageKey: str(raw.attentionMessageKey),
-    decisionLabel: str(raw.decisionLabel, "decision"),
+    decisionLabel: str(raw.decisionLabel, DEFAULT_LABELS.decision),
     ideaLabel: str(raw.ideaLabel), triageStageValue: str(raw.triageStageValue), decayKey: str(raw.decayKey),
     prs: {
       executable: str(raw.ghExecutable, "gh"),
@@ -149,7 +153,7 @@ export function parseConfig(raw: RawSettings): Config {
 
 /** Settings the Kata widgets cannot work without. */
 export function missingKataSettings(config: Config): string[] {
-  return ([["kataServer", config.kata.server], ["project", config.project], ["laneKey", config.laneKey], ["laneNowValue", config.laneNowValue]] as const)
+  return ([["kataServer", config.kata.server], ["initiativeLabel", config.initiativeLabel], ["laneKey", config.laneKey], ["laneNowValue", config.laneNowValue]] as const)
     .filter(([, value]) => !value).map(([key]) => key);
 }
 

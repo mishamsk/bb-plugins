@@ -47,11 +47,11 @@ function ItemLink({ refText, url, href }: { refText: string; url: string | null;
     : <span className="font-mono">{refText}</span>;
 }
 
-const PART_LABEL: Record<UnavailablePart, string> = { attention: "attention flags", coordinators: "coordinator threads", children: "child tasks", ready: "Ready tasks" };
+const PART_LABEL: Record<UnavailablePart, string> = { coordinators: "owner threads", work: "all Kata tickets", ready: "Ready tasks" };
 
 /**
  * `unavailable`: what could not be read; `"all"` when Kata itself could not be read and there is
- * no board. `truncated`: Kata cut a lane off, so entries under the missing initiatives are unknown.
+ * no board. `truncated`: Kata cut the list off, so entries under the missing initiatives are unknown.
  */
 export function BlockedList({ blocked, other, unavailable, stale, truncated = false, itemHref = null }: {
   stale: boolean; blocked: BlockedEntry[]; other: BlockedEntry[]; unavailable: UnavailablePart[] | "all"; truncated?: boolean;
@@ -63,7 +63,7 @@ export function BlockedList({ blocked, other, unavailable, stale, truncated = fa
     if (stale) return <Panel><EmptyState icon="warning" title="Blocked work is out of date" /></Panel>;
     if (!missing && truncated) {
       return <Panel><EmptyState icon="warning" title="Blocked work may be incomplete">
-        Kata cut a lane off at its row limit, so blocked work may be missing.
+        Kata cut the list off at its row limit, so blocked work may be missing.
       </EmptyState></Panel>;
     }
     if (missing) {
@@ -71,13 +71,13 @@ export function BlockedList({ blocked, other, unavailable, stale, truncated = fa
         {unavailable === "all" ? "Kata could not be read, so blocked work is not known." : `Could not read ${missing}, so blocked work may be missing.`}
       </EmptyState></Panel>;
     }
-    return <Panel><EmptyState icon="shield" title="Nothing is blocked">No reported stalls or failed coordinators.</EmptyState></Panel>;
+    return <Panel><EmptyState icon="shield" title="Nothing is blocked">No reported stalls or failed owner threads.</EmptyState></Panel>;
   }
   return <Panel className="overflow-hidden">
     {missing ? <p className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs text-warning-text">
       <Glyph name="warning" className="size-3 shrink-0" />Could not read {missing}. Some entries may be missing.
     </p> : truncated ? <p className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs text-warning-text">
-      <Glyph name="warning" className="size-3 shrink-0" />Kata cut a lane off at its row limit; some blocked work may be missing.
+      <Glyph name="warning" className="size-3 shrink-0" />Kata cut the list off at its row limit; some blocked work may be missing.
     </p> : null}
     {blocked.length > 0 ? <ul className="divide-y divide-border">{blocked.map(entry => <AttentionCard key={entry.id} entry={entry} itemHref={itemHref} />)}</ul> : null}
     {other.length > 0 ? <details className={cx("group", blocked.length > 0 && "border-t border-border")}>

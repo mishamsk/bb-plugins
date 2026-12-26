@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { readCoordinators, readOwnerTree, WORKER_LIMIT } from "../threads.ts";
-import { buildBoard } from "../model.ts";
+import { readCoordinators, WORKER_LIMIT } from "../threads.ts";
+import { buildBoard, initiativeIndex } from "../model.ts";
 import { parseConfig } from "../settings.ts";
 import { issueSchema } from "../kata.ts";
 
@@ -71,14 +71,6 @@ test("an idle coordinator counts as running while one of its workers runs, and a
   assert.deepEqual([read.partial.size, read.workersUnread.size], [0, 0]);
   // Bounded: the coordinators, their descendants in one call, and the descendants' rows.
   assert.deepEqual(calls, ["list", "descendants", "list"]);
-  // No guessed root when linked threads disagree or one link cannot be read.
-  const first = read.rows.get("thr_busy")!, second = read.rows.get("thr_quiet")!;
-  first.parentThreadId = "thr_one";
-  second.parentThreadId = "thr_two";
-  for (const id of ["thr_quiet", "thr_missing"]) {
-    assert.equal(await readOwnerTree(sdk, ["thr_busy", id], read.rows, new AbortController().signal), null);
-  }
-  assert.equal(calls.length, 3);
 });
 
 test("live work counts beside an archived branch, but an unverified gap stays unknown", async () => {
@@ -126,30 +118,21 @@ test("Now counts own activity once across shared and nested coordinators and dir
     worker("old", { archivedAt: 5 }), row("hiddenByArchive", { parentThreadId: "old", ...running }),
   ]);
   const ids = ["lead", "lead", "lead", "background"];
-  const issue = (id: string, metadata: object, status = "open") => issueSchema.parse({
-    qualified_id: "acme#" + id, short_id: id, status, labels: ["decision"], title: id, metadata,
-  });
-  const config = parseConfig({ project: "acme", threadKey: "owner" });
-  const card = { owner: "lead", "decision.links": [
-    ...["pr", "one", "failed"].map(threadId => ({ kind: "thread", threadId })),
-    { kind: "thread-storage", threadId: "storage" },
-  ] };
+  const config = parseConfig({ laneKey: "lane", laneNowValue: "now", threadKey: "owner", attentionKey: "flag", attentionValues: "needs-human" });
+  const issues = [...ids.map((owner, i) => issueSchema.parse({
+    qualified_id: "acme#" + i, short_id: String(i), labels: ["initiative"], metadata: { owner, lane: "now" },
+  })), ...["lead", "pr"].map(owner => issueSchema.parse({
+    qualified_id: "acme#" + owner, short_id: owner, labels: ["decision"], metadata: { owner, flag: "needs-human" },
+  }))];
   const read = await readCoordinators(sdk, ids, new AbortController().signal);
-  const input = {
-    config, now: { issues: ids.map((owner, i) => issue(String(i), { owner })), truncated: false, total: null },
-    next: null, shows: new Map(), threads: read.coordinators, nowRows: read.nowRows,
-    counters: { triage: null, decay: null }, fetchedAt: 1,
-  };
-  const board = buildBoard({ ...input, attention: [{ value: "help-wanted", issues: [
-    issue("a", card), issue("b", card), issue("c", { owner: "closed" }, "closed"),
-  ] }] });
-  assert.deepEqual([board.summary.running, board.summary.needsYou, board.summary.blocked], [4, 2, 0]);
+  const board = buildBoard({
+    config, index: initiativeIndex(config, { issues, truncated: false, total: null }),
+    threads: read.coordinators, nowRows: read.nowRows, fetchedAt: 1,
+  });
+  assert.deepEqual([board.summary.running, board.summary.needsYou, board.summary.blocked], [2, 2, 0]);
   assert.deepEqual(board.summary.nowThreads, {
     total: 9, running: 2, background: 1, waiting: 2, idle: 2, queued: 1, failed: 1, offline: 0, unknown: 0, partial: false,
   });
-  const fallback = buildBoard({ ...input, attention: [], unavailable: ["attention"], carriedDecisions: board.decisions });
-  assert.equal(fallback.summary.nowThreads?.waiting, 0);
-  assert.equal(fallback.summary.nowThreads?.partial, true);
   const nested = await readCoordinators(sdk, [...ids, "one"], new AbortController().signal);
   assert.deepEqual(nested.nowRows, read.nowRows);
 });
@@ -167,15 +150,13 @@ test("Now threads prefer live disconnects and idle card waits over stale activit
     worker("error", { ...offline, status: "error" }),
   ]);
   const read = await readCoordinators(sdk, ["lead"], new AbortController().signal);
-  const initiative = issueSchema.parse({ qualified_id: "acme#work", short_id: "work", title: "Work", metadata: { owner: "lead" } });
-  const card = issueSchema.parse({
-    qualified_id: "acme#card", short_id: "card", title: "Choose", labels: ["decision"],
-    metadata: { "decision.links": ["owner", "busy"].map(threadId => ({ kind: "thread", threadId })) },
-  });
+  const config = parseConfig({ laneKey: "lane", laneNowValue: "now", threadKey: "owner", attentionKey: "flag", attentionValues: "needs-human" });
+  const issues = [
+    issueSchema.parse({ qualified_id: "acme#work", short_id: "work", labels: ["initiative"], metadata: { lane: "now", owner: "lead" } }),
+    issueSchema.parse({ qualified_id: "acme#card", short_id: "card", labels: ["decision"], metadata: { owner: "owner", flag: "needs-human" } }),
+  ];
   const board = buildBoard({
-    config: parseConfig({ project: "acme", threadKey: "owner" }), fetchedAt: 1, shows: new Map(),
-    now: { issues: [initiative], truncated: false, total: null }, next: null, counters: { triage: null, decay: null },
-    attention: [{ value: "help-wanted", issues: [card] }],
+    config, fetchedAt: 1, index: initiativeIndex(config, { issues, truncated: false, total: null }),
     threads: read.coordinators, nowRows: read.nowRows, workerWaits: read.workerWaits,
   });
   assert.deepEqual(board.summary.nowThreads, {

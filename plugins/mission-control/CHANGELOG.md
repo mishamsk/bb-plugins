@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.14.0
+
+**Upgrade note**
+
+- Remove `project`. The board reads all accessible Kata projects.
+- Add `targetKey` (`bb.project`), `reviewLabel` (`review-round`) and
+  `fixLabel` (`review-fix`). The defaults work for the standard fields.
+- `initiativeLabel` is required and now defaults to `initiative`. Replace
+  an empty setting with the label on your roots. Keep `decisionLabel`
+  (`decision`) aligned with Tasks across projects.
+- Set `threadKey` to `bb.thread` for both leads and delivery owners.
+  `inactiveHours` now applies to explicitly linked Now owners.
+- Set `attentionKey` to `work.attention`, include `needs-human` and `stuck`
+  in `attentionValues` and set `attentionMessageKey` to `work.attention_msg`.
+  Only `needs-human` requests input. `decision.answer_id` is fixed.
+- Match `laneKey` (`plan.lane`), `laneNowValue` (`now`), `laneNextValue`
+  (`next`), `rankKey` (`plan.rank`), `stageKey` (`plan.stage`) and
+  `excludedLabels` to Tasks. Exclusions also remove descendants.
+- Optional `ideaLabel`, `triageStageValue` and `decayKey` counters now
+  cover visible work across projects. Keep them for all-project counts
+  or clear them to hide those counters. Other settings are unchanged.
+
+Both lanes show delivery totals from the same package as Tasks. Expand
+progress for owners, assignees, targets, PRs, reviews and fixes. The board
+separates dependency waits from stalls and keeps standalone, unassigned
+and partially readable work visible. Shared leads count once in activity.
+
+Needs you counts open unanswered requests once. Answered decisions wait
+for their creator until closed. Closing a decision leaves its delivery alone.
+
 ## 0.13.1
 
 - Count distinct Now threads by their own activity. Show background work separately and include idle owners of open decisions and direct requests in waiting.

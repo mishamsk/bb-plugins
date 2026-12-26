@@ -5,6 +5,7 @@ import type { Config } from "./settings.ts";
 
 const peerSchema = z.object({
   qualified_id: z.string(),
+  uid: z.string().nullish(),
   short_id: z.string().optional(),
   project: z.string().optional(),
   status: z.string().optional(),
@@ -23,9 +24,14 @@ const metadataSchema = z.record(z.string(), z.unknown()).nullish().transform(val
 export const issueSchema = z.object({
   qualified_id: z.string(),
   short_id: z.string(),
+  uid: z.string().nullish(),
+  project_name: z.string().nullish(),
+  owner: z.string().nullish(),
+  closed_reason: z.string().nullish(),
   title: z.string().default(""),
   status: z.string().default("open"),
   priority: z.number().nullish(),
+  hidden: z.boolean().optional(),
   labels: z.array(z.string()).nullish().transform(value => value ?? []),
   metadata: metadataSchema,
   updated_at: z.string().nullish().transform(value => value ?? null),
@@ -33,7 +39,7 @@ export const issueSchema = z.object({
   parent: peerSchema.nullish().transform(value => value ?? null),
   blocked_by: z.array(peerSchema).nullish().transform(value => value ?? []),
   child_counts: z.object({ open: z.number(), total: z.number() }).loose().nullish().transform(value => value ?? null),
-}).loose();
+});
 export type KataIssue = z.infer<typeof issueSchema>;
 
 /** One page of `kata list --json`. The envelope is required: any other JSON is an error, not an empty list. */
@@ -47,33 +53,6 @@ export const listPageSchema = z.object({
 }).loose();
 
 export type KataList = { issues: KataIssue[]; truncated: boolean; total: number | null };
-
-const linkSchema = z.object({ type: z.string(), from: peerSchema, to: peerSchema }).loose();
-
-/**
- * `kata show --json`. Its `issue` is the full issue without `qualified_id` (and with `web_url` at
- * the top level), so it is parsed apart from list rows and keyed by the requested ref.
- */
-export const showSchema = z.object({
-  kata_api_version: z.number(),
-  web_url: z.string().nullish(),
-  issue: issueSchema.extend({ qualified_id: z.string().optional(), short_id: z.string().optional() }),
-  links: z.array(linkSchema).nullish().transform(value => value ?? []),
-  children: z.array(issueSchema).nullish().transform(value => value ?? []),
-}).loose();
-export type KataShow = { issue: KataIssue; links: z.infer<typeof linkSchema>[]; children: KataIssue[] };
-
-/** Parse `kata show <ref> --json`, using `ref` as the subject's qualified id. */
-export function parseShow(raw: unknown, ref: string): KataShow {
-  const show = showSchema.parse(raw);
-  const issue: KataIssue = {
-    ...show.issue,
-    qualified_id: ref,
-    short_id: show.issue.short_id ?? ref.slice(ref.indexOf("#") + 1),
-    web_url: show.web_url ?? show.issue.web_url,
-  };
-  return { issue, links: show.links, children: show.children };
-}
 
 export class KataError extends Error {
   readonly kind: KataErrorKind;
@@ -192,11 +171,6 @@ export class KataClient {
     const page = parseOutput(listPageSchema, await this.json(["ready", "--all", "--json"], signal), "ready");
     const truncated = page.truncated || page.complete === false || !!page.next_cursor || (page.total ?? 0) > page.issues.length;
     return { issues: page.issues, total: page.total, truncated };
-  }
-
-  async show(ref: string, signal?: AbortSignal): Promise<KataShow> {
-    const raw = await this.json(["show", ref, "--json"], signal);
-    try { return parseShow(raw, ref); } catch { throw new KataError("failed", "kata show printed JSON in an unexpected shape"); }
   }
 
   /**

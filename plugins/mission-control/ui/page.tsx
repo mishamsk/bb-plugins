@@ -4,8 +4,8 @@ import { replyStatusSchema, type ReviewEntry } from "./card.ts";
 import { missionSnapshotSchema, rpcContract, type MissionSnapshot } from "../contract.ts";
 import { BlockedList } from "./blocked.tsx";
 import { CardModal } from "./card-modal.tsx";
-import { NeedsYouList, needsYouByInitiative } from "./decisions.tsx";
-import { InactiveThreads, InitiativeRow, NextStrip } from "./board.tsx";
+import { NeedsYouList } from "./decisions.tsx";
+import { InactiveThreads, InitiativeRow, WorkList } from "./board.tsx";
 import { DiskPanel } from "./disk.tsx";
 import { focusBoard, focusLost } from "./focus.ts";
 import { ago, cx, tasksLinks, useNow, type TaskViewLinks } from "./format.ts";
@@ -72,7 +72,7 @@ function BlockedTile({ snapshot }: { snapshot: MissionSnapshot }) {
     return <StatTile label="Blocked" value="Unavailable"><span>Kata could not be read</span></StatTile>;
   }
   const partial = snapshot.state === "stale" ? <span>Last known count</span> : unavailable.some(part => part !== "ready") ? <span className="text-warning-text">Some sources could not be read</span>
-    : snapshot.truncated ? <span className="text-warning-text">Kata cut a lane off</span> : null;
+    : snapshot.truncated ? <span className="text-warning-text">Kata cut the list off</span> : null;
   if (summary.blocked > 0) {
     return <StatTile label="Blocked" value={summary.blocked} tone="critical">
       <span className="text-destructive-text">Reported stalls and failures</span>{partial}
@@ -104,7 +104,7 @@ function Tiles({ snapshot }: { snapshot: MissionSnapshot }) {
   return <div className={cx("grid gap-3 @min-[36rem]:grid-cols-2", showCounters ? "@min-[64rem]:grid-cols-4" : "@min-[52rem]:grid-cols-3")}>
     <NeedsYouTile snapshot={snapshot} />
     <StatTile label="Now threads" value={threads?.total ?? "Unavailable"}>
-      <span className="basis-full">Coordinators and workers</span>
+      <span className="basis-full">Leads, delivery owners and workers</span>
       {threads && <>
         {snapshot.state === "stale" && <span className="text-warning-text">Last known</span>}
         {threads.partial && <span className="text-warning-text">Partial</span>}
@@ -123,7 +123,7 @@ function Tiles({ snapshot }: { snapshot: MissionSnapshot }) {
       {counters.triage !== null ? <span className="flex items-baseline gap-1.5">{counters.triage}<span className="font-sans text-xs font-normal tracking-normal text-muted-foreground">to triage</span></span> : null}
       {counters.decay !== null ? <span className="flex items-baseline gap-1.5">{counters.decay}<span className="font-sans text-xs font-normal tracking-normal text-muted-foreground">decaying</span></span> : null}
     </span>}>
-      <span>Ideas waiting for triage and decay candidates</span>
+      <span>Ideas waiting for triage and decay candidates{snapshot.truncated && " · partial"}</span>
     </StatTile> : null}
   </div>;
 }
@@ -216,7 +216,6 @@ export function MissionControlPage() {
     const rank = (ref: string | null) => order.get(ref ?? "") ?? order.size;
     return [...data.decisions, ...data.requests].sort((a, b) => rank(a.initiativeRef) - rank(b.initiativeRef));
   }, [data]);
-  const needsYou = useMemo(() => needsYouByInitiative(entries), [entries]);
   const setup = data?.state === "setup";
   const incompatible = !data && outdated && !snapshot.isFetching;
   // The modal sits beside the scrolling board, not in it, so the board behind neither scrolls nor takes focus.
@@ -233,7 +232,7 @@ export function MissionControlPage() {
       </ErrorBanner> : null}
       {data && !setup ? <KataBanners snapshot={data} now={now} /> : null}
 
-      {setup ? <SetupCard title="Connect Mission control to your Kata project" settings={data.missingSettings}>
+      {setup ? <SetupCard title="Connect Mission control to Kata" settings={data.missingSettings}>
         Now, Next and Blocked need these settings. Usage and Disk below work without them.
       </SetupCard> : null}
 
@@ -242,25 +241,35 @@ export function MissionControlPage() {
 
         <div className="grid gap-6 @min-[900px]:grid-cols-3">
           <section className="order-2 min-w-0 space-y-6 @min-[900px]:order-1 @min-[900px]:col-span-2" aria-label="Now">
-            <div>
-              <SectionLabel aside={data ? <span className="font-mono tabular-nums">{data.now.length}</span> : null}>Now</SectionLabel>
-              <Panel className="@container/now overflow-hidden">
-                {!data ? <SkeletonRows rows={4} />
-                  : data.now.length === 0 && data.state === "error" ? <EmptyState icon="warning" title="Now is unavailable">Kata could not be read.</EmptyState>
-                  : data.now.length === 0 ? <EmptyState icon="inbox" title="Nothing in Now — pick from Next" />
-                  : <ul className="divide-y divide-border">{data.now.map((item, index) => <InitiativeRow key={item.ref} item={item} position={index + 1} now={now} tasksHref={tasksHref} readyHref={links.ready} needsYou={needsYou.get(item.ref) ?? 0} />)}</ul>}
-              </Panel>
-            </div>
-            <div>
-              <SectionLabel aside={data ? <span className="font-mono tabular-nums">{data.next.length}</span> : null}>Next</SectionLabel>
-              {data ? <NextStrip items={data.next} unavailable={data.state === "error"} tasksHref={tasksHref} needsYou={needsYou} /> : <SkeletonRows rows={1} />}
-            </div>
+            {(["now", "next"] as const).map(lane => {
+              const name = lane === "now" ? "Now" : "Next";
+              return <div key={lane}>
+                <SectionLabel aside={data && data.state !== "error" ? <span className="font-mono tabular-nums">{data[lane].length}</span> : null}>{name}</SectionLabel>
+                <Panel className="overflow-hidden">
+                  {!data ? <SkeletonRows rows={lane === "now" ? 4 : 1} />
+                    : !data[lane].length && (data.state === "error" || data.truncated) ? <EmptyState icon="warning" title={name + " is unavailable"} />
+                    : !data[lane].length ? <EmptyState icon="inbox" title={"Nothing in " + name} />
+                    : <ul className="divide-y divide-border">{data[lane].map(item => <InitiativeRow key={item.ref} item={item} now={now} tasksHref={tasksHref}
+                      itemHref={links.item} readyHref={lane === "now" ? links.ready : undefined} />)}</ul>}
+                </Panel>
+              </div>;
+            })}
+            {data && data.standalone.length > 0 && <Panel>
+              <details className="p-4">
+                <summary className="cursor-pointer text-sm font-medium">Standalone and unplaced work · {data.standalone.length}</summary>
+                <div className="mt-3"><WorkList items={data.standalone} href={links.item} /></div>
+              </details>
+            </Panel>}
           </section>
           <section className="order-1 min-w-0 space-y-6 @min-[900px]:order-2" aria-label="Needs you and Blocked">
             {data && entries.length > 0 ? <div tabIndex={-1} data-focus="needs-you-list" aria-label="Needs you" className="outline-none">
               <SectionLabel aside={<span className="font-mono tabular-nums">{entries.length}</span>}>Needs you</SectionLabel>
               <NeedsYouList entries={entries} itemHref={links.item} canReply={links.reply} taskWrites={links.taskWrites} onReview={setReviewing} partial={requestsPartial(data)} />
             </div> : null}
+            {data && data.awaitingCreator.length > 0 && <div>
+              <SectionLabel>Awaiting the creator</SectionLabel>
+              <Panel className="p-4"><WorkList items={data.awaitingCreator} href={links.card} /></Panel>
+            </div>}
             <div>
             <SectionLabel aside={data && data.summary.blocked > 0 ? <span className="font-mono tabular-nums text-destructive-text">{data.summary.blocked}</span> : null}>Blocked</SectionLabel>
             {data ? <BlockedList stale={data.state === "stale"} blocked={data.blocked} other={data.other} unavailable={data.state === "error" ? "all" : data.unavailable} truncated={data.truncated} itemHref={links.item} /> : <Panel><SkeletonRows rows={3} /></Panel>}

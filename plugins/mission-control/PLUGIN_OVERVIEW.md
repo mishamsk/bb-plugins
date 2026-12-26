@@ -6,12 +6,12 @@ The page reads your Kata initiatives and the bb threads that coordinate them. Yo
 
 ## Widgets
 
-- **Now**: initiatives in progress by rank, with stage, appetite, hill position, child-task progress, up to two Ready links and the coordinating thread's live state.
-- **Next**: what comes after, at a glance.
-- **Needs you** groups decision cards with Review & reply, Kata requests with Review & resolve and pending bb questions or approvals by initiative. The modal uses Kata task view for direct replies and shows delivery and receipt outcomes separately.
-- **Blocked** lists reported stalls and failed coordinators. The navigation badge counts each issue or thread once across Needs you and Blocked.
-- **Inactive threads** links to uncovered coordinators and PR owners inactive for over 48 hours by default. These never add to the badge.
-- **Counters**: ideas waiting for triage and decay candidates.
+- **Now and Next** show project-owned initiatives, leads, assignees and delivery progress. Expand a row for target repositories, owners, dependency waits, reviews and fixes.
+- **Needs you** groups unanswered decisions, ordinary human requests and bb prompts. Answered decisions wait for the creator separately.
+- **Blocked** lists explicit stalls and failed owner threads. The navigation badge counts each issue or thread once across Needs you and Blocked.
+- **Inactive threads** links to idle Now leads and delivery owners older than 48 hours by default.
+- **Counters** show ideas waiting for triage and decay candidates across projects.
+- **Pull requests** shows active and merged GitHub PRs recorded in Kata.
 - **Usage**: plan windows and reset times for each provider account, merged across machines.
 - **Disk**: free space per machine, collected through Rex and dysk, with the last data kept when a machine is offline.
 

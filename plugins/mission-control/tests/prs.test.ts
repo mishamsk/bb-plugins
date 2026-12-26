@@ -83,7 +83,7 @@ test("prStatus reads gh with typed fields, keeps rows through transient failures
   const log = join(gh.dir, "kata.log"), down = join(gh.dir, "down"), invalid = join(gh.dir, "invalid");
   const { bb, harness } = createFakePluginHost({ pluginId: "mission-control", settings: {
     kataEnv: `FAKE_KATA_LOG=${log};FAKE_KATA_DOWN_FILE=${down};FAKE_PR_INVALID=${invalid}`,
-    project: "acme", laneKey: "lane", laneNowValue: "now", kataServer: "https://kata.example",
+    laneKey: "lane", laneNowValue: "now", kataServer: "https://kata.example",
     kataExecutable: fakeKata, ghExecutable: "",
   } });
   await plugin(bb);
@@ -155,7 +155,7 @@ test("a gh logout or account switch drops cached rows and backoff", async t => {
   const gh = fakeGhDir(t);
   gh.login("gho_fictionalAccountOne");
   const { bb, harness } = createFakePluginHost({ pluginId: "mission-control", settings: {
-    project: "acme", laneKey: "lane", laneNowValue: "now", kataServer: "https://kata.example",
+    laneKey: "lane", laneNowValue: "now", kataServer: "https://kata.example",
     kataExecutable: fakeKata, ghExecutable: fakeGh,
   } });
   await plugin(bb);
@@ -240,7 +240,7 @@ test("serial alias batches preserve partial fields, skip closed PRs and respect 
 test("one reserved row expires and the RPC fills its slot without fetching again", async t => {
   const gh = fakeGhDir(t);
   const { bb, harness } = createFakePluginHost({ pluginId: "mission-control", settings: {
-    project: "acme", laneKey: "lane", laneNowValue: "now", kataServer: "https://kata.example",
+    laneKey: "lane", laneNowValue: "now", kataServer: "https://kata.example",
     kataExecutable: fakeKata, ghExecutable: fakeGh, prLimit: 1, prMaxAgeDays: 1,
   } });
   await plugin(bb);

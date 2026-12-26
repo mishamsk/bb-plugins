@@ -1,15 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { rpcContract, tags, type BlockedEntry, type Coordinator, type DiskUsage, type MachineDisk, type MissionSnapshot, type PrStatus, type UnavailablePart } from "./contract.ts";
+import { rpcContract, tags, type Coordinator, type DiskUsage, type MachineDisk, type MissionSnapshot, type PrStatus, type UnavailablePart } from "./contract.ts";
 import type { DiskCollector } from "./disk/collector.ts";
 import { RexDyskCollector, RexSessions } from "./disk/rex-dysk.ts";
-import { mapLimit } from "./exec.ts";
-import { KataClient, KataConnections, KataError, type KataList, type KataShow } from "./kata.ts";
+import { KataClient, KataConnections, KataError } from "./kata.ts";
 import { ghCredential, ghExec, GithubReads, type GhCredential } from "./github.ts";
 import { emptyPrs, groupPrs, linkedPrs } from "./prs.ts";
-import { buildBoard, inactiveOwners, initiativeIndex, isExcluded, type AttentionHits } from "./model.ts";
+import { buildBoard, initiativeIndex } from "./model.ts";
 import { missingKataSettings, parseConfig, settingsDescriptors, type Config, type DiskMachine } from "./settings.ts";
-import { readCoordinators, readOwnerTree } from "./threads.ts";
+import { readCoordinators } from "./threads.ts";
 import { readProviderUsage } from "./usage.ts";
 
 const LAST_SNAPSHOT_KEY = "last-snapshot";
@@ -17,7 +16,6 @@ const DISK_CACHE_KEY = "disk-cache";
 const INSTALLATION_KEY = "installation-id";
 const USAGE_SALT_KEY = "usage-salt";
 const SUGGESTIONS_TTL_MS = 5 * 60_000;
-const KATA_CONCURRENCY = 4;
 /** The least time one board read may take; three kata timeouts when that is longer. */
 const RUN_DEADLINE_MS = 30_000;
 /** How long disposal waits for rex sessions to be killed. */
@@ -32,7 +30,7 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 
 /** Everything that changes what the board shows. Hashed, as it includes the token. */
 // Leave widget-only settings out to preserve the scope of the stored board.
-const kataScope = ({ usageMachines: _usage, prs: _prs, ...config }: Config) => hash({ boardVersion: 2, ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, disk: null });
+const kataScope = ({ usageMachines: _usage, prs: _prs, ...config }: Config) => hash({ boardVersion: 3, ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, disk: null });
 /** Everything that changes how disks are collected, apart from the machines themselves. */
 const diskScope = (config: Config) => hash([config.disk.rexExecutable, config.disk.rexEnv, config.disk.dyskCommand]);
 /** Disk results are keyed by everything that identifies a machine's data, not just its label. */
@@ -41,7 +39,7 @@ const machineKey = (machine: DiskMachine) => JSON.stringify([machine.label, mach
 function emptySnapshot(state: MissionSnapshot["state"], extra: Partial<MissionSnapshot> = {}): MissionSnapshot {
   return {
     state, missingSettings: [], error: null, fetchedAt: null, truncated: false,
-    now: [], next: [], blocked: [], other: [], decisions: [], requests: [], inactive: [], counters: { triage: null, decay: null },
+    now: [], next: [], standalone: [], awaitingCreator: [], blocked: [], other: [], decisions: [], requests: [], inactive: [], counters: { triage: null, decay: null },
     summary: { inFlight: 0, running: 0, waiting: 0, failed: 0, idle: 0, unstaffed: 0, other: 0, blocked: 0, needsYou: 0 },
     unavailable: [], warnings: [], ...extra,
   };
@@ -185,75 +183,35 @@ export default async function plugin(bb: BbPluginApi) {
     const scope = kataScope(config);
     const kata = new KataClient(config, kataConnections);
     const warnings: string[] = [];
-    const lane = (value: string) => ({
-      project: config.project, status: "open" as const,
-      labels: config.initiativeLabel ? [config.initiativeLabel] : [],
-      noLabels: config.excludedLabels, meta: [`${config.laneKey}=${value}`],
-    });
-    const counter = async (name: string, enabled: boolean, filters: Parameters<KataClient["list"]>[0]) => {
-      if (!enabled) return null;
-      try {
-        const list = await kata.list({ ...filters, includeTotal: true, limit: 1 }, signal);
-        return list.total ?? list.issues.length;
-      } catch (error) {
-        warnings.push(`The ${name} counter failed: ${error instanceof Error ? error.message : String(error)}`);
-        return null;
-      }
-    };
     try {
-      // The Now list goes first: when Kata is unreachable it fails alone instead of four calls at once.
-      const now = await kata.list(lane(config.laneNowValue), signal);
+      // Closed work supplies done counts. Read parents and descendants across project boundaries.
+      const list = await kata.list({ all: true, status: "all" }, signal);
       ensureCurrent(run);
-      const [next, triage, decay] = await Promise.all([
-        config.laneNextValue ? kata.list(lane(config.laneNextValue), signal) : Promise.resolve<KataList | null>(null),
-        counter("triage", Boolean(config.ideaLabel && config.stageKey && config.triageStageValue), {
-          project: config.project, labels: [config.ideaLabel], status: "open", meta: [`${config.stageKey}=${config.triageStageValue}`],
-        }),
-        counter("decay", Boolean(config.decayKey), { project: config.project, status: "open", meta: [config.decayKey] }),
-      ]);
-      ensureCurrent(run);
-      // kata show on every initiative in both lanes: progress and ancestry.
-      const initiatives = [...now.issues, ...next?.issues ?? []].filter(issue => !isExcluded(issue, config.excludedLabels));
-      const shows = new Map<string, KataShow | Error>(await mapLimit(initiatives, KATA_CONCURRENCY, async issue =>
-        [issue.qualified_id, await kata.show(issue.qualified_id, signal).catch((error: unknown) =>
-          error instanceof Error ? error : new Error(String(error)))] as const));
+      const last = await readLastGood(scope);
       ensureCurrent(run);
       const unavailable: UnavailablePart[] = [];
-      if ([...shows.values()].some(show => show instanceof Error)) unavailable.push("children");
-      // A part that cannot be read now falls back to the last good board, never to "nothing".
-      const last = await readLastGood(scope);
-      // Attention values read only partly (failed or cut off) keep their last known entries too.
-      const failedValues = new Set<string>();
-      const attention: AttentionHits[] = config.attentionKey
-        ? await mapLimit(config.attentionValues, KATA_CONCURRENCY, async value => {
-          try {
-            const hits = await kata.list({ all: true, status: "open", meta: [`${config.attentionKey}=${value}`] }, signal);
-            if (hits.truncated) {
-              failedValues.add(value);
-              warnings.push(`Kata cut the "${value}" items off at its row limit${last ? "; adding the last known ones" : ""}.`);
-            }
-            return { value, issues: hits.issues };
-          } catch (error) {
-            failedValues.add(value);
-            warnings.push(`Reading "${value}" items failed${last ? "; showing the last known ones" : ""}: ${error instanceof Error ? error.message : String(error)}`);
-            return { value, issues: [] };
-          }
-        })
-        : [];
-      ensureCurrent(run);
-      if (failedValues.size > 0) unavailable.push("attention");
-      const carried: BlockedEntry[] = [...last?.blocked ?? [], ...last?.other ?? [], ...last?.requests ?? []]
-        .filter(entry => entry.source === "kata" && failedValues.has(entry.signal));
-      const carriedDecisions = (last?.decisions ?? []).filter(entry => failedValues.has(entry.attention));
-      const index = initiativeIndex({ config, now, next, shows });
-      const threadIds = config.threadKey
-        ? index.nowIssues.map(issue => issue.metadata[config.threadKey]?.trim()).filter((id): id is string => Boolean(id))
-        : [];
-      const lastKnown = new Map<string, Coordinator>((last?.now ?? []).flatMap(item => item.coordinator ? [[item.coordinator.threadId, item.coordinator] as const] : []));
+      // A cut-off list still carries fresh answers and closures. Keep missing tickets from
+      // this scope's last complete read in memory, with every total marked partial.
+      const previous = last && indexes.get(last);
+      if (list.truncated && previous) {
+        const refs = new Set(list.issues.map(issue => issue.qualified_id));
+        const uids = new Set(list.issues.map(issue => issue.uid));
+        for (const [ref, issue] of previous.issues) {
+          if (!refs.has(ref) && !(issue.uid && uids.has(issue.uid))) list.issues.push(issue);
+        }
+        warnings.push("Tickets missing from this read use their last known state.");
+      }
+      const index = initiativeIndex(config, list);
+      const threadIds = [...index.owners.keys()];
+      const lastKnown = new Map<string, Coordinator>();
+      for (const root of last?.now ?? []) {
+        if (root.coordinator) lastKnown.set(root.coordinator.threadId, root.coordinator);
+        for (const { activity } of root.deliveries) if (activity) lastKnown.set(activity.threadId, activity);
+      }
       // Start bb before the optional preview can consume the remaining board deadline.
       const coordinators = readCoordinators(bb.sdk, threadIds, signal)
         .catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
-      const preview = index.nowIssues.length ? kata.ready(signal).catch((error: Error) => {
+      const preview = [...index.lanes.values()].some(item => item.lane === "now") ? kata.ready(signal).catch((error: Error) => {
         warnings.push(`Ready tasks could not be read. ${error.message}`);
         return null;
       }) : undefined;
@@ -266,7 +224,7 @@ export default async function plugin(bb: BbPluginApi) {
         unavailable.push("coordinators");
         const expires = last?.fetchedAt ? last.fetchedAt + 2 * config.cacheMs : 0;
         if (Date.now() < expires) carryUntil = expires;
-        warnings.push(`Reading coordinator threads failed${carryUntil ? "; showing their last known state" : ""}: ${result.message}`);
+        warnings.push(`Reading owner threads failed${carryUntil ? "; showing their last known state" : ""}: ${result.message}`);
       }
       if (ready?.truncated) warnings.push("Kata returned only part of the Ready list. Higher priority tasks may be missing.");
       // A partial read shows only what the current rows prove. Carry old states only on total failure.
@@ -274,21 +232,13 @@ export default async function plugin(bb: BbPluginApi) {
       const workerGapsOnly = read && !read.partial.size && read.workersUnread.size > 0;
       if (read && (read.partial.size || read.workersUnread.size)) {
         unavailable.push("coordinators");
-        warnings.push("Some coordinator threads or their workers could not be read completely.");
+        warnings.push("Some owner threads or their workers could not be read completely.");
       }
-      const { covered, ...board } = buildBoard({
+      const board = buildBoard({
         ready, nowRows: read?.nowRows, workerWaits: read?.workerWaits,
-        index, config, now, next, shows, attention, carried, carriedDecisions, threads, threadsUnavailable: !read, unavailable,
-        counters: { triage, decay }, fetchedAt: Date.now(),
+        index, config, threads, threadsUnavailable: !read, unavailable, fetchedAt: Date.now(),
       });
-      const tree = read && covered
-        ? await readOwnerTree(bb.sdk, threadIds, read.rows, signal, covered).catch(() => {
-          warnings.push("Inactive threads omitted because the thread tree could not be read completely.");
-          return null;
-        }) : null;
-      ensureCurrent(run);
-      const inactive = tree ? inactiveOwners(tree, board.fetchedAt - config.inactiveHours * 3_600_000) : [];
-      const snapshot: MissionSnapshot = { state: "ok", missingSettings: [], error: null, ...board, inactive, warnings: [...board.warnings, ...warnings] };
+      const snapshot: MissionSnapshot = { state: "ok", missingSettings: [], error: null, ...board, warnings: [...board.warnings, ...warnings] };
       indexes.set(snapshot, index);
       if (carryUntil !== null) carriedUntil.set(snapshot, carryUntil);
       // Ready is optional. Persist fresh alerts and their resolution even if previews failed.
@@ -370,7 +320,7 @@ export default async function plugin(bb: BbPluginApi) {
           return { ...emptyPrs(days, "setup"), setup: result.setup };
         }
         const failed = result.failed + links.failed;
-        const incompleteAncestry = !index || board.truncated || board.unavailable.includes("children");
+        const incompleteAncestry = !index || board.truncated || board.unavailable.includes("work");
         // Only the reserved slot in a group can expire before a lower-ranked candidate.
         const groups = groupPrs(result.rows, limit + 1, days);
         const state = result.stale ? "stale" : failed && !result.read ? "error"

@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-mission-control",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "type": "module",
   "author": "mishamsk",
   "license": "MIT",
@@ -42,6 +42,7 @@
     "build": "bb plugin build"
   },
   "dependencies": {
+    "bb-initiative-rollup": "file:../../packages/initiative-rollup",
     "bb-kata-decision-card": "file:../../packages/decision-card",
     "bb-provider-usage": "file:../../packages/provider-usage",
     "zod": "^4.6.6"

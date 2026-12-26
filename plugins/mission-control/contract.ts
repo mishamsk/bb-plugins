@@ -26,38 +26,55 @@ export const hillSchema = z.object({
   direction: z.enum(["up", "down"]).nullable(),
 }).strict();
 
-export const initiativeSchema = z.object({
-  ref: z.string(),
-  shortId: z.string(),
-  title: z.string(),
-  url: z.string().nullable(),
+const ticketSchema = z.object({
+  ref: z.string(), title: z.string(), url: z.string().nullable(),
+}).strict();
+
+const workSchema = ticketSchema.extend({
+  kind: z.enum(["decision", "review", "fix", "task"]),
+  status: z.string(),
+  missingParent: z.string().nullable(),
+  thread: z.string().nullable(),
+  target: z.string().nullable(),
+});
+export type Work = z.infer<typeof workSchema>;
+
+const deliverySchema = ticketSchema.extend({
+  project: z.string(),
+  target: z.string().nullable(),
+  thread: z.string().nullable(),
+  assignee: z.string().nullable(),
+  activity: coordinatorSchema.nullable(),
+  state: z.enum(["done", "in-progress", "waiting", "ready", "dropped"]),
+  stalled: z.boolean(),
+  waitingOn: z.array(z.string()),
+  members: z.array(workSchema),
+  prs: z.array(z.object({ url: z.string(), label: z.string() }).strict()),
+});
+
+export const initiativeSchema = ticketSchema.extend({
   rank: z.number().nullable(),
   stage: z.string().nullable(),
   appetite: z.string().nullable(),
   hill: hillSchema.nullable(),
-  children: z.object({ open: z.number(), closed: z.number(), total: z.number() }).strict().nullable(),
-  /** Why the children could not be read; the row still shows. */
-  childrenError: z.string().nullable(),
-  /** Null when unreadable. A partial list may be missing higher priority work. */
-  ready: z.array(z.object({ ref: z.string(), title: z.string(), url: z.string().nullable() }).strict()).max(2).nullable(),
-  readyPartial: z.boolean(),
-  /** Null when the initiative has no linked coordinator thread (unstaffed). */
+  totals: z.object({
+    deliveries: z.number(), done: z.number(), inProgress: z.number(), waiting: z.number(), ready: z.number(),
+    dropped: z.number(), needsYou: z.number(), stalled: z.number(), partial: z.boolean(),
+  }).strict(),
+  deliveries: z.array(deliverySchema),
+  members: z.array(workSchema),
+  parent: z.string().nullable(),
+  assignee: z.string().nullable(),
+  lead: z.string().nullable(),
+  /** Live activity for Now leads. */
   coordinator: coordinatorSchema.nullable(),
   blocked: z.boolean(),
   updatedAt: z.string().nullable(),
-}).strict();
+  /** Additional suggestions from Kata Ready, independent of delivery totals. */
+  ready: z.array(ticketSchema).max(2).nullable(),
+  readyPartial: z.boolean(),
+});
 export type Initiative = z.infer<typeof initiativeSchema>;
-
-export const nextItemSchema = z.object({
-  ref: z.string(),
-  shortId: z.string(),
-  title: z.string(),
-  url: z.string().nullable(),
-  stage: z.string().nullable(),
-  appetite: z.string().nullable(),
-  blocked: z.boolean(),
-}).strict();
-export type NextItem = z.infer<typeof nextItemSchema>;
 
 export const blockedEntrySchema = z.object({
   id: z.string(),
@@ -75,11 +92,7 @@ export const blockedEntrySchema = z.object({
 }).strict();
 export type BlockedEntry = z.infer<typeof blockedEntrySchema>;
 
-/**
- * A decision card that needs the user: an open item with `decisionLabel`, flagged with one of
- * the attention values. Under its Now or Next initiative when it is the initiative's child or
- * grandchild; `initiativeRef` null otherwise.
- */
+/** Open unanswered decision flagged needs-human. */
 export const decisionEntrySchema = z.object({
   id: z.string(),
   ref: z.string(),
@@ -99,7 +112,7 @@ export const kataErrorKindSchema = z.enum(["daemon_unavailable", "executable_mis
 export type KataErrorKind = z.infer<typeof kataErrorKindSchema>;
 
 /** Parts of the board that could not be read; they show the last good data where there is some. */
-export const unavailablePartSchema = z.enum(["attention", "coordinators", "children", "ready"]);
+export const unavailablePartSchema = z.enum(["coordinators", "work", "ready"]);
 export type UnavailablePart = z.infer<typeof unavailablePartSchema>;
 
 export const missionSnapshotSchema = z.object({
@@ -111,7 +124,9 @@ export const missionSnapshotSchema = z.object({
   fetchedAt: z.number().nullable(),
   truncated: z.boolean(),
   now: z.array(initiativeSchema),
-  next: z.array(nextItemSchema),
+  next: z.array(initiativeSchema),
+  standalone: z.array(workSchema),
+  awaitingCreator: z.array(workSchema),
   blocked: z.array(blockedEntrySchema),
   /** Blocked signals that belong to no Now or Next initiative. */
   other: z.array(blockedEntrySchema),
@@ -120,15 +135,12 @@ export const missionSnapshotSchema = z.object({
   /** Non-card requests for input, including each distinct waiting thread. */
   requests: z.array(blockedEntrySchema),
   inactive: z.array(z.object({
-    threadId: z.string(), title: z.string(), updatedAt: z.number(), role: z.enum(["coordinator", "PR owner"]),
+    threadId: z.string(), title: z.string(), updatedAt: z.number(), role: z.enum(["lead", "delivery owner"]),
   }).strict()),
   counters: z.object({ triage: z.number().nullable(), decay: z.number().nullable() }).strict(),
-  /**
-   * Legacy initiative counts split Now rows into running, waiting for input,
-   * failed, idle, unstaffed and other. `needsYou` counts cards and requests independently.
-   */
+  /** Activity counts distinct threads. Unstaffed and inFlight count Now initiatives. */
   summary: z.object({
-    /** Distinct live threads by own state. Absent on old boards or a failed bb read. */
+    /** Distinct live threads by own state. Absent on a failed bb read. */
     nowThreads: z.object({
       total: z.number(), running: z.number(), waiting: z.number(), failed: z.number(),
       background: z.number(), queued: z.number(), offline: z.number(), idle: z.number(),
@@ -235,7 +247,7 @@ const snapshotInput = z.object({ refresh: z.boolean().default(false), fresh: z.b
 
 export const rpcContract = defineRpcContract({
   missionSnapshot: {
-    experimental_description: "Kata initiatives in Now and Next with their coordinators, blocked work and counters.",
+    experimental_description: "Kata initiatives in Now and Next with delivery progress, owners, requests and stalls.",
     input: snapshotInput,
     output: missionSnapshotSchema,
     tags: () => [tags.snapshot],

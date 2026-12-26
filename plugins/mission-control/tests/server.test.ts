@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type { DiskUsage, MissionSnapshot, ProviderUsage } from "../contract.ts";
 import plugin from "../server.ts";
-import { KataClient, type ListFilters } from "../kata.ts";
+import { records, expected, rules } from "bb-initiative-rollup/fixtures/four-deliveries.ts";
+import { issueSchema, KataClient } from "../kata.ts";
 
 const fixtures = fileURLToPath(new URL("./fixtures/", import.meta.url));
 const logLines = (path: string) => readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line));
@@ -21,6 +22,7 @@ const threadRow = (id: string, fields: Record<string, unknown>) => ({
 test("serves the board, usage and disk through the plugin's RPC methods", async () => {
   const dir = mkdtempSync(join(tmpdir(), "mission-control-"));
   const kataLog = join(dir, "kata.log");
+  const kataEnv = `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_DNS=1; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_SLOW_FILE=${join(dir, "kata-slow")}; FAKE_KATA_PARTIAL_FILE=${join(dir, "kata-partial")}`;
   const usageCalls: { method: string; input: unknown }[] = [];
   let interactionsFail = false;
   let alphaPending = true;
@@ -37,11 +39,11 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
     pluginId: "mission-control",
     settings: {
       kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example",
-      kataEnv: `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_DNS=1; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_SLOW_FILE=${join(dir, "kata-slow")}; FAKE_KATA_PARTIAL_FILE=${join(dir, "kata-partial")}`,
-      project: "acme", initiativeLabel: "initiative", excludedLabels: "scratch",
+      kataEnv,
+      initiativeLabel: "initiative", excludedLabels: "scratch",
       laneKey: "lane", laneNowValue: "now", laneNextValue: "next", rankKey: "rank",
       stageKey: "stage", appetiteKey: "appetite", hillKey: "hill", hillUphillValue: "uphill", hillDownhillValue: "downhill",
-      threadKey: "thread", attentionKey: "attention", attentionValues: "help-wanted", attentionMessageKey: "attention_msg",
+      threadKey: "thread", attentionKey: "attention", attentionValues: "needs-human,help-wanted", attentionMessageKey: "attention_msg",
       ideaLabel: "idea", triageStageValue: "triage", decayKey: "decay_warned",
       rexExecutable: join(fixtures, "fake-rex.mjs"),
       diskMachines: JSON.stringify([{ label: "Alpha", rexHost: "alpha" }, { label: "Beta", rexHost: "beta" }, { label: "Gamma", rexHost: "gamma" }]),
@@ -110,11 +112,11 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.equal(snapshot.state, "ok");
   assert.deepEqual(snapshot.now.map(item => item.ref), ["acme#alpha", "acme#beta"]);
   const [alpha, beta] = snapshot.now;
-  assert.deepEqual(alpha!.children, { open: 1, closed: 1, total: 2 });
+  assert.deepEqual([alpha!.totals.done, alpha!.totals.deliveries, alpha!.totals.stalled], [1, 2, 1]);
   assert.deepEqual(alpha!.hill, { raw: "uphill", direction: "up" });
   assert.deepEqual(alpha!.coordinator, { threadId: "thr_alpha", title: "Alpha coordinator", status: "waiting", detail: "Ship on Friday?" });
   assert.equal(beta!.coordinator, null);
-  assert.deepEqual(snapshot.next.map(item => item.ref), ["acme#gamma"]);
+  assert.deepEqual(snapshot.next.map(item => item.ref), ["tools#gamma"]);
   assert.deepEqual(snapshot.blocked.map(entry => [entry.source, entry.signal, entry.reason]), [
     ["kata", "help-wanted", "Choose the rollout date"],
   ]);
@@ -125,7 +127,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.equal(alpha!.blocked, false);
   await harness.behavior.callRpc("missionSnapshot", null);
   assert.deepEqual(logLines(kataLog).filter(call => call.args[0] === "ready").map(call => call.args), [["ready", "--all", "--json"]]);
-  assert.deepEqual(snapshot.counters, { triage: 3, decay: 1 });
+  assert.deepEqual(snapshot.counters, { triage: 1, decay: 1 });
   // A decision card needs you apart from Blocked and from the coordinators' waiting tally; the badge counts both.
   assert.deepEqual([snapshot.decisions.map(entry => [entry.ref, entry.initiativeRef, entry.question]), snapshot.summary.needsYou, snapshot.summary.waiting],
     [[["acme#card1", "acme#alpha", "Vendor A or B?"]], 2, 1]);
@@ -209,15 +211,18 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   const cut = await harness.behavior.callRpc("missionSnapshot", { refresh: true }) as MissionSnapshot;
   rmSync(join(dir, "kata-partial"));
   assert.equal(cut.truncated, true);
+  assert.ok(cut.now.every(item => item.totals.partial));
+  assert.equal(cut.decisions[0].ref, "acme#card1");
   assert.equal((await bb.storage.kv.get<{ value: MissionSnapshot }>("last-snapshot"))?.value.fetchedAt, good);
 
   // The first call timed out while connecting and was retried with the Go resolver, which is kept.
   const calls = logLines(kataLog);
   assert.deepEqual(calls.slice(0, 2).map(call => call.godebug), [null, "netdns=go"]);
   assert.ok(calls.slice(1).every(call => call.godebug === "netdns=go"));
-  assert.ok(calls.every(call => ["list", "show", "ready"].includes(call.args[0])));
+  assert.ok(calls.every(call => ["list", "ready"].includes(call.args[0])));
   // Lists read bounded pages and follow the cursor.
-  const nowCalls = calls.filter(call => call.args.includes("lane=now"));
+  const nowCalls = calls.filter(call => call.args[0] === "list");
+  assert.ok(nowCalls.every(call => call.args.includes("--all") && call.args.includes("all")));
   assert.ok(nowCalls.every(call => call.args.join(" ").includes("--sort created --limit 200")));
   assert.ok(nowCalls.some(call => call.args.includes("--cursor")));
 
@@ -314,18 +319,18 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   // stores the old settings' board: both reads start again with the new settings.
   const lastScope = async () => (await bb.storage.kv.get<{ scope: string }>("last-snapshot"))?.scope;
   const goodScope = await lastScope();
-  await harness.behavior.setSettings({ excludedLabels: "scratch,draft" });
+  await harness.behavior.setSettings({ kataEnv: kataEnv + ";FAKE_DRAFT=1;GODEBUG=netdns=go" });
   writeFileSync(join(dir, "kata-slow"), "");
   const running = harness.behavior.callRpc("missionSnapshot", { refresh: false });
   const queued = harness.behavior.callRpc("missionSnapshot", { refresh: true });
   await new Promise(resolve => setTimeout(resolve, 150));
-  await harness.behavior.setSettings({ excludedLabels: "scratch" });
+  await harness.behavior.setSettings({ kataEnv });
   rmSync(join(dir, "kata-slow"));
   const raced = await Promise.all([running, queued]) as MissionSnapshot[];
   assert.deepEqual(raced.map(item => item.state), ["ok", "ok"]);
   assert.equal(await lastScope(), goodScope);
   // The queued read never started Kata with the old settings.
-  assert.equal(logLines(kataLog).filter(call => call.args.includes("draft")).length, 1);
+  assert.equal(logLines(kataLog).filter(call => call.draft).length, 1);
 
   // A fresh read (after a reply) never joins a forced read already running: it starts its own
   // Kata reads once that one is done. A plain forced read still joins it.
@@ -349,8 +354,8 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.equal(stale.state, "stale");
   assert.equal(stale.error?.kind, "daemon_unavailable");
   assert.equal(stale.now.length, 2);
-  // Another project never sees that board, not even as the badge's count.
-  await harness.behavior.setSettings({ project: "other" });
+  // Another credential never sees that board, not even as the badge's count.
+  await harness.behavior.setSettings({ kataAuthToken: "other" });
   const other = await harness.behavior.callRpc("missionSnapshot", { refresh: false }) as MissionSnapshot;
   assert.deepEqual([other.state, other.now.length], ["error", 0]);
   assert.equal((await harness.behavior.callRpc("badge", {}) as { count: number }).count, 0);
@@ -380,91 +385,6 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   await collecting;
 });
 
-test("shared coordinator, concurrent input, subtree coverage and strict inactivity age through the board and badge", async t => {
-  const now = Date.parse("2026-06-15T12:00:00Z");
-  const hour = 3_600_000;
-  const cutoff = now - 48 * hour;
-  const clock = Date.now;
-  Date.now = () => now;
-  t.after(() => { Date.now = clock; });
-  const row = (id: string, parentThreadId = "thr_root", fields = {}) =>
-    ({ ...threadRow(id, {}), title: id, updatedAt: cutoff - 1, parentThreadId, ...fields });
-  const owner = (id: string, fields = {}) => row(id, "thr_alpha", { title: "PR owner: " + id, ...fields });
-  const pending = { hasPendingInteraction: true };
-  let failing = false, wait = true, archived = false;
-  let missing = "";
-  const rows = () => [
-    row("thr_alpha", "thr_root", failing ? { status: "error", ...pending } : {}),
-    row("thr_old", "thr_root", { updatedAt: cutoff - 2 }), row("thr_boundary", "thr_root", { updatedAt: cutoff }),
-    row("thr_new", "thr_root", { updatedAt: cutoff + 1 }),
-    row("thr_queued", "thr_root", { status: "pending" }), row("thr_work", "thr_root", { activity: { activeWorkflowCount: 1 } }),
-    owner("thr_uncovered", { title: "pr-OWNER: change" }), owner("thr_ready"),
-    row("thr_nested", "thr_ready"), row("thr_regular", "thr_alpha"),
-    // bb omits the archived parent of this live thread from the descendant list.
-    row("thr_orphan", "thr_archived", pending), row("thr_archived", "thr_old", { archivedAt: cutoff }),
-    ...archived ? [owner("thr_decision"), row("thr_linked", "thr_decision", { archivedAt: cutoff }),
-      row("thr_deep", "thr_nested", { archivedAt: cutoff })] : [owner("thr_linked"), row("thr_deep", "thr_nested")],
-    owner("thr_approval", wait ? pending : {}), row("thr_worker", "thr_approval", wait ? pending : {}),
-  ];
-  const below = (id: string): string[] => rows().filter(item => item.parentThreadId === id).flatMap(item => [item.id, ...below(item.id)]);
-  const { bb, harness } = createFakePluginHost({
-    pluginId: "mission-control",
-    settings: {
-      kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", kataEnv: "FAKE_SHARED=1",
-      project: "acme", laneKey: "lane", laneNowValue: "now", threadKey: "thread", attentionKey: "attention", attentionValues: "help-wanted",
-    },
-    sdk: { threads: {
-      list: async ({ threadIds, archived }) => rows().filter(row => threadIds?.includes(row.id)
-        && Boolean(row.archivedAt) === Boolean(archived) && row.id !== missing),
-      experimental_listDescendants: async ({ threadIds }) =>
-        ({ threads: threadIds.map(threadId => ({ threadId, descendantIds: below(threadId).filter(id => !rows().find(r => r.id === id)?.archivedAt) })) }),
-      experimental_listAncestors: async ({ threadIds }) => ({ threads: threadIds.map(threadId => ({
-        threadId, ancestorIds: threadId === "thr_linked" ? ["thr_decision", "thr_alpha", "thr_root"] : ["thr_nested", "thr_ready", "thr_alpha", "thr_root"],
-      })) }),
-      interactions: { list: async () => [{ payload: { question: "Continue?" } }] },
-    } },
-  });
-  t.after(() => harness.lifecycle.dispose());
-  await plugin(bb);
-  const refresh = () => harness.behavior.callRpc("missionSnapshot", { refresh: true }) as Promise<MissionSnapshot>;
-  const first = await refresh();
-  assert.deepEqual(first.inactive.map(entry => [entry.threadId, entry.role]), [["thr_old", "coordinator"], ["thr_uncovered", "PR owner"]]);
-  assert.deepEqual(first.requests.map(entry => entry.threadId), ["thr_approval", "thr_worker"]);
-  assert.deepEqual([first.summary.nowThreads?.total, first.summary.nowThreads?.waiting], [9, 3]);
-  assert.deepEqual([first.summary.waiting, first.summary.needsYou, first.summary.blocked], [2, 3, 1]);
-  assert.deepEqual(await harness.behavior.callRpc("badge", {}), { count: 4 });
-  failing = true;
-  const failed = await refresh();
-  assert.deepEqual(failed.now.map(item => item.blocked), [true, true]);
-  assert.deepEqual(failed.requests.map(entry => entry.threadId), ["thr_approval", "thr_worker"]);
-  assert.match(failed.blocked.find(entry => entry.threadId === "thr_alpha")!.reason, /failed.*waiting for input.*Continue/);
-  assert.deepEqual(await harness.behavior.callRpc("badge", {}), { count: 5 });
-  // Both the decision link and the displayed Ready item now point to archived workers.
-  failing = wait = false;
-  archived = true;
-  const linked = await refresh();
-  assert.deepEqual(linked.inactive.map(row => row.threadId).sort(), ["thr_approval", "thr_old", "thr_uncovered"]);
-  assert.equal(harness.inspection.sdk.callsTo("threads.experimental_listAncestors").length, 1);
-  archived = false;
-  // With input resolved, a request without an owner covers the coordinator, never its PR owners.
-  await harness.behavior.setSettings({ attentionValues: "needs-human", kataEnv: "FAKE_SHARED=1;FAKE_READY=empty" });
-  const human = await refresh();
-  assert.equal(human.summary.nowThreads?.waiting, 0);
-  assert.deepEqual(human.requests.map(row => row.itemRef), ["acme#request"]);
-  assert.deepEqual(human.inactive.map(row => row.threadId).sort(), ["thr_approval", "thr_linked", "thr_old", "thr_ready", "thr_uncovered"]);
-  for (missing of ["thr_old", "thr_archived"]) assert.deepEqual((await refresh()).inactive, []);
-  missing = "";
-  await harness.behavior.setSettings({ inactiveHours: 49 });
-  assert.deepEqual((await refresh()).inactive, []);
-  for (const mode of ["partial", "error"]) {
-    await harness.behavior.setSettings({ inactiveHours: 48, kataEnv: `FAKE_SHARED=1;FAKE_READY=${mode}` });
-    const incomplete = await refresh();
-    assert.deepEqual([incomplete.unavailable, incomplete.inactive], [["ready"], []]);
-    assert.equal(incomplete.now[0]!.readyPartial, mode === "partial");
-    assert.equal(incomplete.now[0]!.ready === null, mode === "error");
-  }
-});
-
 test("Ready exhausting the board deadline preserves a failed coordinator and its badge", async t => {
   const deadline = new AbortController();
   t.mock.method(AbortSignal, "timeout", () => deadline.signal);
@@ -476,7 +396,7 @@ test("Ready exhausting the board deadline preserves a failed coordinator and its
   const { bb, harness } = createFakePluginHost({
     pluginId: "mission-control",
     settings: { kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example",
-      project: "acme", laneKey: "lane", laneNowValue: "now", threadKey: "thread" },
+      laneKey: "lane", laneNowValue: "now", threadKey: "thread" },
     sdk: { threads: {
       list: async ({ signal }) => {
         signal?.throwIfAborted();
@@ -495,13 +415,11 @@ test("Ready exhausting the board deadline preserves a failed coordinator and its
 test("failed and partial Ready reads preserve newly raised and resolved alerts through reload", async t => {
   let flags: "none" | "open" | "error" = "none";
   let preview: "ok" | "error" | "partial" = "ok";
-  const list = KataClient.prototype.list;
-  t.mock.method(KataClient.prototype, "list", async function(this: KataClient, filters: ListFilters, signal: AbortSignal) {
-    if (filters.meta?.includes("attention=help-wanted")) {
-      if (flags === "error") throw new Error("Attention unavailable");
-      if (flags === "none") return { issues: [], truncated: false, total: null };
-    }
-    return list.call(this, filters, signal);
+  t.mock.method(KataClient.prototype, "list", async () => {
+    if (flags === "error") throw new Error("Kata unavailable");
+    const issues = [issueSchema.parse({ qualified_id: "acme#work", short_id: "work", labels: ["initiative"], metadata: { lane: "now" } })];
+    if (flags === "open") issues.push(issueSchema.parse({ qualified_id: "acme#ask", short_id: "ask", labels: ["decision"], metadata: { attention: "needs-human" } }));
+    return { issues, truncated: false, total: null };
   });
   t.mock.method(KataClient.prototype, "ready", async () => {
     if (preview === "error") throw new Error("Ready unavailable");
@@ -510,7 +428,7 @@ test("failed and partial Ready reads preserve newly raised and resolved alerts t
   let { bb, harness } = createFakePluginHost({
     pluginId: "mission-control",
     settings: { kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example",
-      project: "acme", laneKey: "lane", laneNowValue: "now", attentionKey: "attention", attentionValues: "help-wanted" },
+      laneKey: "lane", laneNowValue: "now", attentionKey: "attention", attentionValues: "needs-human,help-wanted" },
   });
   t.after(() => harness.lifecycle.dispose());
   await plugin(bb);
@@ -524,8 +442,86 @@ test("failed and partial Ready reads preserve newly raised and resolved alerts t
     flags = "error";
     preview = "ok";
     const fallback = await refresh();
-    assert.deepEqual(fallback.unavailable, ["attention"]);
-    assert.deepEqual([fallback.decisions.length, fallback.blocked.length], raised ? [1, 1] : [0, 0]);
-    assert.deepEqual(await harness.behavior.callRpc("badge", {}), { count: raised ? 2 : 0 });
+    assert.equal(fallback.state, "stale");
+    assert.deepEqual([fallback.decisions.length, fallback.blocked.length], raised ? [1, 0] : [0, 0]);
+    assert.deepEqual(await harness.behavior.callRpc("badge", {}), { count: raised ? 1 : 0 });
   }
+});
+
+test("the shared four deliveries span two targets and stay open through an answer and creator close", async t => {
+  const issues = records.map(record => {
+    const link = (peer: { ref: string }) => ({ ...peer, qualified_id: peer.ref });
+    return issueSchema.parse({
+      ...record, project_name: record.project, qualified_id: record.project + "#" + record.shortId, short_id: record.shortId,
+      closed_reason: record.closedReason, parent: record.parent && link(record.parent), blocked_by: record.blockedBy.map(link),
+      child_counts: record.childCount && { total: record.childCount, open: record.childCount },
+    });
+  });
+  t.mock.method(KataClient.prototype, "list", async () => ({ issues, truncated: false }));
+  t.mock.method(KataClient.prototype, "ready", async () => ({ issues: [], truncated: false }));
+  const { bb, harness } = createFakePluginHost({ pluginId: "mission-control", settings: {
+    kataServer: "https://kata.example", ...rules, excludedLabels: "", attentionValues: rules.attentionValues.join(","), laneNowValue: "now", laneNextValue: "next",
+  } });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const refresh = () => harness.behavior.callRpc("missionSnapshot", { refresh: true }) as Promise<MissionSnapshot>;
+  const board = await refresh();
+  const [root] = board.now;
+  assert.deepEqual(root.totals, expected);
+  assert.deepEqual([root.lead, root.assignee], ["thr_lead0001", "lead-agent"]);
+  assert.deepEqual(root.deliveries.map(d => [d.project, d.target, d.state, d.thread]), [
+    ["home", "docs", "done", "thr_owner001"], ["home", "widgets", "in-progress", "thr_owner002"],
+    ["home", "widgets", "waiting", null], ["home", "docs", "ready", null],
+  ]);
+  assert.deepEqual(root.deliveries[1].members.map(item => [item.kind, item.status]), [["review", "done"], ["fix", "open"]]);
+  assert.deepEqual(root.deliveries[2].waitingOn, ["home#d102"]);
+  assert.deepEqual([board.summary.needsYou, board.summary.blocked, board.decisions[0].ref], [1, 0, "home#q107"]);
+  const decision = issues.find(issue => issue.short_id === "q107")!;
+  decision.metadata["decision.answer_id"] = "reply-uid";
+  // An outstanding flag cannot resurrect an answered decision.
+  const answered = await refresh();
+  assert.deepEqual([answered.summary.needsYou, answered.decisions, answered.awaitingCreator.map(item => item.ref)], [0, [], ["home#q107"]]);
+  delete decision.metadata["work.attention"];
+  assert.deepEqual((await refresh()).now[0].totals, { ...expected, needsYou: 0 });
+  decision.status = "closed";
+  const handled = await refresh();
+  assert.deepEqual(handled.awaitingCreator, []);
+  assert.deepEqual(handled.now[0].totals, { ...expected, needsYou: 0 });
+});
+
+test("independent Now leads and delivery owners count once regardless of parentage or title", async t => {
+  const root = (ref: string, thread: string, lane = "now") => issueSchema.parse({
+    qualified_id: ref, short_id: ref.split("#")[1], labels: ["initiative"], metadata: { lane, "bb.thread": thread },
+  });
+  const url = "https://github.com/example/widgets/pull/";
+  const delivery = (id: string, metadata: object) => issueSchema.parse({
+    qualified_id: "tools#" + id, short_id: id, title: "PR owner: widgets", parent: { qualified_id: "home#same" }, metadata,
+  });
+  const issues = [
+    root("home#same", "lead1"), root("tools#same", "lead2"), root("home#more", "lead1"), root("home#next", "", "next"),
+    delivery("build", { "bb.thread": "owner", "work.pr_url": url + "1", "pr.urls": [url + "1", url + "2"] }),
+    delivery("docs", {}),
+  ];
+  t.mock.method(KataClient.prototype, "list", async () => ({ issues, truncated: false }));
+  t.mock.method(KataClient.prototype, "ready", async () => ({ issues: [], truncated: false }));
+  const cutoff = Date.now() - 48 * 3_600_000;
+  const rows = ["lead1", "lead2", "owner", "unrelated"].map(id => threadRow(id, {
+    title: id === "unrelated" ? "PR owner: widgets" : id, parentThreadId: null, updatedAt: cutoff - 100,
+  }));
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "mission-control",
+    settings: { kataServer: "https://kata.example", laneKey: "lane", laneNowValue: "now", laneNextValue: "next", threadKey: "bb.thread" },
+    sdk: { threads: {
+      list: async ({ threadIds }) => rows.filter(row => threadIds?.includes(row.id)),
+      experimental_listDescendants: async ({ threadIds }) => ({ threads: threadIds.map(threadId => ({ threadId, descendantIds: [] })) }),
+    } },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const board = await harness.behavior.callRpc("missionSnapshot", {}) as MissionSnapshot;
+  assert.deepEqual([board.summary.inFlight, board.summary.idle, board.summary.nowThreads?.total], [3, 2, 3]);
+  assert.deepEqual(board.inactive.map(item => [item.threadId, item.role]), [["lead1", "lead"], ["owner", "delivery owner"], ["lead2", "lead"]]);
+  assert.deepEqual(board.now[0].deliveries.map(item => item.prs.map(pr => pr.url)), [[url + "1", url + "2"], []]);
+  assert.equal(board.now[0].deliveries[0].activity?.threadId, "owner");
+  assert.equal(board.next[0].lead, null);
 });

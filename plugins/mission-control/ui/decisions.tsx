@@ -21,13 +21,6 @@ export function groupRequests(entries: readonly Request[]): Group[] {
   return [...groups.values()];
 }
 
-/** Cards and requests per initiative. */
-export function needsYouByInitiative(entries: readonly Request[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const entry of entries) if (entry.initiativeRef) counts.set(entry.initiativeRef, (counts.get(entry.initiativeRef) ?? 0) + 1);
-  return counts;
-}
-
 /** "Needs you · N" beside an initiative that has requests waiting. */
 export function NeedsYouTag({ count }: { count: number }) {
   if (count <= 0) return null;

@@ -4,7 +4,7 @@ import { appendFileSync, existsSync } from "node:fs";
 
 const args = process.argv.slice(2);
 const env = process.env;
-if (env.FAKE_KATA_LOG) appendFileSync(env.FAKE_KATA_LOG, `${JSON.stringify({ args, godebug: env.GODEBUG ?? null })}\n`);
+if (env.FAKE_KATA_LOG) appendFileSync(env.FAKE_KATA_LOG, `${JSON.stringify({ args, draft: Boolean(env.FAKE_DRAFT), godebug: env.GODEBUG ?? null })}\n`);
 
 const fail = message => {
   process.stderr.write(JSON.stringify({ error: { kind: "daemon_unavailable", code: "daemon_unavailable", message, exit_code: 7 } }));
@@ -43,15 +43,6 @@ if (args[0] === "ready") {
   print({ complete: env.FAKE_READY !== "partial", issues: env.FAKE_READY === "empty" ? [] : [
     issue("tools#build", { title: "Build a prototype", labels: [], parent: { qualified_id: "acme#task1" }, metadata: { thread: "thr_deep" } }),
   ] });
-} else if (args[0] === "show") {
-  const ref = args[1];
-  const links = ref === "acme#alpha"
-    ? [{ type: "parent", from: { qualified_id: "acme#task1", status: "open" }, to: { qualified_id: ref, status: "open" } },
-      { type: "parent", from: { qualified_id: "tools#task2", status: "closed" }, to: { qualified_id: ref, status: "open" } }]
-    : [];
-  // Like kata: the subject has no qualified_id or web_url; web_url is top level.
-  const { qualified_id, web_url, ...subject } = issue(ref);
-  print({ web_url, issue: { uid: "01J0000000", ...subject }, links, children: [], comments: [], labels: [] });
 } else if (env.FAKE_PR_INVALID && existsSync(env.FAKE_PR_INVALID) && metas.some(key => ["work.pr_url", "pr.urls"].includes(key))) {
   print({ issues: metas.includes("pr.urls") ? [issue("tools#bad", { metadata: { "pr.urls": "invalid" } })] : [] });
 } else if (metas.includes("work.pr_url")) {
@@ -63,30 +54,27 @@ if (args[0] === "ready") {
       metadata: { "pr.urls": ["https://github.com/example/widget/pull/1/", "https://github.com/example/widget/pull/2"] } }),
     issue("tools#other", { metadata: { "pr.urls": ["https://github.com/example/widget/pull/1"] } }),
   ] });
-} else if (metas.includes("lane=now")) {
-  // A slow Now list lets a test change settings while a read is running.
-  if (env.FAKE_KATA_SLOW_FILE && existsSync(env.FAKE_KATA_SLOW_FILE)) await new Promise(resolve => setTimeout(resolve, 400));
-  // Two pages, the lower rank last, so ranking only works when every page was read.
-  if (flag("--cursor") === "page2") {
-    // The last page can say it is incomplete without giving a cursor.
-    const complete = !(env.FAKE_KATA_PARTIAL_FILE && existsSync(env.FAKE_KATA_PARTIAL_FILE));
-    print({ issues: [issue("acme#alpha", { metadata: { lane: "now", rank: "1000", stage: "building", appetite: "M", hill: "uphill", thread: "thr_alpha" } })], complete });
-  } else {
-    print({ issues: [issue("acme#beta", { metadata: { lane: "now", rank: "2000", stage: "building", appetite: "S", thread: env.FAKE_SHARED ? "thr_alpha" : undefined } })], complete: false, next_cursor: "page2" });
-  }
 } else if (metas.includes("lane=next")) {
-  print({ issues: [issue("acme#gamma", { metadata: { lane: "next", stage: "shaped", appetite: "L" } })] });
-} else if (metas.includes("attention=needs-human")) {
-  print({ issues: [issue("acme#request", { labels: [], parent: { qualified_id: "acme#alpha" }, metadata: { attention: "needs-human" } })] });
-} else if (metas.includes("attention=help-wanted")) {
-  print({ issues: [
-    issue("acme#task1", { labels: [], parent: { qualified_id: "acme#alpha" }, metadata: { attention: "help-wanted", attention_msg: "Choose the rollout date" } }),
-    issue("acme#card1", { title: "Decide: vendor", labels: ["decision"], parent: { qualified_id: "acme#alpha" }, metadata: { attention: "help-wanted", attention_msg: "Vendor A or B?", "decision.links": JSON.stringify([{ kind: "thread", threadId: "thr_linked" }]) } }),
-  ] });
-} else if (metas.includes("stage=triage")) {
-  print({ issues: [], total: 3 });
-} else if (metas.includes("decay_warned")) {
-  print({ issues: [], total: 1 });
+  print({ issues: [issue("tools#gamma", { metadata: { lane: "next" } })] });
+} else if (args.includes("--all") && flag("--status") === "all") {
+  if (env.FAKE_KATA_SLOW_FILE && existsSync(env.FAKE_KATA_SLOW_FILE)) await new Promise(resolve => setTimeout(resolve, 400));
+  // Two pages, the lower rank last. A missing cursor on an incomplete last page marks a gap.
+  if (flag("--cursor") === "page2") {
+    const complete = !(env.FAKE_KATA_PARTIAL_FILE && existsSync(env.FAKE_KATA_PARTIAL_FILE));
+    const parent = { qualified_id: "acme#alpha" };
+    print({ complete, issues: [
+      issue("acme#alpha", { metadata: { lane: "now", rank: "1000", stage: "building", appetite: "M", hill: "uphill", thread: "thr_alpha" } }),
+      issue("tools#gamma", { metadata: { lane: "next", stage: "shaped", appetite: "L" } }),
+      issue("acme#task1", { labels: [], parent, metadata: { attention: "help-wanted", attention_msg: "Choose the rollout date" } }),
+      issue("tools#task2", { labels: [], parent, status: "closed", closed_reason: "done" }),
+      issue("tools#fix", { labels: ["review-fix"], status: "closed", parent: { qualified_id: "tools#task2" } }),
+      issue("tools#build", { labels: [], parent: { qualified_id: "acme#task1" }, title: "Build a prototype" }),
+      ...complete ? [issue("acme#card1", { title: "Decide vendor", labels: ["decision"], parent, metadata: { attention: "needs-human", attention_msg: "Vendor A or B?" } })] : [],
+      issue("ideas#one", { labels: ["idea"], metadata: { stage: "triage", decay_warned: true } }),
+    ] });
+  } else {
+    print({ issues: [issue("acme#beta", { metadata: { lane: "now", rank: "2000", stage: "building", appetite: "S" } })], complete: false, next_cursor: "page2" });
+  }
 } else {
   print({ issues: [] });
 }
