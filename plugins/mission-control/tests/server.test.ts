@@ -354,6 +354,8 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.equal(stale.state, "stale");
   assert.equal(stale.error?.kind, "daemon_unavailable");
   assert.equal(stale.now.length, 2);
+  assert.ok([...stale.now, ...stale.next].every(item => item.totals.partial));
+  assert.equal(stale.now[0].totals.done, 1);
   // Another credential never sees that board, not even as the badge's count.
   await harness.behavior.setSettings({ kataAuthToken: "other" });
   const other = await harness.behavior.callRpc("missionSnapshot", { refresh: false }) as MissionSnapshot;
@@ -495,7 +497,8 @@ test("independent Now leads and delivery owners count once regardless of parenta
   });
   const url = "https://github.com/example/widgets/pull/";
   const delivery = (id: string, metadata: object) => issueSchema.parse({
-    qualified_id: "tools#" + id, short_id: id, title: "PR owner: widgets", parent: { qualified_id: "home#same" }, metadata,
+    qualified_id: "tools#" + id, project_name: "former", short_id: "old-" + id,
+    title: "PR owner: widgets", parent: { qualified_id: "home#same" }, metadata,
   });
   const issues = [
     root("home#same", "lead1"), root("tools#same", "lead2"), root("home#more", "lead1"), root("home#next", "", "next"),
@@ -522,6 +525,7 @@ test("independent Now leads and delivery owners count once regardless of parenta
   assert.deepEqual([board.summary.inFlight, board.summary.idle, board.summary.nowThreads?.total], [3, 2, 3]);
   assert.deepEqual(board.inactive.map(item => [item.threadId, item.role]), [["lead1", "lead"], ["owner", "delivery owner"], ["lead2", "lead"]]);
   assert.deepEqual(board.now[0].deliveries.map(item => item.prs.map(pr => pr.url)), [[url + "1", url + "2"], []]);
+  assert.deepEqual(board.now[0].deliveries.map(item => [item.project, item.ref]), [["tools", "tools#build"], ["tools", "tools#docs"]]);
   assert.equal(board.now[0].deliveries[0].activity?.threadId, "owner");
   assert.equal(board.next[0].lead, null);
 });

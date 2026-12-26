@@ -25,7 +25,6 @@ export const issueSchema = z.object({
   qualified_id: z.string(),
   short_id: z.string(),
   uid: z.string().nullish(),
-  project_name: z.string().nullish(),
   owner: z.string().nullish(),
   closed_reason: z.string().nullish(),
   title: z.string().default(""),

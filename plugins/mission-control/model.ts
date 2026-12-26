@@ -160,8 +160,10 @@ function countNowThreads(rows: ReadonlyMap<string, ThreadRow>, owners: Set<strin
 }
 
 const linkOf = (peer: KataPeer) => ({ ref: peer.qualified_id, uid: peer.uid, status: peer.status });
+// The rollup must reconstruct the same qualified ref used by the issue and link indexes.
 const recordOf = (issue: KataIssue): IssueRecord => ({
-  project: issue.project_name || issue.qualified_id.split("#")[0], shortId: issue.short_id, uid: issue.uid ?? null,
+  project: issue.qualified_id.slice(0, issue.qualified_id.indexOf("#")),
+  shortId: issue.qualified_id.slice(issue.qualified_id.indexOf("#") + 1), uid: issue.uid ?? null,
   status: issue.status, closedReason: issue.closed_reason ?? null, labels: issue.labels, metadata: issue.metadata,
   owner: issue.owner ?? null, parent: issue.parent ? linkOf(issue.parent) : null, blockedBy: issue.blocked_by.map(linkOf),
   childCount: issue.child_counts?.total, updatedAt: issue.updated_at,
@@ -171,9 +173,9 @@ type Lane = "now" | "next";
 type Owner = { ref: string; role: MissionSnapshot["inactive"][number]["role"] };
 
 /** One set of placements for progress, attention, Ready, PRs and thread discovery. */
-export function initiativeIndex(config: Config, list: KataList) {
+export function initiativeIndex(config: Config, list: KataList, projectListStale = false) {
   const records = list.issues.map(recordOf);
-  const rolled = rollup(records, config, { projects: list.truncated ? ["all"] : [] });
+  const rolled = rollup(records, config, projectListStale ? { projectListStale } : { projects: list.truncated ? ["all"] : [] });
   const issues = new Map(list.issues.map(issue => [issue.qualified_id, issue]));
   const lanes = new Map<string, { lane: Lane; root: Root; issue: KataIssue }>();
   const owners = new Map<string, Owner>();

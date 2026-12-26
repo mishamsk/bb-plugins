@@ -144,7 +144,8 @@ A cut-off all-project list marks all totals partial. Missing tickets can
 retain their last known state from the previous complete read in memory.
 A child-count gap marks the affected initiative partial. Tickets with
 unreadable parents stay visible with the missing reference. When Kata fails,
-the page shows the last good board for those settings as stale if available.
+the page shows the last good board for those settings as stale if available,
+with partial totals in both lanes.
 A failed bb read can retain owner chips for two cache periods without creating
 fresh alerts. A partial worker read shows only what the owner's row confirms.
 

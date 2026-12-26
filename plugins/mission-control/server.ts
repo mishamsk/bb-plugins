@@ -193,15 +193,17 @@ export default async function plugin(bb: BbPluginApi) {
       // A cut-off list still carries fresh answers and closures. Keep missing tickets from
       // this scope's last complete read in memory, with every total marked partial.
       const previous = last && indexes.get(last);
+      const freshCount = list.issues.length;
       if (list.truncated && previous) {
         const refs = new Set(list.issues.map(issue => issue.qualified_id));
         const uids = new Set(list.issues.map(issue => issue.uid));
         for (const [ref, issue] of previous.issues) {
           if (!refs.has(ref) && !(issue.uid && uids.has(issue.uid))) list.issues.push(issue);
         }
-        warnings.push("Tickets missing from this read use their last known state.");
       }
-      const index = initiativeIndex(config, list);
+      const projectListStale = list.issues.length > freshCount;
+      if (projectListStale) warnings.push("Tickets missing from this read use their last known state.");
+      const index = initiativeIndex(config, list, projectListStale);
       const threadIds = [...index.owners.keys()];
       const lastKnown = new Map<string, Coordinator>();
       for (const root of last?.now ?? []) {
@@ -257,7 +259,10 @@ export default async function plugin(bb: BbPluginApi) {
       bb.log.warn(`Kata read failed: ${failure.message}`);
       const last = await readLastGood(scope);
       ensureCurrent(run);
-      return last ? { ...last, inactive: [], state: "stale", error: failure } : emptySnapshot("error", { error: failure });
+      if (!last) return emptySnapshot("error", { error: failure });
+      // Only the rendered board persists across reloads. Keep its counts but mark both lanes partial.
+      const partial = (item: MissionSnapshot["now"][number]) => ({ ...item, totals: { ...item.totals, partial: true } });
+      return { ...last, now: last.now.map(partial), next: last.next.map(partial), inactive: [], state: "stale", error: failure };
     }
   }
 
