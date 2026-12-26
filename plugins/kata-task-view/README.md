@@ -5,15 +5,18 @@ Author: [mishamsk](https://github.com/mishamsk)
 A **Tasks** page in BB's navigation for task-level Kata work across your
 projects:
 
-- **Decisions**: decision cards, the questions only you can answer, split into
-  **Needs you** and **Answered, awaiting follow-up**, plus the ones closed recently. See
+- **Decisions**: decision tickets from every Kata project, the questions only
+  you can answer, split into **Needs you**, **Answered, awaiting the creator**
+  and **Open, not asking you**, plus the ones closed recently. See
   [Decisions](#decisions).
 - **Ready**: what `kata ready` offers, minus hidden projects and labels.
 - **In progress**: open items with an owner, grouped by owner.
 - **Blocked**: items flagged for attention and items with an open blocker, with
   the reason and the blocking items.
-- **By initiative**: each initiative in your chosen lanes, its children and
-  grandchildren, open and closed counts, and the bb thread coordinating it.
+- **By initiative**: each initiative in your chosen lanes, from any Kata
+  project, with its deliveries (reviews and fixes under them), its decisions,
+  the totals Mission control shares, its lead thread, assignee, stage and
+  target repository. See [By initiative](#by-initiative).
 - **Recent**: items closed in the last few days, with the close reason,
   message, evidence kinds and who closed them.
 
@@ -52,17 +55,17 @@ in.
 
 | Requirement | Settings and Kata reads |
 | --- | --- |
-| Projects shown | Every active project except `excludedProjects`. Items there are never rows, but still name a row's parent or initiative. |
+| Projects shown | Every active project except `excludedProjects`. Items there are never rows, but still count toward initiatives and name a row's parent or initiative. |
 | Hidden items | Items with any of `excludedLabels`. Items whose `somedayKey` is set (to anything but `false`) are hidden until you turn on Someday. |
 | Sorting | Priority ascending (0 first, unset last), then most recently updated. |
 | Ready | `kata ready --all`. Kata already leaves someday items out. |
 | In progress | Open items (`kata list --all --status open`) with an owner. |
 | Blocked | Open items whose `attentionKey` is one of `attentionValues`, with the reason from `attentionMessageKey`, plus open items with a blocker Kata does not report closed. |
-| By initiative | Open items in `initiativeProject` (with `initiativeLabel`, when set) whose `laneKey` is one of `initiativeLaneValues`, in that order. Children and grandchildren come from parent links in the open list. Counts are Kata's child counts, shown as Kata's, as they include tasks the page hides. When the open or closed read failed or was cut off, the tree says so instead of showing no tasks. `threadKey` names the coordinating bb thread. |
-| Initiative of an item | Its nearest ancestor in `initiativeProject`; without that setting, its topmost known ancestor. |
-| Recent | Per shown project, every closed item (`kata list --status closed`, page by page with Kata's cursor, up to 2,000 per project) joined with `kata audit closes` for the reason, message, evidence kinds and actor. Kata cannot filter or sort by close time, so the whole list is read. An item is in the `recentDays` window by its close time, or else its latest close event, never by its last update; an item with neither, or with one that does not parse, is left out and counted in a warning. An item listed twice (a reimport can move it between pages) shows once. An item with a close event in the window that no page listed, because it closed while the pages were read, is read with `kata show`, with its parent from the links, and shown when it is still closed. Recent says so when such an item cannot be read (one Kata no longer finds was deleted, and is left out), and By initiative when its parent is not known. Without a project's close log, Recent and By initiative's closed children say they may be incomplete. A project with more than 2,000 closed items counts as cut off. The project list is read again once it is a cache period old, and on a refresh. Kata reports evidence kinds (commit, pr, test), not their values. |
+| By initiative | Every issue, open and closed, of every active project (`kata list --project <p> --status all`, up to 2,000 per project). Open issues labelled `initiativeLabel` whose `laneKey` is one of `initiativeLaneValues` are listed, in that order, then by `rankKey`. Totals follow the rules shared with Mission control (see [By initiative](#by-initiative)); a project that cannot be read or is cut off makes every total partial and is named in a warning. |
+| Initiative of an item | Its nearest ancestor labelled `initiativeLabel`, in any project, following parent links by UID. Other tabs place rows with the open list, and with By initiative's read when it is cached. |
+| Recent | Per shown project, every closed item (`kata list --status closed`, page by page with Kata's cursor, up to 2,000 per project) joined with `kata audit closes` for the reason, message, evidence kinds and actor. Kata cannot filter or sort by close time, so the whole list is read. An item is in the `recentDays` window by its close time, or else its latest close event, never by its last update; an item with neither, or with one that does not parse, is left out and counted in a warning. An item listed twice (a reimport can move it between pages) shows once. An item with a close event in the window that no page listed, because it closed while the pages were read, is read with `kata show`, with its parent from the links, and shown when it is still closed. Recent says so when such an item cannot be read (one Kata no longer finds was deleted, and is left out). Without a project's close log, Recent says it may be incomplete. A project with more than 2,000 closed items counts as cut off. The project list is read again once it is a cache period old, and on a refresh. Kata reports evidence kinds (commit, pr, test), not their values. |
 | Exclusions | `excludedProjects` and `excludedLabels` filter what the lists show; they are not access control. A direct link to an excluded item still opens its detail, as do links from rows to their parents and initiatives. Writes stay limited to items flagged for attention. |
-| Decisions | Open items in `initiativeProject` labelled `decisionLabel` (`kata list --project <p> --label <l> --status open`), and closed ones whose close time is in the `recentDays` window (`--status closed`), up to 2,000 each, read apart: when the closed read fails, the open cards still show and only the closed section says it could not be read. They are listed even when `initiativeProject` is in `excludedProjects`; that is the one exception, and nothing else from that project shows. A card with any of `excludedLabels` stays hidden, and someday never hides one. |
+| Decisions | Open items in any project labelled `decisionLabel` (`kata list --all --label <l> --status open`), and closed ones whose close time is in the `recentDays` window (`--status closed`), up to 2,000 each, read apart: when the closed read fails, the open tickets still show and only the closed section says it could not be read. They are listed even when their project is in `excludedProjects`; that is the one exception. A ticket with any of `excludedLabels` stays hidden, and someday never hides one. |
 | Detail | `kata show <ref>`, plus `kata digest --project-id <id> --since <recentDays>d` filtered to the item for Activity. The kata CLI cannot list one item's events, so Activity covers only the recent window. |
 
 Each tab reads only what it needs when you open it. When part of a tab cannot
@@ -70,20 +73,55 @@ be read, the page says so instead of showing it as empty, and an empty list
 from a read that was cut off, incomplete or an older copy says what was found, not that
 nothing exists.
 
+## By initiative
+
+An initiative is the Kata ticket that carries `initiativeLabel` (default
+`initiative`), in any project; the page finds it wherever it lives, so a ticket
+moved straight from one project to another shows at its new place. The counting
+rules live in the shared [`packages/initiative-rollup`](../../packages/initiative-rollup),
+so Mission control shows the same totals:
+
+- **Header**: lane, title and project-qualified ref, stage (`stageKey`), target
+  repository (`targetKey`), the lead (the root's `threadKey` thread) and the
+  Kata assignee shown apart. An initiative nested in another names it.
+- **Deliveries**: the root's direct children, except tickets labelled
+  `decisionLabel`, `reviewLabel` (`review-round`) or `fixLabel`
+  (`review-fix`) and nested initiatives. Each counts once, by UID, as **done**
+  (closed as done), **waiting** (an open blocked-by prerequisite; only
+  blocking links set order), **in progress** (assigned by Kata owner or
+  `threadKey` thread) or **ready** (neither). A delivery closed for any other
+  reason (wontfix, duplicate) is **dropped**: left out of the total and shown
+  apart. Its row shows the state, its target repository and its owner thread.
+  Reviews, fixes and other work under it are listed under it.
+- **Totals**: `1 of 4 done`, then in progress, waiting and ready, the open
+  requests for you (`needs-human` with no recorded answer, each ticket once,
+  anywhere in the initiative) and the stalls (a delivery flagged with any other
+  attention value; waiting on a dependency never counts). A nested initiative
+  has its own totals and none of its work counts in the outer one.
+- **Gaps**: a project that cannot be read, or is cut off, marks every total
+  **partial**, as does a ticket whose Kata child count is higher than the
+  children the page could read. Work whose parent cannot be read is named in a
+  warning. Unavailable work is never counted as zero. Work with no initiative
+  stays on the other tabs, grouped under **No initiative**.
+
+Rows show open work; **Closed in last N days** adds work closed in the
+`recentDays` window. Totals always count everything read.
+
 ## Decisions
 
-A decision card is a Kata item labelled `decisionLabel` (default `decision`)
-in `initiativeProject`, usually a child of an initiative. Without
-`initiativeProject` there are no decision cards: no tab, no card detail and no
-Reply. Mission control has its own `decisionLabel` setting; set both to the
-same label, so both plugins count the same cards. Its state comes from Kata
-alone:
+A decision is a Kata ticket labelled `decisionLabel` (default `decision`), in
+any project, one ticket per question. It can sit under an initiative or a
+delivery, or stand alone. Mission control has its own `decisionLabel` setting;
+set both to the same label, so both plugins count the same tickets. Its state
+comes from Kata metadata alone, never from comments:
 
-- **Needs you**: open, with `attentionKey` set to one of `attentionValues`.
-  `attentionMessageKey` holds the one-line question. The tab counts these.
-- **Answered, awaiting follow-up**: open, with the flag cleared. The card stays open
-  until someone closes it after acting on the answer.
-- **Closed**: listed for the `recentDays` window, collapsed at the bottom.
+- **Needs you**: open, with `attentionKey` set to `needs-human` (listed in
+  `attentionValues`) and no `decision.answer_id`. `attentionMessageKey` holds
+  the one-line question. The tab counts these.
+- **Answered, awaiting the creator**: open, with `decision.answer_id` (the ID
+  of the saved reply). The creator reads it, handles it and closes the ticket.
+- **Open, not asking you**: open, with neither; for example flagged `stuck`.
+- **Closed**: handled; listed for the `recentDays` window, collapsed at the bottom.
 
 The card's detail shows the question, its options as A/B/C rows with the
 recommended one marked, its links, and its body rendered as Markdown. Every
@@ -393,9 +431,10 @@ read finds it in the closed list.
 
 ## Settings
 
-Every value about your setup defaults to empty; a feature whose settings are
-empty hides itself. Without `kataServer` the page shows a setup card; By
-initiative shows its own until its settings are set.
+Every value about your setup defaults to empty, apart from the neutral labels;
+a feature whose settings are empty hides itself. Without `kataServer` the page
+shows a setup card; By initiative and Decisions show their own until their
+settings are set.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -405,16 +444,18 @@ initiative shows its own until its settings are set.
 | `kataEnv` | | Secret. Extra `KEY=VALUE` entries for kata, separated by `;`. |
 | `kataTimeoutSeconds` | 20 | Time limit for each kata call (5–120). |
 | `cacheSeconds` | 60 | How long Kata data is cached (5–3600). Projects are cached for 10 minutes. |
-| `excludedProjects` | | Comma-separated projects never shown as rows. |
-| `excludedLabels` | | Comma-separated labels; items with any of them are always hidden. |
-| `initiativeProject` | | Project that holds initiatives. By initiative needs it. |
-| `initiativeLabel` | | Label that marks initiatives; empty takes every item in the lanes. |
+| `excludedProjects` | | Comma-separated projects never shown as rows. Their items still count toward initiatives. |
+| `excludedLabels` | | Comma-separated labels; items with any of them are always hidden, and left out of initiative totals with everything under them. |
+| `initiativeLabel` | `initiative` | Label that marks an initiative's own ticket, in any project. By initiative needs it. |
 | `laneKey`, `initiativeLaneValues` | | Lane key, and the comma-separated lanes By initiative shows, in order. Both needed for By initiative. |
-| `threadKey` | | Key holding the coordinator's bb thread id on an initiative, or on a decision card the id of the thread that created it, which alone gets Reply's answer. |
-| `attentionKey`, `attentionValues`, `attentionMessageKey` | | Attention key, comma-separated values that count as blocked, and the reason key. The only keys Resolve clears. |
+| `stageKey`, `rankKey` | | Keys for an initiative's stage (shown on its header) and rank (orders a lane, lowest first; unranked last). |
+| `threadKey` | | Key holding a bb thread id: an initiative's lead, a delivery's owner, or on a decision card the thread that created it, which alone gets Reply's answer. |
+| `targetKey` | | Key naming the bb project (repository) an initiative or delivery targets. |
+| `reviewLabel`, `fixLabel` | `review-round`, `review-fix` | Labels of review rounds and fixes: listed under their delivery, never counted as deliveries. |
+| `attentionKey`, `attentionValues`, `attentionMessageKey` | | Attention key, comma-separated values that count as blocked, and the reason key. `needs-human` asks you and counts toward Needs you; any other value counts as a stall. The only keys Resolve clears. Decisions needs `attentionKey`. |
 | `somedayKey` | | Key that parks an item. |
 | `recentDays` | 7 | Window for Recent, the closed toggle and Activity (1–30). |
-| `decisionLabel` | `decision` | Label that marks decision cards in `initiativeProject`. Empty hides Decisions. Set Mission control's `decisionLabel` to the same label. |
+| `decisionLabel` | `decision` | Label that marks decision tickets, in any project. Empty hides Decisions. Set Mission control's `decisionLabel` to the same label. |
 | `decisionFileHost` | | bb host id where `file` links on decision cards open (`bb machine list`); a host named on the card is ignored. Empty shows such paths as text with Copy. |
 | `writeActor` | | Kata actor that writes run as (`--as`). Empty keeps the page read-only. When the Kata token carries an identity, it must be this actor, or writes stay off. |
 
@@ -424,11 +465,13 @@ bb plugin config $P set kataServer <https://kata-host or unix:///path/to/socket>
 bb plugin config $P set kataExecutable /absolute/path/to/kata
 bb plugin config $P set excludedProjects <project>
 bb plugin config $P set excludedLabels <label>
-bb plugin config $P set initiativeProject <project>
 bb plugin config $P set initiativeLabel <label>
 bb plugin config $P set laneKey <key>
 bb plugin config $P set initiativeLaneValues <value>,<value>
+bb plugin config $P set stageKey <key>
+bb plugin config $P set rankKey <key>
 bb plugin config $P set threadKey <key>
+bb plugin config $P set targetKey <key>
 bb plugin config $P set attentionKey <key>
 bb plugin config $P set attentionValues <value>,<value>
 bb plugin config $P set attentionMessageKey <key>

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.10.0
+
+- **Upgrade note:** change these settings after installing.
+  - Remove `initiativeProject`. Initiatives and decisions are found in every Kata project.
+  - `initiativeLabel` is required and now marks every initiative. It defaults to `initiative`; if you set it to empty before (every lane item), set it to the label on your initiative tickets.
+  - Add `needs-human` to `attentionValues`. Only that value counts as a request for you (Needs you); every other value counts as a stall.
+  - Decisions now needs `attentionKey`; set it if it is empty.
+  - Add `stageKey`, `rankKey` and `targetKey`: the metadata keys of an initiative's stage and rank and of the target bb project. They are empty by default, which hides the stage, leaves lanes unranked and hides target repositories.
+  - `reviewLabel` (`review-round`) and `fixLabel` (`review-fix`) are new, with those defaults; change them only if your review tickets use other labels.
+- By initiative finds initiatives by `initiativeLabel` in any project, by UID, so a ticket moved straight to its owning project shows there. It reads every issue of every project and applies the counting rules shared with Mission control (`packages/initiative-rollup`): direct children are deliveries, except decisions, reviews, fixes and nested initiatives; each delivery counts once as done, in progress, waiting or ready, and one closed for another reason is dropped from the total. Reviews and fixes sit under their delivery. Headers show the lead (`threadKey`), the Kata assignee, stage, target repository and the totals: deliveries done, in progress, waiting and ready, requests for you and stalls. A nested initiative has its own totals.
+- A project that cannot be read, or a ticket with more children in Kata than the page could read, marks totals partial instead of counting the work as zero. Work whose parent cannot be read is named in a warning.
+- Decisions lists decision tickets from every project, standalone ones included. **Needs you** is open, flagged `needs-human` and with no `decision.answer_id`; **Answered, awaiting the creator** is open with `decision.answer_id`; **Open, not asking you** is open with neither. Comments never decide a state.
+- `excludedProjects` hides rows only; their work still counts toward initiatives. `excludedLabels` also leaves an item and everything under it out of initiative totals.
+
 ## 0.9.0
 
 - **Upgrade note:** the `decisionNotifyThread` and `decisionNotifyProvider` settings are removed. Remove them from the plugin config after installing. Reply now always delivers when writes are on, without a setting to turn it off.

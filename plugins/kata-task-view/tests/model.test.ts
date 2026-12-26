@@ -1,13 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { ANSWER_KEY, refOf } from "bb-initiative-rollup/index.ts";
+import { expected, records, root } from "bb-initiative-rollup/fixtures/four-deliveries.ts";
 import { issueSchema, type KataIssue } from "../kata.ts";
-import { answerComment, answerOf, buildInitiatives, decisionGroups, isDecision, parseDecision, roundOf, tabItems } from "../model.ts";
+import { answerComment, answerOf, buildInitiatives, decisionGroups, isDecision, parseDecision, roundOf, tabCounts, tabItems } from "../model.ts";
 import { parseConfig } from "../settings.ts";
 
 const config = parseConfig({
   kataServer: "https://kata.example", excludedProjects: "plans", excludedLabels: "scratch",
-  initiativeProject: "plans", laneKey: "lane", initiativeLaneValues: "now,next",
-  attentionKey: "attention", attentionValues: "needs-help,stuck", attentionMessageKey: "attention_msg", somedayKey: "someday",
+  laneKey: "lane", initiativeLaneValues: "now,next",
+  attentionKey: "attention", attentionValues: "needs-human,stuck", attentionMessageKey: "attention_msg", somedayKey: "someday",
 });
 const issue = (ref: string, fields: Record<string, unknown> = {}): KataIssue => issueSchema.parse({
   qualified_id: ref, short_id: ref.split("#")[1], title: ref, updated_at: "2026-01-02T00:00:00Z", ...fields,
@@ -15,8 +17,8 @@ const issue = (ref: string, fields: Record<string, unknown> = {}): KataIssue => 
 
 test("rows are filtered, sorted by priority then recency, and built into the initiative tree", () => {
   const open = [
-    issue("plans#one", { metadata: { lane: "now" }, child_counts: { open: 2, total: 3 } }),
-    issue("acme#a1", { priority: 2, parent: { qualified_id: "plans#one" }, metadata: { attention: "needs-help", attention_msg: "Pick a date" } }),
+    issue("plans#one", { labels: ["initiative"], metadata: { lane: "now" }, child_counts: { open: 2, total: 3 } }),
+    issue("acme#a1", { priority: 2, parent: { qualified_id: "plans#one" }, metadata: { attention: "needs-human", attention_msg: "Pick a date" } }),
     issue("acme#a2", { parent: { qualified_id: "acme#a1" }, blocked_by: [{ qualified_id: "acme#a1", status: "open" }, { qualified_id: "acme#z", status: "closed" }] }),
     issue("acme#a3", { priority: 2, updated_at: "2026-01-03T00:00:00Z", blocked_by: [{ qualified_id: "acme#z", status: "closed" }], metadata: { someday: true } }),
     issue("acme#a4", { priority: 0, labels: ["scratch"], metadata: { attention: "stuck" } }),
@@ -30,26 +32,62 @@ test("rows are filtered, sorted by priority then recency, and built into the ini
   // Blocked: a configured attention value or an open blocker; "ok" and closed blockers do not count.
   const blocked = tabItems("blocked", config, { open })!;
   assert.deepEqual(blocked.map(item => [item.ref, item.attention, item.attentionMessage, item.blockedBy.map(peer => peer.ref)]), [
-    ["acme#a1", "needs-help", "Pick a date", []],
+    ["acme#a1", "needs-human", "Pick a date", []],
     ["acme#a2", null, null, ["acme#a1"]],
   ]);
+});
 
-  const [node] = buildInitiatives(config, { open, lanes: [{ value: "now", issues: [open[0]!] }, { value: "next", issues: [] }] });
-  assert.deepEqual(node!.counts, { open: 2, closed: 1 });
-  assert.deepEqual(node!.children.map(child => [child.item.ref, child.children.map(item => item.ref)]), [["acme#a1", ["acme#a2"]]]);
+// The shared four-delivery example, as Kata would list it, through By initiative and Decisions.
+const exampleConfig = parseConfig({
+  kataServer: "https://kata.example", laneKey: "plan.lane", initiativeLaneValues: "now,next", stageKey: "plan.stage", rankKey: "plan.rank",
+  threadKey: "bb.thread", targetKey: "bb.project", attentionKey: "work.attention", attentionValues: "needs-human,stuck",
+});
+const asKata = (list: typeof records): KataIssue[] => list.map(record => issueSchema.parse({
+  qualified_id: refOf(record), short_id: record.shortId, uid: record.uid, title: `Task ${record.shortId}`, status: record.status,
+  closed_reason: record.closedReason, closed_at: record.status === "closed" ? record.updatedAt : null, labels: record.labels, metadata: record.metadata,
+  owner: record.owner, updated_at: record.updatedAt, child_counts: record.childCount ? { open: 0, total: record.childCount } : null,
+  parent: record.parent && { qualified_id: record.parent.ref, uid: record.parent.uid, status: record.parent.status },
+  blocked_by: record.blockedBy.map(link => ({ qualified_id: link.ref, uid: link.uid, status: link.status })),
+}));
+
+test("the four-delivery example shows 1 of 4 done, 1 in progress, 1 waiting, 1 ready, 1 request and no stalls", () => {
+  const work = { issues: asKata(records), gaps: [] };
+  const { nodes: [node] } = buildInitiatives(exampleConfig, { work });
+  assert.deepEqual([node!.item.ref, node!.lane, node!.stage, node!.target, node!.lead?.threadId, node!.item.owner, node!.totals],
+    [root, "now", "build", "widgets", "thr_lead0001", "lead-agent", expected]);
+  // Open rows only by default: the completed review and the done delivery leave the rows, never the totals.
+  assert.deepEqual(node!.deliveries.map(delivery => [delivery.item.ref, delivery.state, delivery.target, delivery.owner?.threadId ?? null, delivery.members.map(item => item.ref)]), [
+    ["home#d102", "in-progress", "widgets", "thr_owner002", ["home#f104"]],
+    ["home#d105", "waiting", "widgets", null, []],
+    ["home#d106", "ready", "docs", null, []],
+  ]);
+  assert.deepEqual(node!.members.map(item => [item.ref, item.decision]), [["home#q107", "needs-you"]]);
+  const decisions = asKata(records.filter(record => record.labels.includes("decision")));
+  assert.deepEqual([decisionGroups(exampleConfig, { decisions, work })!.needsYou.map(item => item.initiative?.ref), tabCounts(exampleConfig, { decisions, work }).decisions],
+    [[root], { total: 1, someday: 0 }]);
+
+  // Answering the decision records the reply and clears the flag: Needs you drops to 0 while the ticket stays open.
+  const answered = asKata(records.map(record => record.shortId === "q107" ? { ...record, metadata: { "bb.thread": "thr_owner002", [ANSWER_KEY]: "c:ab12cd" } } : record));
+  const after = { decisions: answered.filter(issue => issue.labels.includes("decision")), work: { issues: answered, gaps: [] } };
+  const groups = decisionGroups(exampleConfig, after)!;
+  assert.deepEqual([groups.needsYou.length, groups.answered.map(item => [item.ref, item.status]), tabCounts(exampleConfig, after).decisions],
+    [0, [["home#q107", "open"]], { total: 0, someday: 0 }]);
+  assert.deepEqual(buildInitiatives(exampleConfig, after).nodes[0]!.totals, { ...expected, needsYou: 0 });
 });
 
 test("a decision card reads with every field optional, and splits by state", () => {
   const cards = [
-    issue("plans#d1", { labels: ["decision"], metadata: { attention: "needs-help", "decision.recommendation": "\"Ship it, then measure\"" } }),
-    issue("plans#d2", { labels: ["decision"] }),
+    issue("plans#d1", { labels: ["decision"], metadata: { attention: "needs-human", "decision.recommendation": "\"Ship it, then measure\"" } }),
+    issue("plans#d2", { labels: ["decision"], metadata: { [ANSWER_KEY]: "c:ab12cd" } }),
     issue("plans#d3", { labels: ["decision"], status: "closed" }),
-    // Not cards: another project, or no label.
-    issue("acme#d4", { labels: ["decision"], metadata: { attention: "needs-help" } }),
-    issue("plans#d5", { metadata: { attention: "needs-help" } }),
+    // A ticket in any project counts; a stall flag is not a request for you.
+    issue("acme#d4", { labels: ["decision"], metadata: { attention: "needs-human" } }),
+    issue("acme#d6", { labels: ["decision"], metadata: { attention: "stuck" } }),
+    // Not a card: no label.
+    issue("plans#d5", { metadata: { attention: "needs-human" } }),
   ];
   const groups = decisionGroups({ ...config, decisionLabel: "decision" }, { decisions: cards })!;
-  assert.deepEqual([groups.needsYou, groups.answered, groups.closed].map(items => items.map(item => item.ref)), [["plans#d1"], ["plans#d2"], ["plans#d3"]]);
+  assert.deepEqual([groups.needsYou, groups.answered, groups.open, groups.closed].map(items => items.map(item => item.ref)), [["plans#d1", "acme#d4"], ["plans#d2"], ["acme#d6"], ["plans#d3"]]);
   // No options or links: only the question (none here) and a free-text recommendation; the body carries the rest.
   const [first] = groups.needsYou;
   assert.deepEqual(parseDecision(cards[0]!, first!, config), {
@@ -59,10 +97,10 @@ test("a decision card reads with every field optional, and splits by state", () 
   // The request's tag follows the prefix the decision sweep parses.
   assert.equal(answerComment("d1", 2, "B", "0a1b2c3d"), "answer r:d1.r2 · src button · req 0a1b2c3d\n> B");
 
-  // Without an initiative project there are no decision cards at all.
-  const noProject = { ...config, initiativeProject: "", decisionLabel: "decision" };
-  assert.equal(isDecision(cards[0]!, noProject), false);
-  assert.deepEqual(decisionGroups(noProject, { decisions: cards }), { needsYou: [], answered: [], closed: [] });
+  // Without a decision label there are no decision cards at all.
+  const noLabel = { ...config, decisionLabel: "" };
+  assert.equal(isDecision(cards[0]!, noLabel), false);
+  assert.deepEqual(decisionGroups(noLabel, { decisions: cards }), { needsYou: [], answered: [], open: [], closed: [] });
 
   // Only an absent round is round 1; a blank or malformed one is unreadable.
   assert.deepEqual([roundOf({}), roundOf({ "decision.round": "2" }), roundOf({ "decision.round": " " }), roundOf({ "decision.round": "x" })], [1, 2, null, null]);
@@ -72,7 +110,7 @@ test("a decision card reads with every field optional, and splits by state", () 
   assert.equal(answerOf(comments, "d1", 1), null);
   assert.equal(answerOf(comments, "d1", 10), comments[0]);
   const linked = issue("plans#d6", { labels: ["decision"], metadata: {
-    attention: "needs-help", "decision.round": "2",
+    attention: "needs-human", "decision.round": "2",
     "decision.links": JSON.stringify([{ kind: "file", path: "/work/a.md", hostId: "host_elsewhere" }]),
   } });
   const parsed = parseDecision(linked, first!, { ...config, decisionFileHost: "host_files" }, [{ body: "answer r:d6.r2 · src chat\n> B" }]);

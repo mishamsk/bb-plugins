@@ -101,7 +101,7 @@ export function replyBinding({ issue, comments }: KataShow, config: Config) {
   const id = `${issue.short_id}.r${roundOf(issue.metadata)}`;
   const questions = comments.filter(c => c.body.trimStart().split(/\s+/, 2).join(" ") === `question r:${id}`);
   return digest([issue.uid, issue.qualified_id, id, config.kata.server, config.writeActor,
-    config.attentionKey, config.attentionMessageKey, config.initiativeProject, config.decisionLabel,
+    config.attentionKey, config.attentionMessageKey, config.decisionLabel,
     config.threadKey, issue.metadata[config.threadKey],
     issue.title, issue.body, issue.metadata["decision.question"], issue.metadata["decision.options"],
     issue.metadata["decision.recommendation"], issue.metadata["decision.links"], questions.map(c => [c.author, c.body])]);

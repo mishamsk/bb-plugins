@@ -4,8 +4,8 @@ import type { ReplyInput } from "bb-kata-decision-card/types.ts";
 import { bindSubmission, deliverReply, marked, reconcileDelivery, replyBinding, submission, verifyClear, type ReplyRoute } from "./delivery.ts";
 import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
 import { inheritedKataEnv, WriteScopes } from "./scope.ts";
-import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, MAX_BODY, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
-import { answerComment, answerOf, requestTag, buildInitiatives, classifyThread, decisionGroups, detailLinks, isDecision, issueActivity, ItemBuilder, parseDecision, roundOf, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
+import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, MAX_BODY, projectOf, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
+import { answerComment, answerOf, requestTag, buildInitiatives, classifyThread, decisionGroups, detailLinks, initiativeThreads, isDecision, issueActivity, ItemBuilder, parseDecision, roundOf, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
 import { missingDecisionSettings, missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
 
 export { timing } from "./delivery.ts";
@@ -21,11 +21,13 @@ const DETAIL_LIMIT = 50;
 const RECENT_PAGES = 10;
 /** Pages of decision cards read (2,000 cards, open and closed); past this the list counts as cut off. */
 const DECISION_PAGES = 10;
+/** Pages of issues read per project for By initiative (2,000 rows, open and closed); past this the project counts as cut off. */
+const WORK_PAGES = 10;
 /**
  * The shape of the stored last good copies. Bump it whenever a dataset's value changes shape:
  * copies stored under another version are never read, so an outage cannot surface an old shape.
  */
-const SNAPSHOT_VERSION = 4;
+const SNAPSHOT_VERSION = 5;
 
 type Failure = { kind: KataError["kind"]; message: string };
 /** A dataset as a view sees it: the value, or the last good one marked stale, or only the error. */
@@ -36,15 +38,21 @@ type Open = { issues: KataIssue[]; truncated: boolean };
 type Ready = { issues: KataIssue[]; truncated: boolean };
 /** Decision cards: every open one, and the ones closed in the recent window. */
 type Decisions = { issues: KataIssue[]; truncated: boolean };
-type Lanes = { lanes: { value: string; issues: KataIssue[] }[]; truncated: boolean };
+/**
+ * Every issue in every project, open and closed, for By initiative: initiatives, their work and
+ * its links can sit in any project. `failed` and `cut` name the projects read in part or not at all.
+ */
+type Work = {
+  issues: KataIssue[]; failed: string[]; cut: string[]; truncated: boolean;
+  /** The project list Work read from: when it was read, and the error when it was a stale copy. */
+  projects: { fetchedAt: number | null; error: Failure | null };
+};
 type Recent = {
   issues: KataIssue[]; closes: [string, KataCloseRow][]; truncated: boolean; auditFailed: string[];
   /** Closed items with no usable close time in Kata or its audit, possibly in the window; left out. */
   undated: number;
   /** Items with a close event in the window that the closed list missed and that could not be read. */
   unread: string[];
-  /** Items read for their close event whose parent kata did not say; By initiative may miss them. */
-  parentUnknown: string[];
   /** The project list Recent read from: when it was read, and the error when it was a stale copy. */
   projects: { fetchedAt: number | null; error: Failure | null };
 };
@@ -262,18 +270,24 @@ export default async function plugin(bb: BbPluginApi) {
     const list = await run.kata.ready(signal);
     return { value: { issues: lean(list.issues), truncated: list.truncated }, complete: !list.truncated };
   });
-  const lanes = dataset<Lanes>("initiatives", async (run, signal) => {
-    const { config } = run;
-    const out: Lanes = { lanes: [], truncated: false };
-    for (const value of config.laneValues) {
-      const list = await run.kata.list({
-        project: config.initiativeProject, status: "open", meta: [`${config.laneKey}=${value}`],
-        labels: config.initiativeLabel ? [config.initiativeLabel] : [],
-      }, signal);
-      out.lanes.push({ value, issues: lean(list.issues) });
-      out.truncated ||= list.truncated;
+  const work = dataset<Work>("initiatives", async (run, signal, force) => {
+    const known = await projects.get(run, force);
+    ensureCurrent(run);
+    if (!known.value) throw new KataError(known.error?.kind ?? "failed", known.error?.message ?? "Kata projects could not be read");
+    const out: Work = { issues: [], failed: [], cut: [], truncated: false, projects: { fetchedAt: known.fetchedAt, error: known.state === "stale" ? known.error : null } };
+    for (const project of known.value) {
+      try {
+        const list = await run.kata.list({ project: project.name, status: "all", maxPages: WORK_PAGES }, signal);
+        out.issues.push(...lean(list.issues));
+        if (list.truncated) out.cut.push(project.name);
+      } catch (error) {
+        // One project that cannot be read leaves the rest; Kata being down fails the whole read.
+        if (error instanceof KataError && error.kind !== "daemon_unavailable") out.failed.push(project.name);
+        else throw error;
+      }
     }
-    return { value: out, complete: !out.truncated };
+    out.truncated = out.cut.length > 0;
+    return { value: out, complete: out.failed.length === 0 && !out.truncated && out.projects.error === null };
   });
   const recent = dataset<Recent>("recent", async (run, signal, force) => {
     const { config } = run;
@@ -286,7 +300,7 @@ export default async function plugin(bb: BbPluginApi) {
     /** A time in ms, or null when missing or unparseable: such a time proves nothing. */
     const timeOf = (at: string | null | undefined) => { const ms = typeof at === "string" ? Date.parse(at) : NaN; return Number.isFinite(ms) ? ms : null; };
     const out: Recent = {
-      issues: [], closes: [], truncated: false, auditFailed: [], undated: 0, unread: [], parentUnknown: [],
+      issues: [], closes: [], truncated: false, auditFailed: [], undated: 0, unread: [],
       projects: { fetchedAt: known.fetchedAt, error: known.state === "stale" ? known.error : null },
     };
     for (const project of known.value.filter(item => !config.excludedProjects.includes(item.name))) {
@@ -317,7 +331,6 @@ export default async function plugin(bb: BbPluginApi) {
           const show = await run.kata.show(ref, signal);
           if (show.issue.status !== "closed") continue;
           issues.push(showIssue(show, ref));
-          if (!show.linksRead) out.parentUnknown.push(ref);
         } catch (error) {
           if (error instanceof KataError && (error.code === "not_found" || error.exitCode === 4)) continue;
           if (error instanceof KataError && error.kind !== "daemon_unavailable") out.unread.push(ref);
@@ -342,18 +355,18 @@ export default async function plugin(bb: BbPluginApi) {
   // Its own cache key: a stored copy from the build that read open and closed cards together never shows here.
   const decisions = dataset<Decisions>("decisions-open", async (run, signal) => {
     const { config } = run;
-    const list = await run.kata.list({ project: config.initiativeProject, labels: [config.decisionLabel], status: "open", maxPages: DECISION_PAGES }, signal);
+    const list = await run.kata.list({ all: true, labels: [config.decisionLabel], status: "open", maxPages: DECISION_PAGES }, signal);
     return { value: { issues: lean(list.issues), truncated: list.truncated }, complete: !list.truncated };
   });
   const decisionsClosed = dataset<Decisions>("decisions-closed", async (run, signal) => {
     const { config } = run;
     const since = Date.now() - config.recentDays * 86_400_000;
     const closedAt = (issue: KataIssue) => { const at = issue.closed_at ? Date.parse(issue.closed_at) : NaN; return Number.isFinite(at) ? at : null; };
-    const list = await run.kata.list({ project: config.initiativeProject, labels: [config.decisionLabel], status: "closed", maxPages: DECISION_PAGES }, signal);
+    const list = await run.kata.list({ all: true, labels: [config.decisionLabel], status: "closed", maxPages: DECISION_PAGES }, signal);
     // A closed card shows only when its close time is in the window; one without a usable close time is left out.
     return { value: { issues: lean(list.issues.filter(issue => (closedAt(issue) ?? 0) >= since)), truncated: list.truncated }, complete: !list.truncated };
   });
-  const datasets = [projects, open, ready, lanes, recent, decisions, decisionsClosed];
+  const datasets = [projects, open, ready, work, recent, decisions, decisionsClosed];
 
   /** Coordinator threads by id, from bb; null when bb could not be read. */
   async function readThreads(ids: string[], signal: AbortSignal): Promise<Map<string, Coordinator> | null> {
@@ -408,9 +421,9 @@ export default async function plugin(bb: BbPluginApi) {
         needs.push({ part, load: () => set.get(run, refresh) });
       if (tab === "ready") { want("ready", ready); want("open", open); }
       if (tab === "in-progress" || tab === "blocked") want("open", open);
-      if (tab === "initiatives") { want("initiatives", lanes); want("open", open); if (closed) want("recent", recent); }
+      if (tab === "initiatives") want("initiatives", work);
       if (tab === "recent") { want("recent", recent); want("open", open); }
-      // The open list names each card's initiative.
+      // The open list names each ticket's initiative.
       if (tab === "decisions") { want("decisions", decisions); want("open", open); want("decisions-closed", decisionsClosed); }
       const loaded = new Map<UnavailablePart, Loaded<unknown>>();
       for (const need of needs) {
@@ -423,7 +436,8 @@ export default async function plugin(bb: BbPluginApi) {
       if (refresh) invalidate([tags.view]);
       const primary = loaded.get(needs[0]!.part)!;
       const value = <T>(part: UnavailablePart) => (loaded.get(part)?.value ?? null) as T | null;
-      const data = viewData(value<Open>("open"), value<Ready>("ready"), value<Lanes>("initiatives"), value<Recent>("recent"), value<Decisions>("decisions"), value<Decisions>("decisions-closed"));
+      // By initiative's read of every issue, when cached, places the rows of other tabs under their initiative too.
+      const data = viewData(value<Open>("open"), value<Ready>("ready"), value<Work>("initiatives") ?? work.cached(config)?.value ?? null, value<Recent>("recent"), value<Decisions>("decisions"), value<Decisions>("decisions-closed"));
       const unavailable = needs.filter(need => !loaded.get(need.part)!.value).map(need => need.part);
       const warnings: string[] = [];
       const recentValue = value<Recent>("recent");
@@ -431,19 +445,24 @@ export default async function plugin(bb: BbPluginApi) {
         unavailable.push("close-details");
         warnings.push(`Close details could not be read for ${recentValue.auditFailed.join(", ")}.`);
       }
-      if (tab === "initiatives" && config.threadKey && data.lanes) {
-        const ids = data.lanes.flatMap(lane => lane.issues.map(issue => issue.metadata[config.threadKey]?.trim() ?? "")).filter(Boolean);
-        const threads = await readThreads(ids, run.signal);
+      const workValue = tab === "initiatives" ? value<Work>("initiatives") : null;
+      let initiatives = workValue ? buildInitiatives(config, data, closed) : null;
+      if (initiatives && config.threadKey && initiativeThreads(initiatives.nodes).length > 0) {
+        const threads = await readThreads(initiativeThreads(initiatives.nodes), run.signal);
         ensureCurrent(run);
         if (threads) data.threads = threads;
         else { data.threadsUnavailable = true; unavailable.push("coordinators"); }
+        initiatives = buildInitiatives(config, data, closed);
+      }
+      if (workValue && workValue.failed.length > 0) {
+        warnings.push(`Kata could not read ${workValue.failed.join(", ")}, so every initiative's totals are partial.`);
+      }
+      const unplaced = initiatives?.unplaced ?? [];
+      if (unplaced.length > 0) {
+        warnings.push(`The parent of ${unplaced.slice(0, 5).map(entry => entry.ref).join(", ")}${unplaced.length > 5 ? ` and ${unplaced.length - 5} more` : ""} could not be read, so ${unplaced.length === 1 ? "its initiative is" : "their initiatives are"} unknown.`);
       }
       if (recentValue && recentValue.undated > 0) {
         warnings.push(`${recentValue.undated} closed ${recentValue.undated === 1 ? "item has" : "items have"} no usable close time in Kata, so Recent leaves ${recentValue.undated === 1 ? "it" : "them"} out.`);
-      }
-      const parentUnknown = tab === "initiatives" ? recentValue?.parentUnknown ?? [] : [];
-      if (parentUnknown.length > 0) {
-        warnings.push(`Kata did not say the parent of ${parentUnknown.join(", ")}, so closed children may be missing.`);
       }
       if (recentValue && recentValue.unread.length > 0) {
         warnings.push(`Kata logged a recent close for ${recentValue.unread.join(", ")}, but ${recentValue.unread.length === 1 ? "that item" : "those items"} could not be read, so Recent may miss ${recentValue.unread.length === 1 ? "it" : "them"}.`);
@@ -454,10 +473,11 @@ export default async function plugin(bb: BbPluginApi) {
       const cut = needs.map(need => need.part).filter(part => (value<{ truncated: boolean }>(part))?.truncated);
       // Parts that may miss items: cut off by Kata, an older copy kept after a failed read (or
       // Recent read from an older project list), or Recent with closes it could not date or read,
-      // or without the close log of a project. By initiative also misses closes it cannot place.
+      // or without the close log of a project. By initiative misses the projects it could not read.
       const incomplete = needs.map(need => need.part).filter(part => cut.includes(part) || loaded.get(part)!.state === "stale"
         || (part === "recent" && Boolean(recentValue && (recentValue.undated > 0 || recentValue.unread.length > 0 || recentValue.auditFailed.length > 0
-          || parentUnknown.length > 0 || recentValue.projects.error))));
+          || recentValue.projects.error)))
+        || (part === "initiatives" && Boolean(workValue && (workValue.failed.length > 0 || workValue.projects.error))));
       const truncated = cut.length > 0;
       if (truncated) warnings.push("Kata cut a list off at its row limit; some items may be missing.");
       const stale = states.find(part => part.state === "stale");
@@ -470,19 +490,19 @@ export default async function plugin(bb: BbPluginApi) {
         complete: !incomplete.includes(needs[0]!.part),
         counts: tabCounts(config, cachedData(config)),
       });
-      if (tab === "initiatives") return { ...base, initiatives: data.lanes ? buildInitiatives(config, data) : [] };
+      if (tab === "initiatives") return { ...base, initiatives: initiatives?.nodes ?? [] };
       if (tab === "decisions") return { ...base, decisions: decisionGroups(config, data) };
       return { ...base, items: tabItems(tab, config, data) ?? [] };
     });
   }
 
-  function viewData(openValue: Open | null, readyValue: Ready | null, lanesValue: Lanes | null, recentValue: Recent | null, decisionsValue: Decisions | null = null, closedDecisions: Decisions | null = null): ViewData {
+  function viewData(openValue: Open | null, readyValue: Ready | null, workValue: Work | null, recentValue: Recent | null, decisionsValue: Decisions | null = null, closedDecisions: Decisions | null = null): ViewData {
     const data: ViewData = {};
     if (decisionsValue) data.decisions = decisionsValue.issues;
     if (closedDecisions) data.decisionsClosed = closedDecisions.issues;
     if (openValue) data.open = openValue.issues;
     if (readyValue) data.ready = readyValue.issues;
-    if (lanesValue) data.lanes = lanesValue.lanes;
+    if (workValue) data.work = { issues: workValue.issues, gaps: [...workValue.failed, ...workValue.cut] };
     if (recentValue) data.recent = { issues: recentValue.issues, closes: new Map(recentValue.closes) };
     return data;
   }
@@ -490,7 +510,7 @@ export default async function plugin(bb: BbPluginApi) {
   /** Every dataset currently cached for `config`, for the tab counts. */
   function cachedData(config: Config): ViewData {
     const value = <T>(set: { cached: (config: Config) => Loaded<unknown> | null }) => (set.cached(config)?.value ?? null) as T | null;
-    return viewData(value<Open>(open), value<Ready>(ready), value<Lanes>(lanes), value<Recent>(recent), value<Decisions>(decisions), value<Decisions>(decisionsClosed));
+    return viewData(value<Open>(open), value<Ready>(ready), value<Work>(work), value<Recent>(recent), value<Decisions>(decisions), value<Decisions>(decisionsClosed));
   }
 
   // Detail: one cache entry per ref, the most recently used kept.
@@ -539,9 +559,8 @@ export default async function plugin(bb: BbPluginApi) {
     }
     ensureCurrent(run);
     const cached = cachedData(config);
-    const known = [...cached.open ?? [], ...cached.lanes?.flatMap(lane => lane.issues) ?? []];
-    const builder = new ItemBuilder(config, known, cached.recent?.closes);
     const issue = showIssue(show, ref);
+    const builder = new ItemBuilder(config, [...cached.work?.issues ?? [], ...cached.open ?? [], issue], cached.recent?.closes);
     const item = builder.item(issue);
     const decision = isDecision(issue, config) ? parseDecision(issue, item, config, show.comments) : null;
     if (decision) {
@@ -773,7 +792,7 @@ export default async function plugin(bb: BbPluginApi) {
           const card = showIssue(shown, ref);
           comments = shown.comments;
           commentsCut = shown.commentsTruncated;
-          if (card.status !== "open" || !isDecision(card, config) || ref !== `${config.initiativeProject}#${card.short_id}`) {
+          if (card.status !== "open" || !isDecision(card, config) || ref !== `${projectOf(card)}#${card.short_id}`) {
             log("preflight", "not an open decision card");
             return { status: "conflict", step: "preflight", posted: "no", message: "This is no longer an open decision card. Nothing was written.", fresh };
           }
@@ -787,7 +806,7 @@ export default async function plugin(bb: BbPluginApi) {
             current: async () => {
               const now = await readConfig();
               return facts.generation === run.generation && isCurrent(run) && scopeFor(now) === request.scope && now.threadKey === config.threadKey
-                && now.decisionLabel === config.decisionLabel && now.initiativeProject === config.initiativeProject;
+                && now.decisionLabel === config.decisionLabel;
             },
             invalidate: () => { details.get(ref)?.clear(); invalidate([detailTag(ref)]); },
           };
@@ -967,7 +986,7 @@ export default async function plugin(bb: BbPluginApi) {
     } finally {
       // Whatever happened, the item and the lists it appears in are read again.
       details.get(ref)?.clear();
-      for (const set of [open, ready, lanes, recent, decisions, decisionsClosed]) set.clear();
+      for (const set of [open, ready, work, recent, decisions, decisionsClosed]) set.clear();
       invalidate([tags.view, detailTag(ref)]);
     }
   }

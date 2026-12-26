@@ -25,6 +25,10 @@ export const closeSchema = z.object({
   at: z.string().nullable(),
 }).strict();
 
+/** A decision ticket's state; see bb-initiative-rollup. */
+export const decisionStateSchema = z.enum(["needs-you", "answered", "open", "closed"]);
+export type DecisionState = z.infer<typeof decisionStateSchema>;
+
 export const itemSchema = z.object({
   ref: z.string(),
   shortId: z.string(),
@@ -43,12 +47,14 @@ export const itemSchema = z.object({
   /** Blockers Kata does not report closed. */
   blockedBy: z.array(peerSchema),
   parent: peerSchema.nullable(),
-  /** The nearest ancestor in the initiative project. */
+  /** The nearest ancestor with the initiative label, in any project. */
   initiative: peerSchema.nullable(),
   children: z.object({ open: z.number(), total: z.number() }).strict().nullable(),
   revision: z.number().nullable(),
   updatedAt: z.string().nullable(),
   close: closeSchema.nullable(),
+  /** The state of a decision ticket; null on other items. Optional so a detail from an earlier build still reads. */
+  decision: decisionStateSchema.nullable().optional(),
 }).strict();
 export type Item = z.infer<typeof itemSchema>;
 
@@ -57,22 +63,55 @@ export type CoordinatorStatus = z.infer<typeof coordinatorStatusSchema>;
 export const coordinatorSchema = z.object({ threadId: z.string(), title: z.string().nullable(), status: coordinatorStatusSchema }).strict();
 export type Coordinator = z.infer<typeof coordinatorSchema>;
 
+/** The shared counts of one initiative; see bb-initiative-rollup. */
+export const totalsSchema = z.object({
+  deliveries: z.number(), done: z.number(), inProgress: z.number(), waiting: z.number(), ready: z.number(), dropped: z.number(),
+  needsYou: z.number(), stalled: z.number(), partial: z.boolean(),
+}).strict();
+export type Totals = z.infer<typeof totalsSchema>;
+export const deliveryStateSchema = z.enum(["done", "in-progress", "waiting", "ready", "dropped"]);
+export type DeliveryState = z.infer<typeof deliveryStateSchema>;
+
+/**
+ * An initiative: its root, totals and the rows under it. Totals count everything the reads found;
+ * the rows leave out hidden items, and closed ones unless the closed toggle is on.
+ */
 export const initiativeNodeSchema = z.object({
   item: itemSchema,
   lane: z.string(),
-  coordinator: coordinatorSchema.nullable(),
-  counts: z.object({ open: z.number(), closed: z.number() }).strict(),
-  children: z.array(z.object({ item: itemSchema, children: z.array(itemSchema) }).strict()),
+  stage: z.string().nullable(),
+  /** The lead: the root's thread. The Kata assignee is `item.owner`. */
+  lead: coordinatorSchema.nullable(),
+  /** The target repository (bb project). */
+  target: z.string().nullable(),
+  /** The initiative this one is nested in. */
+  parent: peerSchema.nullable(),
+  totals: totalsSchema,
+  deliveries: z.array(z.object({
+    item: itemSchema,
+    state: deliveryStateSchema,
+    stalled: z.boolean(),
+    /** The delivery owner: its thread. */
+    owner: coordinatorSchema.nullable(),
+    target: z.string().nullable(),
+    /** Reviews, fixes and other work under the delivery. */
+    members: z.array(itemSchema),
+  }).strict()),
+  /** Work outside any delivery: decisions, and reviews or fixes directly under the root. */
+  members: z.array(itemSchema),
+  /** Initiatives nested in this one, each with its own totals. */
+  nested: z.array(peerSchema),
 }).strict();
 export type InitiativeNode = z.infer<typeof initiativeNodeSchema>;
 
 /**
- * Decision cards split by state: open and flagged (needs you), open with the flag cleared
- * (answered, with whoever handles the replies), and closed in the recent window.
+ * Decision tickets by state: open and flagged needs-human with no answer (needs you), open with an
+ * answer recorded (waiting for the creator), open with neither, and closed in the recent window.
  */
 export const decisionGroupsSchema = z.object({
   needsYou: z.array(itemSchema),
   answered: z.array(itemSchema),
+  open: z.array(itemSchema),
   closed: z.array(itemSchema),
 }).strict();
 export type DecisionGroups = z.infer<typeof decisionGroupsSchema>;
@@ -245,7 +284,7 @@ const writerInput = { scope: z.string().min(1).max(64), actor: z.string().min(1)
 const viewInput = z.object({
   tab: tabSchema.default("ready"),
   refresh: z.boolean().default(false),
-  /** By initiative only: also read children closed in the recent window. */
+  /** By initiative only: also list work closed in the recent window. */
   closed: z.boolean().default(false),
 }).strict().nullable().transform(value => value ?? { tab: "ready" as const, refresh: false, closed: false });
 

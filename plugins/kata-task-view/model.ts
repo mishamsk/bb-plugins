@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { decisionState, rollup, type IssueLink, type IssueRecord, type Rollup } from "bb-initiative-rollup/index.ts";
 import type { Coordinator, CoordinatorStatus, Decision, DecisionGroups, DecisionLink, InitiativeNode, Item, Tab, TaskDetail, TaskView } from "./contract.ts";
-import { projectOf, type KataCloseRow, type KataDigest, type KataIssue, type KataShow } from "./kata.ts";
-import type { Config } from "./settings.ts";
+import { projectOf, type KataCloseRow, type KataDigest, type KataIssue, type KataPeer, type KataShow } from "./kata.ts";
+import { rulesOf, type Config } from "./settings.ts";
 
 /** Close details from `kata audit closes`, keyed by qualified id. */
 export type Closes = Map<string, KataCloseRow>;
@@ -11,7 +12,8 @@ export type Closes = Map<string, KataCloseRow>;
 export type ViewData = {
   open?: KataIssue[];
   ready?: KataIssue[];
-  lanes?: { value: string; issues: KataIssue[] }[];
+  /** Every issue, open and closed, in every project, with the projects that could not be read in full. */
+  work?: { issues: KataIssue[]; gaps: string[] };
   recent?: { issues: KataIssue[]; closes: Closes };
   threads?: Map<string, Coordinator>;
   /** bb could not be read: a linked thread missing from `threads` is unknown, not a broken link. */
@@ -36,31 +38,40 @@ export const isSomeday = (issue: KataIssue, config: Config) => {
 /** A peer is open unless kata says closed; kata includes a peer's status, but it is not guaranteed. */
 const isOpenPeer = (peer: { status?: string }) => (peer.status ?? "open") !== "closed";
 
-/** Turns Kata issues into rows, looking titles and ancestors up in every issue read. */
+const linkOf = (peer: KataPeer): IssueLink => ({ ref: peer.qualified_id, uid: peer.uid ?? null, status: peer.status ?? null });
+
+/** A Kata issue as the shared initiative rules read it. */
+export const recordOf = (issue: KataIssue): IssueRecord => ({
+  project: projectOf(issue), shortId: issue.short_id, uid: issue.uid, status: issue.status, closedReason: issue.closed_reason,
+  labels: issue.labels, metadata: issue.metadata, owner: issue.owner,
+  parent: issue.parent ? linkOf(issue.parent) : null, blockedBy: issue.blocked_by.map(linkOf),
+  childCount: issue.child_counts?.total ?? null, updatedAt: issue.updated_at,
+});
+
+/** Turns Kata issues into rows, looking titles and initiatives up in every issue read. */
 export class ItemBuilder {
   private readonly config: Config;
   private readonly byRef = new Map<string, KataIssue>();
   private readonly closes: Closes;
+  /** The shared initiative rules applied to every issue read. */
+  readonly rolled: Rollup;
 
-  constructor(config: Config, known: Iterable<KataIssue>, closes: Closes = new Map()) {
+  constructor(config: Config, known: Iterable<KataIssue>, closes: Closes = new Map(), gaps: string[] = []) {
     this.config = config;
-    for (const issue of known) this.byRef.set(issue.qualified_id, issue);
+    const issues = [...known];
+    for (const issue of issues) this.byRef.set(issue.qualified_id, issue);
     this.closes = closes;
+    this.rolled = rollup(issues.map(recordOf), rulesOf(config), { projects: gaps });
   }
 
   title(ref: string): string | null { return this.byRef.get(ref)?.title ?? null; }
 
-  /** The nearest ancestor in the initiative project, or the topmost known ancestor when no project is set. */
+  issue(ref: string): KataIssue | null { return this.byRef.get(ref) ?? null; }
+
+  /** The nearest ancestor with the initiative label, in any project; null when there is none or a parent could not be read. */
   initiativeOf(issue: KataIssue): { ref: string; title: string | null } | null {
-    let ref = issue.parent?.qualified_id ?? null;
-    let top: string | null = null;
-    for (let depth = 0; ref && depth < 12; depth++) {
-      if (this.config.initiativeProject) {
-        if (projectOf({ qualified_id: ref }) === this.config.initiativeProject) return { ref, title: this.title(ref) };
-      } else top = ref;
-      ref = this.byRef.get(ref)?.parent?.qualified_id ?? null;
-    }
-    return top ? { ref: top, title: this.title(top) } : null;
+    const ref = this.rolled.placement.get(issue.qualified_id)?.initiative ?? null;
+    return ref ? { ref, title: this.title(ref) } : null;
   }
 
   item(issue: KataIssue): Item {
@@ -90,21 +101,24 @@ export class ItemBuilder {
       close: issue.status !== "closed" ? null : close
         ? { reason: close.reason, message: close.message, evidence: close.evidence_types, actor: close.actor, at: close.time }
         : { reason: issue.closed_reason, message: null, evidence: [], actor: null, at: issue.closed_at },
+      decision: isDecision(issue, config) ? decisionState(recordOf(issue), rulesOf(config)) : null,
     };
   }
 }
 
+const time = (value: string | null) => { const at = value ? Date.parse(value) : NaN; return Number.isFinite(at) ? at : 0; };
 /** Priority ascending (0 first, unset last), then most recently updated. */
+export const compareItems = (a: Pick<Item, "priority" | "updatedAt">, b: Pick<Item, "priority" | "updatedAt">) =>
+  (a.priority ?? 99) - (b.priority ?? 99) || time(b.updatedAt) - time(a.updatedAt);
 export function sortItems<T extends Pick<Item, "priority" | "updatedAt">>(items: readonly T[]): T[] {
-  const time = (value: string | null) => { const at = value ? Date.parse(value) : NaN; return Number.isFinite(at) ? at : 0; };
-  return [...items].sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99) || time(b.updatedAt) - time(a.updatedAt));
+  return [...items].sort(compareItems);
 }
 
 export const isBlocked = (item: Item) => item.attention !== null || item.blockedBy.length > 0;
 
 /** The rows of a list tab, filtered and sorted. */
 export function tabItems(tab: Exclude<Tab, "initiatives">, config: Config, data: ViewData): Item[] | null {
-  const builder = new ItemBuilder(config, [...data.open ?? [], ...data.lanes?.flatMap(lane => lane.issues) ?? []], data.recent?.closes);
+  const builder = new ItemBuilder(config, [...data.work?.issues ?? [], ...data.recent?.issues ?? [], ...data.ready ?? [], ...data.open ?? []], data.recent?.closes);
   const rows = (issues: KataIssue[] | undefined) => issues ? issues.filter(issue => isVisible(issue, config)).map(issue => builder.item(issue)) : null;
   let items: Item[] | null;
   switch (tab) {
@@ -114,53 +128,63 @@ export function tabItems(tab: Exclude<Tab, "initiatives">, config: Config, data:
     case "recent": items = rows(data.recent?.issues); break;
     case "decisions": {
       const groups = decisionGroups(config, data);
-      items = groups ? [...groups.needsYou, ...groups.answered, ...groups.closed] : null;
+      items = groups ? [...groups.needsYou, ...groups.answered, ...groups.open, ...groups.closed] : null;
       break;
     }
   }
   return items ? sortItems(items) : null;
 }
 
-/** Initiatives in lane order, each with its open (and, when read, recently closed) children and grandchildren. */
-export function buildInitiatives(config: Config, data: ViewData): InitiativeNode[] {
-  const lanes = data.lanes ?? [];
-  const known = [...data.open ?? [], ...lanes.flatMap(lane => lane.issues)];
-  const builder = new ItemBuilder(config, known, data.recent?.closes);
-  const pool = [...data.open ?? [], ...data.recent?.issues ?? []].filter(issue => isVisible(issue, config));
-  const childrenOf = new Map<string, KataIssue[]>();
-  for (const issue of pool) {
-    const parent = issue.parent?.qualified_id;
-    if (parent) childrenOf.set(parent, [...childrenOf.get(parent) ?? [], issue]);
-  }
-  const seen = new Set<string>();
-  const nodes: InitiativeNode[] = [];
-  for (const { value, issues } of lanes) {
-    for (const issue of issues) {
-      if (seen.has(issue.qualified_id) || issue.labels.some(label => config.excludedLabels.includes(label))) continue;
-      seen.add(issue.qualified_id);
-      const threadId = meta(issue, config.threadKey);
-      const coordinator = !threadId ? null : data.threads?.get(threadId)
-        ?? (data.threadsUnavailable ? { threadId, title: null, status: "unknown" as const } : { threadId, title: null, status: "missing" as const });
-      const counts = issue.child_counts;
-      nodes.push({
-        item: builder.item(issue),
-        lane: value,
-        coordinator,
-        counts: { open: counts?.open ?? 0, closed: counts ? counts.total - counts.open : 0 },
-        children: sortItems((childrenOf.get(issue.qualified_id) ?? []).map(child => builder.item(child))).map(child => ({
-          item: child,
-          children: sortItems((childrenOf.get(child.ref) ?? []).map(grandchild => builder.item(grandchild))),
-        })),
-      });
-    }
-  }
-  return nodes;
+/**
+ * The initiatives in the configured lanes: lane order, then rank, then priority. Totals follow the
+ * shared rules over every issue read; rows leave out hidden items, and closed ones unless `closed`
+ * asks for those closed in the recent window.
+ */
+export function buildInitiatives(config: Config, data: ViewData, closed = false): { nodes: InitiativeNode[]; unplaced: Rollup["unplaced"] } {
+  if (!data.work) return { nodes: [], unplaced: [] };
+  const builder = new ItemBuilder(config, data.work.issues, data.recent?.closes, data.work.gaps);
+  const since = Date.now() - config.recentDays * 86_400_000;
+  const listed = (issue: KataIssue) => isVisible(issue, config)
+    && (issue.status !== "closed" || (closed && (issue.closed_at ? Date.parse(issue.closed_at) : NaN) >= since));
+  const rows = (refs: string[]) => sortItems(refs.map(ref => builder.issue(ref)).filter((issue): issue is KataIssue => issue !== null && listed(issue))
+    .map(issue => builder.item(issue)));
+  const thread = (threadId: string | null): Coordinator | null => !threadId ? null : data.threads?.get(threadId)
+    ?? { threadId, title: null, status: data.threadsUnavailable || !data.threads ? "unknown" : "missing" };
+  const lane = (value: string | null) => value === null ? -1 : config.laneValues.indexOf(value);
+  const peer = (ref: string) => ({ ref, title: builder.title(ref) });
+  const roots = builder.rolled.initiatives.filter(initiative => initiative.open && lane(initiative.lane) >= 0)
+    .map(initiative => ({ initiative, item: builder.item(builder.issue(initiative.ref)!) }))
+    .sort((a, b) => lane(a.initiative.lane) - lane(b.initiative.lane)
+      || (a.initiative.rank ?? Infinity) - (b.initiative.rank ?? Infinity) || compareItems(a.item, b.item));
+  const nodes = roots.map(({ initiative, item }) => ({
+    item,
+    lane: initiative.lane!,
+    stage: initiative.stage,
+    lead: thread(initiative.lead),
+    target: initiative.target,
+    parent: initiative.parent ? peer(initiative.parent) : null,
+    totals: initiative.totals,
+    deliveries: initiative.deliveries.map(delivery => ({ delivery, members: rows(delivery.members), issue: builder.issue(delivery.ref)! }))
+      // A delivery hidden by the closed toggle still shows while work under it is listed.
+      .filter(({ issue, members }) => listed(issue) || members.length > 0)
+      .map(({ delivery, members, issue }) => ({
+        item: builder.item(issue), state: delivery.state, stalled: delivery.stalled, owner: thread(delivery.thread), target: delivery.target, members,
+      }))
+      .sort((a, b) => compareItems(a.item, b.item)),
+    members: rows(initiative.members),
+    nested: initiative.nested.map(peer),
+  }));
+  return { nodes, unplaced: builder.rolled.unplaced };
 }
+
+/** The bb threads an initiative view names: leads and delivery owners. */
+export const initiativeThreads = (nodes: InitiativeNode[]) => [...new Set(nodes.flatMap(node =>
+  [node.lead?.threadId, ...node.deliveries.map(delivery => delivery.owner?.threadId)]).filter((id): id is string => Boolean(id)))];
 
 /** Row counts per tab from the data at hand; null for a tab whose data was not read. */
 export function tabCounts(config: Config, data: ViewData): TaskView["counts"] {
   const count = (items: Item[] | null) => items ? { total: items.length, someday: items.filter(item => item.someday).length } : null;
-  const initiatives = data.lanes ? buildInitiatives(config, data) : null;
+  const initiatives = data.work ? buildInitiatives(config, data).nodes : null;
   const decisions = decisionGroups(config, data);
   return {
     // Decisions counts the cards that need you; parked cards are never hidden there.
@@ -226,31 +250,22 @@ export function classifyThread(threadId: string, row: ThreadRow | undefined): Co
   return as("idle");
 }
 
-/**
- * A decision card: labelled `decisionLabel` and in the initiative project. Without an initiative
- * project there are no decision cards, so the tab, the card detail and Reply are all off.
- */
-export const isDecision = (issue: Pick<KataIssue, "labels" | "qualified_id" | "project_name">, config: Config) =>
-  Boolean(config.decisionLabel) && Boolean(config.initiativeProject) && issue.labels.includes(config.decisionLabel)
-  && projectOf(issue) === config.initiativeProject;
+/** A decision ticket: labelled `decisionLabel`, in any project. Without the label there are none. */
+export const isDecision = (issue: Pick<KataIssue, "labels">, config: Config) =>
+  Boolean(config.decisionLabel) && issue.labels.includes(config.decisionLabel);
 
 /**
- * Decision cards by state. They are listed even when their project is excluded (they are the
- * one exception); a card with an excluded label stays hidden. Open and flagged needs you; open
- * with the flag cleared is answered; closed ones come only from the recent window.
+ * Decision tickets by the shared states, each once. They are listed even when their project is
+ * excluded; a ticket with an excluded label stays hidden. Closed ones come only from the recent window.
  */
 export function decisionGroups(config: Config, data: ViewData): DecisionGroups | null {
   if (!data.decisions) return null;
-  const cards = [...data.decisions, ...data.decisionsClosed ?? []];
-  const builder = new ItemBuilder(config, [...data.open ?? [], ...data.lanes?.flatMap(lane => lane.issues) ?? [], ...cards]);
+  const cards = [...new Map([...data.decisions, ...data.decisionsClosed ?? []].map(issue => [issue.uid ?? issue.qualified_id, issue])).values()];
+  const builder = new ItemBuilder(config, [...data.work?.issues ?? [], ...data.open ?? [], ...cards]);
   const items = cards.filter(issue => isDecision(issue, config) && !issue.labels.some(label => config.excludedLabels.includes(label)))
     .map(issue => builder.item(issue));
-  const open = items.filter(item => item.status !== "closed");
-  return {
-    needsYou: sortItems(open.filter(item => item.attention !== null)),
-    answered: sortItems(open.filter(item => item.attention === null)),
-    closed: sortItems(items.filter(item => item.status === "closed")),
-  };
+  const group = (state: Item["decision"]) => sortItems(items.filter(item => item.decision === state));
+  return { needsYou: group("needs-you"), answered: group("answered"), open: group("open"), closed: group("closed") };
 }
 
 const optionsSchema = z.array(z.object({ key: z.string().trim().min(1).max(40), label: z.string().max(500).default("") }).loose()).max(26);
@@ -366,7 +381,8 @@ export function parseDecision(issue: KataIssue, item: Item, config: Config, comm
   const round = roundOf(metadata);
   if (round === null) unreadable.push("decision.round");
   return {
-    state: item.status === "closed" ? "closed" : item.attention ? "needs-you" : "answered",
+    // The card's own states: Needs you exactly as the Decisions tab counts it; any other open card shows as answered.
+    state: item.status === "closed" ? "closed" : item.decision === "needs-you" ? "needs-you" : "answered",
     question: meta(issue, config.attentionMessageKey), options, recommendedKey, recommendation, links, round: round ?? 1,
     messageSet: Boolean(config.attentionMessageKey) && Object.hasOwn(metadata, config.attentionMessageKey),
     answered: round !== null && answerOf(comments, issue.qualified_id.slice(issue.qualified_id.indexOf("#") + 1), round) !== null, unreadable,

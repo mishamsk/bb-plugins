@@ -24,7 +24,7 @@ export function AttentionBadge({ value }: { value: string }) {
   </span>;
 }
 
-function Chip({ children, title, mono }: { children: ReactNode; title?: string; mono?: boolean }) {
+export function Chip({ children, title, mono }: { children: ReactNode; title?: string; mono?: boolean }) {
   return <span title={title} className={cx("inline-flex max-w-40 shrink-0 items-center gap-1 truncate rounded-full border border-border px-1.5 py-px text-[10.5px] leading-4 text-muted-foreground", mono && "font-mono")}>{children}</span>;
 }
 
@@ -60,8 +60,10 @@ function Context({ item, tab }: { item: Item; tab: Tab }) {
 }
 
 /** One item: priority, ref, title with its signals, owner and age. A button that opens the detail. */
-export function ItemRow({ item, tab, selected, compact, now, onOpen, depth = 0 }: {
+export function ItemRow({ item, tab, selected, compact, now, onOpen, depth = 0, extra }: {
   item: Item; tab: Tab; selected: boolean; compact: boolean; now: number; onOpen: (ref: string) => void; depth?: number;
+  /** Chips after the title, such as a delivery's state. */
+  extra?: ReactNode;
 }) {
   const flagged = item.attention !== null;
   return <li className="relative">
@@ -82,6 +84,8 @@ export function ItemRow({ item, tab, selected, compact, now, onOpen, depth = 0 }
           {item.status === "closed" ? <span className="sr-only">Closed: </span> : null}
           <span className={cx("min-w-0 text-sm text-foreground", tab === "decisions" ? "wrap-anywhere" : compact ? "truncate" : "line-clamp-2", item.status === "closed" && "line-through decoration-muted-foreground/40")}>{item.title}</span>
           {flagged ? <AttentionBadge value={item.attention!} /> : null}
+          {item.decision === "answered" && tab !== "decisions" ? <Chip title="Answered; open until its creator handles it">answered</Chip> : null}
+          {extra}
           {item.blockedBy.length > 0 ? <Chip title={`Blocked by ${item.blockedBy.map(peer => peer.ref).join(", ")}`}><Glyph name="lock" className="size-2.5" />{item.blockedBy.length}</Chip> : null}
           {item.someday && tab !== "decisions" ? <Chip>someday</Chip> : null}
           {compact ? null : <Labels labels={item.labels} />}

@@ -19,14 +19,14 @@ const logLines = (path: string) => readFileSync(path, "utf8").trim().split("\n")
 test("serves every tab, an item's detail, and the two writes through the plugin's RPC methods", async () => {
   const dir = mkdtempSync(join(tmpdir(), "kata-task-view-"));
   const kataLog = join(dir, "kata.log");
-  const kataEnv = `FAKE_KATA_AUTHOR_FILE=${join(dir, "author")}; FAKE_KATA_TOKEN_FILE=${join(dir, "token")}; FAKE_KATA_SWAP_FILE=${join(dir, "swap")}; FAKE_KATA_STATUS_HOLD_FILE=${join(dir, "status-hold")}; FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}; FAKE_KATA_CLOSED_FILE=${join(dir, "closed")}; FAKE_KATA_NEW_PROJECT_FILE=${join(dir, "new-project")}; FAKE_KATA_RECENT_MODE_FILE=${join(dir, "recent-mode")}; FAKE_KATA_WORD=mutation`;
+  const kataEnv = `FAKE_KATA_AUTHOR_FILE=${join(dir, "author")}; FAKE_KATA_TOKEN_FILE=${join(dir, "token")}; FAKE_KATA_SWAP_FILE=${join(dir, "swap")}; FAKE_KATA_STATUS_HOLD_FILE=${join(dir, "status-hold")}; FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}; FAKE_KATA_CLOSED_FILE=${join(dir, "closed")}; FAKE_KATA_NEW_PROJECT_FILE=${join(dir, "new-project")}; FAKE_KATA_RECENT_MODE_FILE=${join(dir, "recent-mode")}; FAKE_KATA_WORK_FAIL_FILE=${join(dir, "work-fail")}; FAKE_KATA_WORD=mutation`;
   const host = () => createFakePluginHost({
     pluginId: "kata-task-view",
     settings: {
       kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", kataEnv,
-      excludedProjects: "plans", excludedLabels: "scratch", initiativeProject: "plans", initiativeLabel: "initiative",
-      laneKey: "lane", initiativeLaneValues: "now,next", threadKey: "thread",
-      attentionKey: "attention", attentionValues: "needs-help,stuck", attentionMessageKey: "attention_msg", somedayKey: "someday",
+      excludedProjects: "plans", excludedLabels: "scratch", initiativeLabel: "initiative",
+      laneKey: "lane", initiativeLaneValues: "now,next", stageKey: "stage", rankKey: "rank", threadKey: "thread", targetKey: "target",
+      attentionKey: "attention", attentionValues: "needs-human,stuck", attentionMessageKey: "attention_msg", somedayKey: "someday",
       writeActor: "tester",
     },
     sdk: {
@@ -49,21 +49,40 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   const progress = await view("in-progress");
   assert.deepEqual(progress.items.map(item => [item.ref, item.owner, item.initiative?.title]), [["tools#t1", "bo", "Faster onboarding"], ["acme#a1", "ana", "Faster onboarding"]]);
 
-  // Decision cards in the excluded initiative project show only under Decisions.
+  // Decision cards in the excluded project show only under Decisions; one elsewhere is blocked on you too.
   const blocked = await view("blocked");
-  assert.deepEqual(blocked.items.map(item => [item.ref, item.attention, item.attentionMessage, item.blockedBy]), [
-    ["acme#a1", "needs-help", "Pick the rollout date", []],
-    ["acme#a2", null, null, [{ ref: "tools#t1", title: "Ship the CLI flag" }]],
+  assert.deepEqual(blocked.items.map(item => [item.ref, item.attention, item.attentionMessage, item.blockedBy, item.decision]), [
+    ["acme#a1", "needs-human", "Pick the rollout date", [], null],
+    ["acme#a2", null, null, [{ ref: "tools#t1", title: "Ship the CLI flag" }], null],
+    ["tools#d8", "needs-human", "Which lint rule?", [], "needs-you"],
   ]);
   assert.deepEqual(blocked.counts["in-progress"], { total: 2, someday: 0 });
 
+  // By initiative finds roots in every project, in lane order then rank, with the shared totals:
+  // two deliveries done (one closed in tools), two in progress, the flagged delivery and the
+  // decision as requests for you. tools#i1 has a child no read returns, so its totals are partial.
+  const lead = { threadId: "thr_one", title: "Onboarding coordinator", status: "running" };
+  const totals = { deliveries: 0, done: 0, inProgress: 0, waiting: 0, ready: 0, dropped: 0, needsYou: 0, stalled: 0, partial: false };
   const initiatives = await view("initiatives", { closed: true });
-  assert.deepEqual(initiatives.initiatives.map(node => [node.item.ref, node.lane, node.coordinator, node.counts]), [
-    ["plans#one", "now", { threadId: "thr_one", title: "Onboarding coordinator", status: "running" }, { open: 2, closed: 1 }],
-    ["plans#two", "next", null, { open: 0, closed: 0 }],
+  assert.deepEqual(initiatives.initiatives.map(node => [node.item.ref, node.lane, node.stage, node.target, node.lead, node.totals]), [
+    ["tools#i1", "now", null, null, lead, { ...totals, partial: true }],
+    ["plans#one", "now", "build", "app", lead, { ...totals, deliveries: 4, done: 2, inProgress: 2, needsYou: 2 }],
+    ["plans#two", "next", null, null, null, totals],
   ]);
-  assert.deepEqual(initiatives.initiatives[0]!.children.map(child => [child.item.ref, child.children.map(item => item.ref)]),
-    [["tools#t1", []], ["acme#a1", ["acme#a2"]], ["tools#late", []], ["acme#c1", []]]);
+  // Rows under the delivery they belong to; the decisions sit in the excluded project, so only the totals count them.
+  assert.deepEqual(initiatives.initiatives[1]!.deliveries.map(delivery => [delivery.item.ref, delivery.state, delivery.members.map(item => item.ref)]),
+    [["tools#t1", "in-progress", []], ["acme#a1", "in-progress", ["acme#a2"]], ["tools#late", "done", []], ["acme#c1", "done", []]]);
+  assert.deepEqual([initiatives.initiatives[1]!.members, initiatives.complete, initiatives.warnings], [[], true, []]);
+  // Without the closed toggle, closed deliveries leave the rows but not the totals.
+  const openOnly = await view("initiatives");
+  assert.deepEqual([openOnly.initiatives[1]!.deliveries.map(delivery => delivery.item.ref), openOnly.initiatives[1]!.totals.done], [["tools#t1", "acme#a1"], 2]);
+  // A project that cannot be read makes every total partial, never zero.
+  writeFileSync(join(dir, "work-fail"), "acme");
+  const noAcme = await view("initiatives", { refresh: true });
+  rmSync(join(dir, "work-fail"));
+  assert.deepEqual([noAcme.complete, noAcme.incomplete, noAcme.warnings], [false, ["initiatives"], ["Kata could not read acme, so every initiative's totals are partial."]]);
+  assert.deepEqual(noAcme.initiatives.map(node => [node.totals.partial, node.totals.deliveries]), [[true, 0], [true, 2], [true, 0]]);
+  await view("initiatives", { refresh: true });
 
   // Recent dates each close by the item or its close event, never by its last update, and reads
   // every page of closed items: the import closed yesterday sits below 200 older closes, and the
@@ -97,16 +116,13 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
     Date.now = wallNow;
   }
   rmSync(join(dir, "new-project"));
-  // Without a project's close log, Recent and By initiative's closed children are incomplete.
+  // Without a project's close log, Recent is incomplete.
   writeFileSync(join(dir, "recent-mode"), "audit-fail");
   const noLog = await view("recent", { refresh: true });
   assert.deepEqual([noLog.complete, noLog.incomplete, noLog.warnings], [false, ["recent"], ["Close details could not be read for acme, tools."]]);
-  assert.deepEqual((await view("initiatives", { closed: true, refresh: true })).incomplete, ["recent"]);
-  // A logged close whose parent Kata does not say leaves only By initiative's closed children incomplete.
+  // A logged close whose parent Kata does not say still counts in Recent.
   writeFileSync(join(dir, "recent-mode"), "no-links");
   assert.deepEqual([(await view("recent", { refresh: true })).complete, (await view("recent")).warnings], [true, []]);
-  const unplaced = await view("initiatives", { closed: true, refresh: true });
-  assert.deepEqual([unplaced.incomplete, unplaced.warnings], [["recent"], ["Kata did not say the parent of tools#late, so closed children may be missing."]]);
   rmSync(join(dir, "recent-mode"));
 
   const detail = await harness.behavior.callRpc("detail", { ref: "acme#a1" }) as TaskDetail;
@@ -117,7 +133,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
 
   // The page renders a read only when it has this build's shape. bb caches reads across plugin
   // updates, and By initiative crashed on a cached view from before `incomplete` existed.
-  for (const read of [initiatives, recent, noLog, unplaced]) assert.equal(currentView(read), read);
+  for (const read of [initiatives, recent, noLog, noAcme]) assert.equal(currentView(read), read);
   assert.equal(currentDetail(detail), detail);
   const { incomplete: _incomplete, complete: _complete, ...olderView } = initiatives;
   assert.equal(currentView(olderView as TaskView), undefined);
@@ -138,14 +154,14 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
     await harness.behavior.callRpc(method, { scope, actor: "tester", attentionKey: "attention", ...input }) as WriteResult;
   assert.equal((await call("comment", { ref: "acme#a1", body: "Friday it is.", requestId: "req-0001" })).status, "ok");
   const shown = (await harness.behavior.callRpc("detail", { ref: "acme#a1" }) as TaskDetail).item!;
-  assert.deepEqual([shown.revision, shown.attention], [7, "needs-help"]);
-  const resolved = await call("resolve", { ref: "acme#a1", body: "Done.", requestId: "req-0002", revision: 7, attention: "needs-help", message: "Pick the rollout date" });
+  assert.deepEqual([shown.revision, shown.attention], [7, "needs-human"]);
+  const resolved = await call("resolve", { ref: "acme#a1", body: "Done.", requestId: "req-0002", revision: 7, attention: "needs-human", message: "Pick the rollout date" });
   assert.deepEqual([resolved.status, resolved.posted, resolved.fresh], ["ok", "yes", { revision: 9, attention: null, attentionMessage: null }]);
   const isWrite = (args: string[]) => args[0] === "comment" || args.slice(0, 2).join(" ") === "meta unset";
   assert.deepEqual(logLines(kataLog).map(entry => entry.args).filter(isWrite), [
     ["comment", "acme#a1", "--body=Friday it is.", "--as=tester", "--idempotency-key", key("req-0001"), "--json"],
     ["comment", "acme#a1", "--body=Done.", "--as=tester", "--idempotency-key", key("req-0002"), "--json"],
-    ["meta", "unset", "acme#a1", "attention", "--if-match", "7", "--if-value=needs-help", "--as=tester", "--json"],
+    ["meta", "unset", "acme#a1", "attention", "--if-match", "7", "--if-value=needs-human", "--as=tester", "--json"],
     ["meta", "unset", "acme#a1", "attention_msg", "--if-match", "8", "--if-value=Pick the rollout date", "--as=tester", "--json"],
   ]);
   assert.equal((await view("blocked")).items.some(item => item.ref === "acme#a1"), false);
@@ -157,7 +173,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   // Two forced reads share a show while activity is pending. A replacement question with
   // the same flag must still stop the comment inside the write queue.
   const question = (revision: number, message: string) => writeFileSync(join(dir, "state.json"),
-    JSON.stringify({ revision, metadata: { attention: "needs-help", attention_msg: message } }));
+    JSON.stringify({ revision, metadata: { attention: "needs-human", attention_msg: message } }));
   question(7, "Ship to staging?");
   const start = logLines(kataLog).length;
   const hold = join(dir, "state.json.digest-hold");
@@ -183,7 +199,7 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   assert.deepEqual(writesSince(start), []);
   assert.equal((await call("guardedComment", { ...reviewed, revision: 8, message: "Ship to production?" })).posted, "yes");
   assert.deepEqual(writesSince(start), ["comment acme#a1 --body=Yes --as=tester"]);
-  assert.equal(state().metadata.attention, "needs-help");
+  assert.equal(state().metadata.attention, "needs-human");
 
   // A revision other than the one shown writes nothing; a conflict on clearing stops before the message.
   flag(20);
@@ -435,9 +451,9 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   await harness.behavior.setSettings({ writeActor: "tester" });
   scope = (await scopeOf())!;
 
-  await harness.behavior.setSettings({ attentionValues: "needs-help,stuck,needs-human" });
+  await harness.behavior.setSettings({ attentionValues: "needs-human,stuck,needs-human" });
   assert.equal((await harness.behavior.callRpc("replyStatus", null) as { taskWrites: boolean }).taskWrites, true);
-  await harness.behavior.setSettings({ attentionValues: "needs-help,stuck" });
+  await harness.behavior.setSettings({ attentionValues: "needs-human,stuck" });
   scope = (await scopeOf())!;
 
   // Regression: the connect-timeout retry checks the settings again before it launches.
@@ -508,8 +524,8 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply to th
     pluginId: "kata-task-view",
     settings: {
       kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", kataEnv,
-      excludedProjects: "plans", excludedLabels: "scratch", initiativeProject: "plans",
-      attentionKey: "attention", attentionValues: "needs-help,stuck", attentionMessageKey: "attention_msg", somedayKey: "someday",
+      excludedProjects: "plans", excludedLabels: "scratch",
+      attentionKey: "attention", attentionValues: "needs-human,stuck", attentionMessageKey: "attention_msg", somedayKey: "someday",
       writeActor: "tester", threadKey: "bb.thread", decisionFileHost: "host_files",
     },
     sdk: {
@@ -563,12 +579,13 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply to th
   const view = async (tab: string) => await harness.behavior.callRpc("view", { tab }) as TaskView;
   const detailOf = async (ref: string) => await harness.behavior.callRpc("detail", { ref }) as TaskDetail;
 
-  // The excluded initiative project's cards are listed by state; parked cards are not hidden,
-  // a card with an excluded label is, and only closes in the recent window show.
+  // Tickets from every project, the excluded one included, are listed by state: needs-human with
+  // no answer needs you, a recorded answer waits for the creator, a stuck ticket asks nothing of you.
+  // Parked cards are not hidden, a card with an excluded label is, and only closes in the recent window show.
   const decisions = await view("decisions");
   const refs = (items: { ref: string }[]) => items.map(item => item.ref);
-  assert.deepEqual([refs(decisions.decisions!.needsYou), refs(decisions.decisions!.answered), refs(decisions.decisions!.closed)],
-    [["plans#d1", "plans#d3"], ["plans#d2"], ["plans#d4"]]);
+  assert.deepEqual([refs(decisions.decisions!.needsYou), refs(decisions.decisions!.answered), refs(decisions.decisions!.open), refs(decisions.decisions!.closed)],
+    [["plans#d1", "tools#d8"], ["plans#d2"], ["plans#d3"], ["plans#d4"]]);
   assert.deepEqual([decisions.counts.decisions, decisions.decisions!.needsYou[0]!.initiative?.ref], [{ total: 2, someday: 0 }, "plans#one"]);
   assert.equal(currentView(decisions), decisions);
   const { decisions: _decisions, ...olderView } = decisions;
@@ -579,13 +596,13 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply to th
   const noHistory = await harness.behavior.callRpc("view", { tab: "decisions", refresh: true }) as TaskView;
   rmSync(join(dir, "closed-fail"));
   assert.deepEqual([noHistory.state, noHistory.unavailable, refs(noHistory.decisions!.needsYou), refs(noHistory.decisions!.closed)],
-    ["ok", ["decisions-closed"], ["plans#d1", "plans#d3"], []]);
+    ["ok", ["decisions-closed"], ["plans#d1", "tools#d8"], []]);
   await harness.behavior.callRpc("view", { tab: "decisions", refresh: true });
   // The open cards keep their last good copy under their own key, never the combined copy of an earlier build.
-  assert.deepEqual([Boolean(await bb.storage.kv.get("last:decisions-open:v4")), (await bb.storage.kv.get("last:decisions:v4")) ?? null], [true, null]);
+  assert.deepEqual([Boolean(await bb.storage.kv.get("last:decisions-open:v5")), (await bb.storage.kv.get("last:decisions:v5")) ?? null], [true, null]);
 
   // Mission control asks whether a reply can go out before it offers Reply.
-  assert.deepEqual(await harness.behavior.callRpc("replyStatus", null), { reply: true, taskWrites: false, directReply: true });
+  assert.deepEqual(await harness.behavior.callRpc("replyStatus", null), { reply: true, taskWrites: true, directReply: true });
 
   // The card's metadata, every field checked: links bb can open, unknown kinds as text, and a
   // file link opening on decisionFileHost. A malformed field is named and left out; a plain item has no decision.
@@ -616,7 +633,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply to th
   const reply = async (input: Record<string, unknown>) => await harness.behavior.callRpc("reply", {
     binding: await binding(),
     ref: "plans#d1", requestId: "req-reply1", scope: writer.scope, actor: writer.actor, attentionKey: writer.attentionKey,
-    revision: 4, attention: "needs-help", message: "Approve the lean plan (B)?", round: 1, body: "B\nkeep it small", ...input,
+    revision: 4, attention: "needs-human", message: "Approve the lean plan (B)?", round: 1, body: "B\nkeep it small", ...input,
   }) as WriteResult;
   const writes = () => logLines(kataLog).map(entry => entry.args).filter(args => args[0] === "comment" || args.slice(0, 2).join(" ") === "meta unset");
   const legacy = await reply({ binding: undefined });
@@ -632,7 +649,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply to th
   assert.deepEqual(writes().slice(0, 3), [
     // The ledger line the decision sweep parses, then this request's tag.
     ["comment", "plans#d1", `--body=answer r:d1.r1 · src button · req ${createHash("sha256").update("req-reply1").digest("hex").slice(0, 8)}\n> > annotated line\n>\n> private note\n>\n> B\n> keep it small`, "--as=tester", "--idempotency-key", key, "--json"],
-    ["meta", "unset", "plans#d1", "attention", "--if-match", "4", "--if-value=needs-help", "--as=tester", "--json"],
+    ["meta", "unset", "plans#d1", "attention", "--if-match", "4", "--if-value=needs-human", "--as=tester", "--json"],
     ["meta", "unset", "plans#d1", "attention_msg", "--if-match", "5", "--if-value=Approve the lean plan (B)?", "--as=tester", "--json"],
   ]);
   // Exactly one send, to the requester (Kata's author for this card), and nothing anywhere else.
@@ -642,16 +659,16 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply to th
   ]);
   assert.deepEqual(writes()[3]!.slice(0, 5), ["comment", "plans#d1", "--body=routed r:d1.r1 → thr_request1", "--as=tester", "--idempotency-key"]);
   assert.match(writes()[3]![5]!, /^bb-ktv-[0-9a-f]{40}$/);
-  // Answered: open with the flag cleared, so it moves out of Needs you.
+  // The flag is cleared, so it moves out of Needs you. Reply records no answer ID yet, so it is open, not answered.
   const after = await view("decisions");
-  assert.deepEqual([refs(after.decisions!.needsYou), refs(after.decisions!.answered)], [["plans#d3"], ["plans#d1", "plans#d2"]]);
+  assert.deepEqual([refs(after.decisions!.needsYou), refs(after.decisions!.answered), refs(after.decisions!.open)], [["tools#d8"], ["plans#d2"], ["plans#d1", "plans#d3"]]);
 
   // A failed or ambiguous send leaves the answer in Kata.
   // Independent scenarios share a fixture ref. Give each a new card UID unless reopening a card.
   let fixtureId = 0;
   const reflag = (revision: number, round = "1", extra: Record<string, unknown> = {}) => writeFileSync(join(dir, "decision.json"), JSON.stringify({
     uid: `uid-card-${++fixtureId}`, revision,
-    metadata: { "bb.thread": requester, attention: "needs-help", attention_msg: "Approve the lean plan (B)?", "decision.round": round }, ...extra,
+    metadata: { "bb.thread": requester, attention: "needs-human", attention_msg: "Approve the lean plan (B)?", "decision.round": round }, ...extra,
   }));
   // A comment key persisted in Kata even when the answer no longer appears on the card.
   reflag(9, "1", { uid: "uid-d1" });
@@ -698,7 +715,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply to th
   rmSync(join(dir, "unset-fail"));
   assert.deepEqual([stopped.status, stopped.posted, /press Reply again to finish/.test(stopped.message), answers() - answered], ["partial", "yes", true, 1]);
   const halfway = await detailOf("plans#d1");
-  assert.deepEqual([halfway.decision?.answered, halfway.item?.attention], [true, "needs-help"]);
+  assert.deepEqual([halfway.decision?.answered, halfway.item?.attention], [true, "needs-human"]);
   // A clear that fails again: still posted, still to finish, never "nothing was written".
   writeFileSync(join(dir, "unset-fail"), "attention");
   const again1 = await reply({ requestId: "req-part1", revision: 30, scope: await live() });
@@ -749,7 +766,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply to th
   let sentAt = sent.length;
   const stale = await reply({ requestId: "req-stale1", revision: 61, body: "B", scope: await live() });
   assert.deepEqual([stale.status, stale.posted, sent.length - sentAt], ["conflict", "no", 0]);
-  assert.equal((await detailOf("plans#d1")).item!.attention, "needs-help");
+  assert.equal((await detailOf("plans#d1")).item!.attention, "needs-human");
   // A chat answer and a clear that stops part way: partial, but this text is not posted, and nobody is told.
   reflag(63, "1", { comments: [{ author: "cos", body: "answer r:d1.r1 · src chat\n> A", created_at: new Date().toISOString() }] });
   writeFileSync(join(dir, "unset-fail"), "attention_msg");
@@ -880,7 +897,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply to th
   assert.deepEqual([writes().length, attempts.length], [before, sentAt]);
   await harness.behavior.setSettings({ threadKey: "bb.thread" });
   const oldScope = scope;
-  await harness.behavior.setSettings({ attentionValues: "needs-help,stuck,later" });
+  await harness.behavior.setSettings({ attentionValues: "needs-human,stuck,later" });
   scope = "";
   assert.notEqual(await live(), oldScope);
   sentAt = sent.length;
@@ -888,7 +905,7 @@ test("decision cards: the Decisions tab, the card detail, and direct Reply to th
   assert.deepEqual([recovered.status, recovered.posted, answers() - answered, sent.length - sentAt],
     ["ok", "yes", 1, 1]);
   assert.match(sent[sentAt]!.input[0]!.text, /> B\n> keep it small/);
-  await harness.behavior.setSettings({ attentionValues: "needs-help,stuck" });
+  await harness.behavior.setSettings({ attentionValues: "needs-human,stuck" });
   scope = "";
 
   // A concurrent question comment does not bump Kata's revision. A second page must

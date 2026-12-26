@@ -7,7 +7,7 @@ import { DecisionList } from "./decisions.tsx";
 import { DetailPane } from "./detail.tsx";
 import { ago, cx, useNow } from "./format.ts";
 import { Glyph } from "./icons.tsx";
-import { InitiativeTree, type ChildGap, type ChildGaps } from "./initiatives.tsx";
+import { InitiativeTree } from "./initiatives.tsx";
 import { EmptyState, ErrorBanner, IconButton, Panel, SetupCard, SkeletonRows } from "./primitives.tsx";
 import { GroupHeader, groupItems, ItemRow, useRowKeys } from "./rows.tsx";
 import { MISSION_CONTROL, pluginPanelHref } from "./links.ts";
@@ -130,7 +130,7 @@ const EMPTY: Record<Tab, { title: string; hint: string }> = {
   ready: { title: "Nothing is ready", hint: "No open, unblocked, unowned work in the shown projects." },
   "in-progress": { title: "Nobody has claimed anything", hint: "No open items with an owner." },
   blocked: { title: "Nothing is blocked", hint: "No attention flags and no open blockers." },
-  initiatives: { title: "No initiatives in these lanes", hint: "Check initiativeLaneValues and laneKey." },
+  initiatives: { title: "No initiatives in these lanes", hint: "Check initiativeLabel, laneKey and initiativeLaneValues." },
   recent: { title: "Nothing closed recently", hint: "No items closed in the recent window." },
 };
 
@@ -140,15 +140,9 @@ const EMPTY_INCOMPLETE: Record<Tab, { title: string; hint: string }> = {
   ready: { title: "No ready work found", hint: "This list was cut off or is an older copy, so some may be missing; see above." },
   "in-progress": { title: "No claimed work found", hint: "This list was cut off or is an older copy, so some may be missing; see above." },
   blocked: { title: "No blocked work found", hint: "This list was cut off or is an older copy, so some may be missing; see above." },
-  initiatives: { title: "No initiatives found", hint: "The lane list was cut off or is an older copy, so some may be missing." },
+  initiatives: { title: "No initiatives found", hint: "Some projects could not be read, were cut off or are an older copy, so some may be missing." },
   recent: { title: "No dated closes found", hint: "Some closed items could not be dated, or the list was cut off or is an older copy, so this may not be complete; see above." },
 };
-
-/** Whether the open and (when shown) recently closed reads behind the initiative children are whole. */
-function childGaps(view: TaskView, closed: boolean): ChildGaps {
-  const gap = (part: "open" | "recent"): ChildGap => view.unavailable.includes(part) ? "unavailable" : view.incomplete.includes(part) ? "incomplete" : null;
-  return { open: gap("open"), closed: closed ? gap("recent") : null, closedShown: closed, stale: view.state === "stale" };
-}
 
 function ItemList({ items, tab, grouping, selected, compact, now, onOpen }: {
   items: Item[]; tab: Tab; grouping: Grouping; selected: string | null; compact: boolean; now: number; onOpen: (ref: string) => void;
@@ -242,7 +236,11 @@ function TaskViewContent({ subPath }: PluginNavPanelProps) {
     const all = data?.initiatives ?? [];
     const shown = route.filter ? all.filter(node => node.item.ref === route.filter) : all;
     if (!hideSomeday) return shown;
-    return shown.map(node => ({ ...node, children: node.children.filter(child => !child.item.someday).map(child => ({ ...child, children: child.children.filter(item => !item.someday) })) }));
+    return shown.map(node => ({
+      ...node,
+      deliveries: node.deliveries.filter(delivery => !delivery.item.someday).map(delivery => ({ ...delivery, members: delivery.members.filter(item => !item.someday) })),
+      members: node.members.filter(item => !item.someday),
+    }));
   }, [data, route.filter, hideSomeday]);
   const counts = useMemo(() => {
     const out: Partial<Record<Tab, number | null>> = {};
@@ -256,7 +254,7 @@ function TaskViewContent({ subPath }: PluginNavPanelProps) {
   const filterTitle = route.filter ? data?.initiatives.find(node => node.item.ref === route.filter)?.item.title ?? route.filter : null;
   const compact = prefs.density === "compact";
   const setup = data?.state === "setup";
-  // Decisions shows once a view says it can work (decisionLabel and initiativeProject set), or while it is open.
+  // Decisions shows once a view says it can work (decisionLabel and attentionKey set), or while it is open.
   const tabs = useMemo(() => TABS.filter(tab => tab !== "decisions" || route.tab === "decisions" || Boolean(data?.features.decisionLabel)), [route.tab, data]);
 
   let body: ReactNode;
@@ -269,18 +267,18 @@ function TaskViewContent({ subPath }: PluginNavPanelProps) {
   } else if (!data) body = <SkeletonRows rows={8} />;
   else if (setup) {
     const own = data.missingSettings[0] !== "kataServer";
-    body = <div className="p-4"><SetupCard title={route.tab === "initiatives" && own ? "Tell By initiative where your initiatives live" : route.tab === "decisions" && own ? "Tell Decisions where your decision cards live" : "Connect the task view to Kata"} settings={data.missingSettings}>
-      {route.tab === "initiatives" ? "By initiative needs the project, lane key and lanes of your initiatives. The other tabs work without them."
-        : route.tab === "decisions" && own ? "Decision cards live in your initiative project under a label. The other tabs work without them." : "Every tab needs an explicit Kata server."}
+    body = <div className="p-4"><SetupCard title={route.tab === "initiatives" && own ? "Tell By initiative how to find your initiatives" : route.tab === "decisions" && own ? "Tell Decisions how to find your decision tickets" : "Connect the task view to Kata"} settings={data.missingSettings}>
+      {route.tab === "initiatives" ? "By initiative needs the initiative label, the lane key and the lanes to show. Initiatives can live in any Kata project. The other tabs work without them."
+        : route.tab === "decisions" && own ? "Decision tickets carry a label, in any Kata project, and the attention key flags the ones that need you. The other tabs work without them." : "Every tab needs an explicit Kata server."}
     </SetupCard></div>;
   } else if (route.tab === "initiatives") {
     const lanesCut = !data.complete;
     const [title, hint] = data.state === "error" ? ["Initiatives are unavailable", "Kata could not be read."]
-      : route.filter ? (lanesCut ? ["This initiative was not found", "The lane list was cut off or is an older copy, so it may still be in a lane."] : ["This initiative is not in the lanes", "It may have moved lanes or closed."])
+      : route.filter ? (lanesCut ? ["This initiative was not found", "Some projects could not be read, were cut off or are an older copy, so it may still be in a lane."] : ["This initiative is not in the lanes", "It may have moved lanes or closed."])
       : [(lanesCut ? EMPTY_INCOMPLETE : EMPTY).initiatives.title, (lanesCut ? EMPTY_INCOMPLETE : EMPTY).initiatives.hint];
     body = nodes.length === 0
       ? <EmptyState icon={data.state === "error" ? "warning" : "inbox"} title={title}>{hint}</EmptyState>
-      : <InitiativeTree nodes={nodes} gaps={childGaps(data, prefs.closed)} selected={route.open} compact={compact} now={now} onOpen={open} onFilter={ref => go({ tab: "initiatives", filter: ref, open: null })} missionControlHref={missionControlHref} />;
+      : <InitiativeTree nodes={nodes} selected={route.open} compact={compact} now={now} onOpen={open} onFilter={ref => go({ tab: "initiatives", filter: ref, open: null })} missionControlHref={missionControlHref} />;
   } else if (route.tab === "decisions") {
     body = data.state === "error" || !data.decisions
       ? <EmptyState icon="warning" title="Decisions are unavailable">Kata could not be read, so the decision cards are not known.</EmptyState>

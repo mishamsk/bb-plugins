@@ -2,15 +2,15 @@ Kata task view is a Tasks page in BB for the work under your initiatives: what i
 
 ## Overview
 
-The page reads task-level Kata items across your projects. Your Kata conventions (excluded projects and labels, the initiative project and lanes, attention and someday keys) are plugin settings, so the page fits your workflow. Each tab loads on its own and caches its results, and a part that cannot be read shows as unavailable, never as empty.
+The page reads task-level Kata items across your projects. Your Kata conventions (excluded projects and labels, the initiative label and lanes, attention and someday keys) are plugin settings, so the page fits your workflow. Each tab loads on its own and caches its results, and a part that cannot be read shows as unavailable, never as empty.
 
 ## Tabs
 
-- **Decisions**: decision cards waiting on you, the ones you answered that are still open, and recent closes.
+- **Decisions**: decision tickets from every project: the ones waiting on you, the answered ones still open for their creator, and recent closes.
 - **Ready**: work Kata says is ready to pick up.
 - **In progress**: claimed work, grouped by owner.
 - **Blocked**: attention flags and open blockers, with the reason.
-- **By initiative**: each initiative's children and grandchildren, progress, and its coordinating bb thread.
+- **By initiative**: initiatives from any project, with their deliveries, reviews and fixes, the totals Mission control shares (done, in progress, waiting, ready, requests for you, stalls), the lead thread and target repositories. Totals say when some work could not be read.
 - **Recent**: what closed in the last days, with reason, message and evidence kinds.
 
 Selecting an item opens its body, comments, links and recent activity.

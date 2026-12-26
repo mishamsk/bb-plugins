@@ -13,9 +13,11 @@ bb plugin config kata-task-view --json
 
 `values.attentionKey`, `values.attentionValues` (comma-separated),
 `values.attentionMessageKey`, `values.somedayKey`, `values.threadKey`,
-`values.initiativeProject`, `values.laneKey`, `values.initiativeLaneValues` and
-`values.decisionLabel` name your conventions; an empty value means that part is not set up. Use them
-with your normal Kata workflow (see the `kata-tasks` skill).
+`values.initiativeLabel`, `values.laneKey`, `values.initiativeLaneValues`,
+`values.stageKey`, `values.rankKey`, `values.targetKey`, `values.reviewLabel`,
+`values.fixLabel` and `values.decisionLabel` name your conventions; an empty
+value means that part is not set up. Use them with your normal Kata workflow
+(see the `kata-tasks` skill).
 
 ## Read a tab
 
@@ -26,17 +28,29 @@ bb plugin rpc call kata-task-view view --input-file "$TMPDIR/tab.json" --json
 
 `tab` is `decisions`, `ready`, `in-progress`, `blocked`, `initiatives` or `recent`. Add
 `"refresh":true` to read Kata again instead of the short cache, and
-`"closed":true` with `initiatives` to include children closed recently.
+`"closed":true` with `initiatives` to also list work closed recently (totals
+always count it).
 
 The result has `items` (rows with `ref`, `title`, `priority` where 0 is the
 highest, `owner`, `labels`, `attention`, `attentionMessage`, `blockedBy`,
-`parent`, `initiative`, `someday`, and `close` on recent rows) or, for
-`initiatives`, `initiatives` (each with `item`, `lane`, `coordinator`,
-`counts` and `children`), or, for `decisions`, `decisions` (`needsYou`,
-`answered` and `closed` rows). `state` is `ok`, `setup` (settings missing, listed in
+`parent`, `initiative`, `someday`, `decision` on decision tickets, and `close`
+on recent rows) or, for `initiatives`, `initiatives` (each with `item`,
+`lane`, `stage`, `lead`, `target`, `parent`, `totals`, `deliveries`, `members`
+and `nested`), or, for `decisions`, `decisions` (`needsYou`, `answered`,
+`open` and `closed` rows). `state` is `ok`, `setup` (settings missing, listed in
 `missingSettings`), `stale` (Kata was unreachable; data from `fetchedAt`) or
 `error`. `unavailable` lists parts that could not be read; an empty list then
-does not mean there is nothing.
+does not mean there is nothing. `incomplete` and `warnings` name what may be
+missing.
+
+Initiatives come from every Kata project: an initiative is the ticket labelled
+`initiativeLabel`, its lead is its `threadKey` thread (`item.owner` is the Kata
+assignee). `totals` has `deliveries`, `done`, `inProgress`, `waiting`,
+`ready`, `dropped`, `needsYou`, `stalled` and `partial`. Direct children are
+deliveries except decisions, reviews (`reviewLabel`), fixes (`fixLabel`) and
+nested initiatives; each delivery has a `state`, `owner` (its thread),
+`target` (`targetKey`) and its `members`. `partial: true` means some work could
+not be read; never read it as zero. Refs are always `project#short`.
 
 One item, with body, comments, links and recent activity:
 
@@ -47,10 +61,17 @@ bb plugin rpc call kata-task-view detail --input-file "$TMPDIR/item.json" --json
 
 ## Flag that you need the user
 
-Set the item's `attentionKey` to one of `attentionValues` and its
-`attentionMessageKey` to one short sentence saying what you need. The item then
-shows under Blocked, where the user can answer it. Clear both keys yourself
-once it is resolved another way.
+Set the item's `attentionKey` to `needs-human` and its `attentionMessageKey` to
+one short sentence saying what you need. The item then shows under Blocked and
+counts toward its initiative's requests for the user, who can answer it. Any
+other value in `attentionValues` (such as `stuck`) marks a stall, not a
+request. Clear both keys yourself once it is resolved another way.
+
+A decision ticket (labelled `decisionLabel`, in any project) shows under
+**Needs you** while it is open, flagged `needs-human` and has no
+`decision.answer_id`. With `decision.answer_id` set it is answered and waits for
+its creator, who closes it after handling the answer. The page never reads a
+state from comment text.
 
 Mission control offers **Review & resolve** for ordinary `needs-human`
 requests when Tasks supports that flag and writes are enabled. Comment
@@ -68,8 +89,8 @@ with another identity turns writes off). Writes run as that actor:
   `attentionMessageKey`, each with `--if-match` and `--if-value`, only if the
   item has not changed since the user opened it.
 
-- **Reply**, on decision cards only (items labelled `decisionLabel` in
-  `initiativeProject`) instead of Comment and Resolve: an answer comment
+- **Reply**, on decision cards only (items labelled `decisionLabel`, in any
+  project) instead of Comment and Resolve: an answer comment
   whose first line is `answer r:<short>.r<round> · src button · req <tag>`
   (the tag names the request; parse the line by its prefix), followed by
   the user's text quoted with `> `. The user can attach notes to lines of

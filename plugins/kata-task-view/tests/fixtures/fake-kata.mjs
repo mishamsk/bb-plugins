@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Fake kata for tests: prints fixture JSON chosen by its arguments. Fictional data only.
-// Projects: acme (1), tools (2), plans (3, holds initiatives), and extra (4) with the new-project file. Writes change a state file.
+// Projects: acme (1), tools (2), plans (3, holds most initiatives), and extra (4) with the new-project file. Writes change a state file.
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
@@ -65,16 +65,15 @@ const recordedActor = () => (env.FAKE_KATA_AUTHOR_FILE && existsSync(env.FAKE_KA
   || tokenActor() || args.find(arg => arg.startsWith("--as="))?.slice("--as=".length);
 const print = value => process.stdout.write(JSON.stringify({ kata_api_version: 1, ...value }));
 const flag = name => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : null; };
-const metas = args.flatMap((arg, index) => arg === "--meta" ? [args[index + 1]] : []);
 
 // The attention state of acme#a1, which the writes change.
 const statePath = env.FAKE_KATA_STATE;
 const readState = () => statePath && existsSync(statePath)
   ? JSON.parse(readFileSync(statePath, "utf8"))
-  : { revision: 7, metadata: { attention: "needs-help", attention_msg: "Pick the rollout date" } };
+  : { revision: 7, metadata: { attention: "needs-human", attention_msg: "Pick the rollout date" } };
 const writeState = state => { if (statePath) writeFileSync(statePath, JSON.stringify(state)); };
 
-// Decision cards live in plans (the initiative project, which the tests exclude). plans#d1's
+// Decision cards live in plans (which the tests exclude), and one stands alone in tools. plans#d1's
 // state is in its own file, which meta unset, comments and show on d1 use.
 const decisionPath = env.FAKE_KATA_DECISION_STATE;
 const isCard = ref => ref === "plans#d1";
@@ -82,7 +81,7 @@ const readDecision = () => decisionPath && existsSync(decisionPath) ? JSON.parse
   revision: 4,
   author: "thr_request1",
   metadata: {
-    "bb.thread": "thr_request1", attention: "needs-help", attention_msg: "Approve the lean plan (B)?", someday: "true", "decision.round": "1", "decision.recommendation": "B",
+    "bb.thread": "thr_request1", attention: "needs-human", attention_msg: "Approve the lean plan (B)?", someday: "true", "decision.round": "1", "decision.recommendation": "B",
     "decision.options": JSON.stringify([{ key: "A", label: "Keep it as is" }, { key: "B", label: "Lean plan" }, { key: "C", label: "Full plan" }]),
     "decision.links": JSON.stringify([
       { label: "Coordinator", kind: "thread", threadId: "thr_coord1" },
@@ -98,19 +97,25 @@ const writeDecision = state => { if (decisionPath) writeFileSync(decisionPath, J
 const stateFor = ref => isCard(ref) ? readDecision() : readState();
 const saveFor = (ref, state) => isCard(ref) ? writeDecision(state) : writeState(state);
 
+// Initiatives in two projects. tools#i1 shares plans#one's lead, ranks first in Now, and has a
+// child Kata counts but no read returns.
 const initiatives = [
-  issue("plans#one", { title: "Faster onboarding", labels: ["initiative"], priority: 1, metadata: { lane: "now", thread: "thr_one" }, child_counts: { open: 2, total: 3 } }),
-  issue("plans#two", { title: "Billing cleanup", labels: ["initiative"], metadata: { lane: "next" } }),
+  issue("plans#one", { title: "Faster onboarding", labels: ["initiative"], priority: 1, metadata: { lane: "now", thread: "thr_one", stage: "build", target: "app" }, child_counts: { open: 4, total: 6 } }),
+  issue("plans#two", { title: "Billing cleanup", labels: ["initiative"], metadata: { lane: "next" }, child_counts: { open: 1, total: 1 } }),
+  issue("tools#i1", { title: "Ship the plugin", labels: ["initiative"], metadata: { lane: "now", rank: "0", thread: "thr_one" }, child_counts: { open: 0, total: 1 } }),
 ];
 const decisionCards = () => {
   const card = readDecision();
   return [
     // The creator Kata recorded: the requesting thread by default, a legacy actor once the state is replaced.
     issue("plans#d1", { uid: card.uid ?? "uid-d1", author: card.author ?? "cos", title: "Decide: lean plan?", owner: "cos", labels: ["decision"], parent: { qualified_id: "plans#one", status: "open" }, metadata: card.metadata, revision: card.revision, priority: 1 }),
-    issue("plans#d2", { title: "Decide: billing provider", owner: "cos", labels: ["decision"], parent: { qualified_id: "plans#two", status: "open" }, metadata: { someday: "true", "decision.round": "2" } }),
+    // Answered: the reply is recorded, the flag cleared, and the creator has yet to handle it.
+    issue("plans#d2", { title: "Decide: billing provider", owner: "cos", labels: ["decision"], parent: { qualified_id: "plans#two", status: "open" }, metadata: { someday: "true", "decision.round": "2", "decision.answer_id": "c:fix001" } }),
     issue("plans#d3", { title: "Decide: region", owner: "cos", labels: ["decision"], parent: { qualified_id: "plans#one", status: "open" }, metadata: { attention: "stuck", attention_msg: "Which region?", "decision.options": "[not json", "decision.round": "x" } }),
     // A card hidden by an excluded label, and a plain plans item that is no card.
-    issue("plans#d9", { title: "Scratch card", labels: ["decision", "scratch"], metadata: { attention: "needs-help" } }),
+    issue("plans#d9", { title: "Scratch card", labels: ["decision", "scratch"], metadata: { attention: "needs-human" } }),
+    // A decision in another project with no initiative.
+    issue("tools#d8", { title: "Decide: lint rule", labels: ["decision"], metadata: { attention: "needs-human", attention_msg: "Which lint rule?" } }),
   ];
 };
 const open = () => {
@@ -127,9 +132,24 @@ const open = () => {
   ];
 };
 
+/** By initiative reads every issue of a project, open and closed. */
+const everything = project => [
+  ...open(), ...decisionClosed(),
+  ...project === "acme" ? closedIn().slice(0, 2) : [],
+  issue("tools#late", { title: "Late close", status: "closed", closed_reason: "done", closed_at: daysAgo(0.5), updated_at: daysAgo(0.5), parent: { qualified_id: "plans#one", status: "open" } }),
+].filter(item => item.qualified_id.startsWith(`${project}#`));
 const decisionClosed = () => [
   issue("plans#d4", { title: "Decide: name", status: "closed", labels: ["decision"], closed_reason: "done", closed_at: daysAgo(1), updated_at: daysAgo(1) }),
   issue("plans#d5", { title: "Decide: old", status: "closed", labels: ["decision"], closed_reason: "done", closed_at: daysAgo(40), updated_at: daysAgo(40) }),
+];
+const closedIn = () => [
+  issue("acme#c1", { title: "Add the flag", status: "closed", closed_reason: "done", closed_at: daysAgo(2), updated_at: daysAgo(2), parent: { qualified_id: "plans#one", status: "open" } }),
+  issue("acme#c0", { title: "Old work", status: "closed", closed_reason: "done", closed_at: daysAgo(40), updated_at: daysAgo(40) }),
+  // No close time on the item: c2 is dated by its close event, c3 by nothing.
+  issue("acme#c2", { title: "Dropped idea", status: "closed", updated_at: daysAgo(1) }),
+  issue("acme#c3", { title: "Undated close", status: "closed", updated_at: daysAgo(1) }),
+  // A close time that does not parse proves nothing, even on an item last updated long ago.
+  issue("acme#c4", { title: "Garbled close", status: "closed", closed_at: "not a time", updated_at: daysAgo(40) }),
 ];
 const words = args.slice(0, 2).join(" ");
 /**
@@ -256,19 +276,15 @@ if (words === "projects list") {
 } else if (args[0] === "list") {
   const status = flag("--status");
   const project = flag("--project");
-  if (project === "plans" && flag("--label") === "decision") {
+  if (flag("--label") === "decision") {
     if (status === "closed" && env.FAKE_KATA_DECISION_CLOSED_FAIL && existsSync(env.FAKE_KATA_DECISION_CLOSED_FAIL)) fail(1, "internal", "closed list failed");
     print({ issues: status === "closed" ? decisionClosed() : open().filter(item => item.labels.includes("decision")), complete: true });
+  } else if (status === "all") {
+    // With the work-fail file, the project it names cannot be read.
+    if (env.FAKE_KATA_WORK_FAIL_FILE && existsSync(env.FAKE_KATA_WORK_FAIL_FILE) && readFileSync(env.FAKE_KATA_WORK_FAIL_FILE, "utf8") === project) fail(1, "internal", "project query failed");
+    print({ issues: everything(project), complete: true });
   } else if (status === "closed") {
-    const closed = project === "acme"
-      ? [issue("acme#c1", { title: "Add the flag", status: "closed", closed_reason: "done", closed_at: daysAgo(2), updated_at: daysAgo(2), parent: { qualified_id: "plans#one", status: "open" } }),
-        issue("acme#c0", { title: "Old work", status: "closed", closed_reason: "done", closed_at: daysAgo(40), updated_at: daysAgo(40) }),
-        // No close time on the item: c2 is dated by its close event, c3 by nothing.
-        issue("acme#c2", { title: "Dropped idea", status: "closed", updated_at: daysAgo(1) }),
-        issue("acme#c3", { title: "Undated close", status: "closed", updated_at: daysAgo(1) }),
-        // A close time that does not parse proves nothing, even on an item last updated long ago.
-        issue("acme#c4", { title: "Garbled close", status: "closed", closed_at: "not a time", updated_at: daysAgo(40) })].slice(0, recentMode ? 2 : undefined)
-      : [];
+    const closed = project === "acme" ? closedIn().slice(0, recentMode ? 2 : undefined) : [];
     if (project === "tools") {
       // More old closes than one page (250, or the closed file's count), read with kata's cursor.
       // Row 230 is an import closed yesterday but last updated a month ago. Row 100, a recent
@@ -287,8 +303,6 @@ if (words === "projects list") {
     } else if (project === "extra") {
       print({ issues: [issue("extra#n1", { title: "New project close", status: "closed", closed_reason: "done", closed_at: daysAgo(1), updated_at: daysAgo(1) })], complete: true });
     } else print({ issues: closed, complete: true });
-  } else if (project === "plans") {
-    print({ issues: initiatives.filter(item => metas.every(meta => { const [key, value] = meta.split("="); return item.metadata[key] === value; })), complete: true });
   } else {
     print({ issues: open(), complete: true });
   }

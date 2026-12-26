@@ -17,6 +17,7 @@ export type KataSettings = {
 
 const peerSchema = z.object({
   qualified_id: z.string(),
+  uid: z.string().nullish(),
   short_id: z.string().optional(),
   project: z.string().optional(),
   status: z.string().optional(),

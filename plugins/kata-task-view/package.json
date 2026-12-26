@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-kata-task-view",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "type": "module",
   "author": "mishamsk",
   "license": "MIT",
@@ -38,11 +38,12 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test": "node --experimental-strip-types --test tests/*.test.ts ../../packages/initiative-rollup/rollup.test.ts",
     "build": "bb plugin build"
   },
   "dependencies": {
     "bb-kata-decision-card": "file:../../packages/decision-card",
+    "bb-initiative-rollup": "file:../../packages/initiative-rollup",
     "bb-provider-usage": "file:../../packages/provider-usage",
     "zod": "^4.6.6"
   },
