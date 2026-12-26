@@ -158,6 +158,7 @@ const words = args.slice(0, 2).join(" ");
  */
 const recentMode = env.FAKE_KATA_RECENT_MODE_FILE && existsSync(env.FAKE_KATA_RECENT_MODE_FILE) ? readFileSync(env.FAKE_KATA_RECENT_MODE_FILE, "utf8") : null;
 if (words === "projects list") {
+  if (env.FAKE_KATA_PROJECTS_FAIL_FILE && existsSync(env.FAKE_KATA_PROJECTS_FAIL_FILE)) fail(1, "internal", "project list failed");
   const extra = env.FAKE_KATA_NEW_PROJECT_FILE && existsSync(env.FAKE_KATA_NEW_PROJECT_FILE) ? [{ id: 4, name: "extra" }] : [];
   print({ projects: [{ id: 1, name: "acme" }, { id: 2, name: "tools" }, { id: 3, name: "plans" }, ...extra] });
 } else if (words === "audit closes") {

@@ -457,6 +457,9 @@ export default async function plugin(bb: BbPluginApi) {
       if (workValue && workValue.failed.length > 0) {
         warnings.push(`Kata could not read ${workValue.failed.join(", ")}, so every initiative's totals are partial.`);
       }
+      if (workValue?.projects.error) {
+        warnings.push("Kata's project list could not be read, so an older copy was used and every initiative's totals are partial.");
+      }
       const unplaced = initiatives?.unplaced ?? [];
       if (unplaced.length > 0) {
         warnings.push(`The parent of ${unplaced.slice(0, 5).map(entry => entry.ref).join(", ")}${unplaced.length > 5 ? ` and ${unplaced.length - 5} more` : ""} could not be read, so ${unplaced.length === 1 ? "its initiative is" : "their initiatives are"} unknown.`);
@@ -470,6 +473,7 @@ export default async function plugin(bb: BbPluginApi) {
       // A Recent read from a stale project list is as stale as that list.
       const states: Pick<Loaded<unknown>, "state" | "error" | "fetchedAt">[] = [...loaded.values()];
       if (recentValue?.projects.error) states.push({ state: "stale", error: recentValue.projects.error, fetchedAt: recentValue.projects.fetchedAt });
+      if (workValue?.projects.error) states.push({ state: "stale", error: workValue.projects.error, fetchedAt: workValue.projects.fetchedAt });
       const cut = needs.map(need => need.part).filter(part => (value<{ truncated: boolean }>(part))?.truncated);
       // Parts that may miss items: cut off by Kata, an older copy kept after a failed read (or
       // Recent read from an older project list), or Recent with closes it could not date or read,
@@ -502,7 +506,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (closedDecisions) data.decisionsClosed = closedDecisions.issues;
     if (openValue) data.open = openValue.issues;
     if (readyValue) data.ready = readyValue.issues;
-    if (workValue) data.work = { issues: workValue.issues, gaps: [...workValue.failed, ...workValue.cut] };
+    if (workValue) data.work = { issues: workValue.issues, gaps: { projects: [...workValue.failed, ...workValue.cut], projectListStale: workValue.projects.error !== null } };
     if (recentValue) data.recent = { issues: recentValue.issues, closes: new Map(recentValue.closes) };
     return data;
   }

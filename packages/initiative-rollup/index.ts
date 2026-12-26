@@ -53,10 +53,12 @@ export const HUMAN_ATTENTION = "needs-human";
 export const ANSWER_KEY = "decision.answer_id";
 export const DEFAULT_LABELS = { initiative: "initiative", decision: "decision", review: "review-round", fix: "review-fix" } as const;
 
-/** What could not be read. */
+/** What could not be read. Work can live in any project, so either gap makes every initiative's totals partial. */
 export type Gaps = {
-  /** Projects read in part or not at all. Work can live in any project, so every initiative's totals are partial. */
+  /** Projects read in part or not at all. */
   projects?: readonly string[];
+  /** The list of projects is an older copy, so a whole project may be missing. */
+  projectListStale?: boolean;
 };
 
 /**
@@ -231,7 +233,7 @@ export function rollup(records: readonly IssueRecord[], rules: Rules, gaps: Gaps
     if (parent) known.set(parent, (known.get(parent) ?? 0) + 1);
   }
   const childrenMissing = (record: IssueRecord) => (record.childCount ?? 0) > (known.get(record) ?? 0);
-  const projectGap = (gaps.projects?.length ?? 0) > 0;
+  const projectGap = (gaps.projects?.length ?? 0) > 0 || gaps.projectListStale === true;
 
   const kept = all.filter(record => !excluded(record));
   const initiatives = new Map<IssueRecord, Initiative & { scope: IssueRecord[] }>();

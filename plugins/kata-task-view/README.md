@@ -98,8 +98,8 @@ so Mission control shows the same totals:
   anywhere in the initiative) and the stalls (a delivery flagged with any other
   attention value; waiting on a dependency never counts). A nested initiative
   has its own totals and none of its work counts in the outer one.
-- **Gaps**: a project that cannot be read, or is cut off, marks every total
-  **partial**, as does a ticket whose Kata child count is higher than the
+- **Gaps**: a project that cannot be read, or is cut off, or an older copy of
+  Kata's project list marks every total **partial**, as does a ticket whose Kata child count is higher than the
   children the page could read. Work whose parent cannot be read is named in a
   warning. Unavailable work is never counted as zero. Work with no initiative
   stays on the other tabs, grouped under **No initiative**.

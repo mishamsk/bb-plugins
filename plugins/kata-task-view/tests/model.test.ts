@@ -42,8 +42,8 @@ const exampleConfig = parseConfig({
   kataServer: "https://kata.example", laneKey: "plan.lane", initiativeLaneValues: "now,next", stageKey: "plan.stage", rankKey: "plan.rank",
   threadKey: "bb.thread", targetKey: "bb.project", attentionKey: "work.attention", attentionValues: "needs-human,stuck",
 });
-const asKata = (list: typeof records): KataIssue[] => list.map(record => issueSchema.parse({
-  qualified_id: refOf(record), short_id: record.shortId, uid: record.uid, title: `Task ${record.shortId}`, status: record.status,
+const asKata = (list: typeof records, extra: Record<string, unknown> = {}): KataIssue[] => list.map(record => issueSchema.parse({
+  ...extra, qualified_id: refOf(record), short_id: record.shortId, uid: record.uid, title: `Task ${record.shortId}`, status: record.status,
   closed_reason: record.closedReason, closed_at: record.status === "closed" ? record.updatedAt : null, labels: record.labels, metadata: record.metadata,
   owner: record.owner, updated_at: record.updatedAt, child_counts: record.childCount ? { open: 0, total: record.childCount } : null,
   parent: record.parent && { qualified_id: record.parent.ref, uid: record.parent.uid, status: record.parent.status },
@@ -51,7 +51,7 @@ const asKata = (list: typeof records): KataIssue[] => list.map(record => issueSc
 }));
 
 test("the four-delivery example shows 1 of 4 done, 1 in progress, 1 waiting, 1 ready, 1 request and no stalls", () => {
-  const work = { issues: asKata(records), gaps: [] };
+  const work = { issues: asKata(records), gaps: {} };
   const { nodes: [node] } = buildInitiatives(exampleConfig, { work });
   assert.deepEqual([node!.item.ref, node!.lane, node!.stage, node!.target, node!.lead?.threadId, node!.item.owner, node!.totals],
     [root, "now", "build", "widgets", "thr_lead0001", "lead-agent", expected]);
@@ -62,13 +62,19 @@ test("the four-delivery example shows 1 of 4 done, 1 in progress, 1 waiting, 1 r
     ["home#d106", "ready", "docs", null, []],
   ]);
   assert.deepEqual(node!.members.map(item => [item.ref, item.decision]), [["home#q107", "needs-you"]]);
+  // Refs come from the qualified ref even when Kata names the project otherwise.
+  assert.deepEqual(buildInitiatives(exampleConfig, { work: { issues: asKata(records, { project_name: "Home renamed" }), gaps: {} } }).nodes[0]!.totals, expected);
+  // An excluded project's delivery stays hidden even when work under it lives in a shown project; the totals keep it.
+  const away = asKata(records.map(record => record.shortId === "f104" ? { ...record, project: "away" } : record));
+  const hidden = buildInitiatives({ ...exampleConfig, excludedProjects: ["home"] }, { work: { issues: away, gaps: {} } }).nodes[0]!;
+  assert.deepEqual([hidden.deliveries, hidden.totals], [[], expected]);
   const decisions = asKata(records.filter(record => record.labels.includes("decision")));
   assert.deepEqual([decisionGroups(exampleConfig, { decisions, work })!.needsYou.map(item => item.initiative?.ref), tabCounts(exampleConfig, { decisions, work }).decisions],
     [[root], { total: 1, someday: 0 }]);
 
   // Answering the decision records the reply and clears the flag: Needs you drops to 0 while the ticket stays open.
   const answered = asKata(records.map(record => record.shortId === "q107" ? { ...record, metadata: { "bb.thread": "thr_owner002", [ANSWER_KEY]: "c:ab12cd" } } : record));
-  const after = { decisions: answered.filter(issue => issue.labels.includes("decision")), work: { issues: answered, gaps: [] } };
+  const after = { decisions: answered.filter(issue => issue.labels.includes("decision")), work: { issues: answered, gaps: {} } };
   const groups = decisionGroups(exampleConfig, after)!;
   assert.deepEqual([groups.needsYou.length, groups.answered.map(item => [item.ref, item.status]), tabCounts(exampleConfig, after).decisions],
     [0, [["home#q107", "open"]], { total: 0, someday: 0 }]);
@@ -88,6 +94,9 @@ test("a decision card reads with every field optional, and splits by state", () 
   ];
   const groups = decisionGroups({ ...config, decisionLabel: "decision" }, { decisions: cards })!;
   assert.deepEqual([groups.needsYou, groups.answered, groups.open, groups.closed].map(items => items.map(item => item.ref)), [["plans#d1", "acme#d4"], ["plans#d2"], ["acme#d6"], ["plans#d3"]]);
+  // A card reopened and flagged again needs you, even while an older closed copy is cached.
+  const reopened = decisionGroups(config, { decisions: [cards[0]!], decisionsClosed: [{ ...cards[0]!, status: "closed", updated_at: "2026-01-01T00:00:00Z" }] })!;
+  assert.deepEqual([reopened.needsYou.map(item => item.ref), reopened.closed], [["plans#d1"], []]);
   // No options or links: only the question (none here) and a free-text recommendation; the body carries the rest.
   const [first] = groups.needsYou;
   assert.deepEqual(parseDecision(cards[0]!, first!, config), {

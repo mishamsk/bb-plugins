@@ -19,7 +19,7 @@ const logLines = (path: string) => readFileSync(path, "utf8").trim().split("\n")
 test("serves every tab, an item's detail, and the two writes through the plugin's RPC methods", async () => {
   const dir = mkdtempSync(join(tmpdir(), "kata-task-view-"));
   const kataLog = join(dir, "kata.log");
-  const kataEnv = `FAKE_KATA_AUTHOR_FILE=${join(dir, "author")}; FAKE_KATA_TOKEN_FILE=${join(dir, "token")}; FAKE_KATA_SWAP_FILE=${join(dir, "swap")}; FAKE_KATA_STATUS_HOLD_FILE=${join(dir, "status-hold")}; FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}; FAKE_KATA_CLOSED_FILE=${join(dir, "closed")}; FAKE_KATA_NEW_PROJECT_FILE=${join(dir, "new-project")}; FAKE_KATA_RECENT_MODE_FILE=${join(dir, "recent-mode")}; FAKE_KATA_WORK_FAIL_FILE=${join(dir, "work-fail")}; FAKE_KATA_WORD=mutation`;
+  const kataEnv = `FAKE_KATA_AUTHOR_FILE=${join(dir, "author")}; FAKE_KATA_TOKEN_FILE=${join(dir, "token")}; FAKE_KATA_SWAP_FILE=${join(dir, "swap")}; FAKE_KATA_STATUS_HOLD_FILE=${join(dir, "status-hold")}; FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}; FAKE_KATA_CLOSED_FILE=${join(dir, "closed")}; FAKE_KATA_NEW_PROJECT_FILE=${join(dir, "new-project")}; FAKE_KATA_RECENT_MODE_FILE=${join(dir, "recent-mode")}; FAKE_KATA_WORK_FAIL_FILE=${join(dir, "work-fail")}; FAKE_KATA_PROJECTS_FAIL_FILE=${join(dir, "projects-fail")}; FAKE_KATA_WORD=mutation`;
   const host = () => createFakePluginHost({
     pluginId: "kata-task-view",
     settings: {
@@ -83,6 +83,12 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   rmSync(join(dir, "work-fail"));
   assert.deepEqual([noAcme.complete, noAcme.incomplete, noAcme.warnings], [false, ["initiatives"], ["Kata could not read acme, so every initiative's totals are partial."]]);
   assert.deepEqual(noAcme.initiatives.map(node => [node.totals.partial, node.totals.deliveries]), [[true, 0], [true, 2], [true, 0]]);
+  // So does an older copy of the project list, used when Kata cannot list its projects.
+  writeFileSync(join(dir, "projects-fail"), "");
+  const oldList = await view("initiatives", { refresh: true });
+  rmSync(join(dir, "projects-fail"));
+  assert.deepEqual([oldList.state, oldList.complete, oldList.initiatives.map(node => node.totals.partial), oldList.warnings],
+    ["stale", false, [true, true, true], ["Kata's project list could not be read, so an older copy was used and every initiative's totals are partial."]]);
   await view("initiatives", { refresh: true });
 
   // Recent dates each close by the item or its close event, never by its last update, and reads

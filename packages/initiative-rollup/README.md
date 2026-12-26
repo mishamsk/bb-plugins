@@ -18,7 +18,8 @@ it.
   by default, see `DEFAULT_LABELS`), excluded labels, and the metadata keys for
   lane, stage, rank, thread (lead or owner), target repository and attention,
   with the attention values that count.
-- `Gaps`: projects that could not be read, or only in part.
+- `Gaps`: projects that could not be read, or only in part, and whether the
+  project list itself is an older copy.
 
 ## Rules
 
@@ -43,8 +44,8 @@ it.
   `decision.answer_id`, each issue once. A decision is `needs-you`, `answered`
   (open with `decision.answer_id`, waiting for its creator), `open` (neither) or
   `closed`. Decisions without an initiative are listed too.
-- **Gaps.** A project gap makes every initiative partial (work can live in any
-  project). An item whose Kata child count is higher than the records hold
+- **Gaps.** A project gap or an older project list makes every initiative
+  partial (work can live in any project). An item whose Kata child count is higher than the records hold
   makes its initiative partial. Items whose parent cannot be read are
   `unplaced`, not dropped.
 

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { decisionState, rollup, type IssueLink, type IssueRecord, type Rollup } from "bb-initiative-rollup/index.ts";
+import { decisionState, rollup, type Gaps, type IssueLink, type IssueRecord, type Rollup } from "bb-initiative-rollup/index.ts";
 import type { Coordinator, CoordinatorStatus, Decision, DecisionGroups, DecisionLink, InitiativeNode, Item, Tab, TaskDetail, TaskView } from "./contract.ts";
 import { projectOf, type KataCloseRow, type KataDigest, type KataIssue, type KataPeer, type KataShow } from "./kata.ts";
 import { rulesOf, type Config } from "./settings.ts";
@@ -12,8 +12,8 @@ export type Closes = Map<string, KataCloseRow>;
 export type ViewData = {
   open?: KataIssue[];
   ready?: KataIssue[];
-  /** Every issue, open and closed, in every project, with the projects that could not be read in full. */
-  work?: { issues: KataIssue[]; gaps: string[] };
+  /** Every issue, open and closed, in every project, with what could not be read. */
+  work?: { issues: KataIssue[]; gaps: Gaps };
   recent?: { issues: KataIssue[]; closes: Closes };
   threads?: Map<string, Coordinator>;
   /** bb could not be read: a linked thread missing from `threads` is unknown, not a broken link. */
@@ -40,9 +40,13 @@ const isOpenPeer = (peer: { status?: string }) => (peer.status ?? "open") !== "c
 
 const linkOf = (peer: KataPeer): IssueLink => ({ ref: peer.qualified_id, uid: peer.uid ?? null, status: peer.status ?? null });
 
-/** A Kata issue as the shared initiative rules read it. */
+/**
+ * A Kata issue as the shared initiative rules read it. Project and short ID come from the qualified
+ * ref, so the rules' refs are always the keys every lookup here uses.
+ */
 export const recordOf = (issue: KataIssue): IssueRecord => ({
-  project: projectOf(issue), shortId: issue.short_id, uid: issue.uid, status: issue.status, closedReason: issue.closed_reason,
+  project: issue.qualified_id.slice(0, issue.qualified_id.indexOf("#")), shortId: issue.qualified_id.slice(issue.qualified_id.indexOf("#") + 1),
+  uid: issue.uid, status: issue.status, closedReason: issue.closed_reason,
   labels: issue.labels, metadata: issue.metadata, owner: issue.owner,
   parent: issue.parent ? linkOf(issue.parent) : null, blockedBy: issue.blocked_by.map(linkOf),
   childCount: issue.child_counts?.total ?? null, updatedAt: issue.updated_at,
@@ -56,12 +60,12 @@ export class ItemBuilder {
   /** The shared initiative rules applied to every issue read. */
   readonly rolled: Rollup;
 
-  constructor(config: Config, known: Iterable<KataIssue>, closes: Closes = new Map(), gaps: string[] = []) {
+  constructor(config: Config, known: Iterable<KataIssue>, closes: Closes = new Map(), gaps: Gaps = {}) {
     this.config = config;
     const issues = [...known];
     for (const issue of issues) this.byRef.set(issue.qualified_id, issue);
     this.closes = closes;
-    this.rolled = rollup(issues.map(recordOf), rulesOf(config), { projects: gaps });
+    this.rolled = rollup(issues.map(recordOf), rulesOf(config), gaps);
   }
 
   title(ref: string): string | null { return this.byRef.get(ref)?.title ?? null; }
@@ -144,16 +148,15 @@ export function buildInitiatives(config: Config, data: ViewData, closed = false)
   if (!data.work) return { nodes: [], unplaced: [] };
   const builder = new ItemBuilder(config, data.work.issues, data.recent?.closes, data.work.gaps);
   const since = Date.now() - config.recentDays * 86_400_000;
-  const listed = (issue: KataIssue) => isVisible(issue, config)
-    && (issue.status !== "closed" || (closed && (issue.closed_at ? Date.parse(issue.closed_at) : NaN) >= since));
-  const rows = (refs: string[]) => sortItems(refs.map(ref => builder.issue(ref)).filter((issue): issue is KataIssue => issue !== null && listed(issue))
-    .map(issue => builder.item(issue)));
+  const current = (issue: KataIssue) => issue.status !== "closed" || (closed && (issue.closed_at ? Date.parse(issue.closed_at) : NaN) >= since);
+  const issues = (refs: string[]) => refs.map(ref => builder.issue(ref)).filter((issue): issue is KataIssue => issue !== null);
+  const rows = (refs: string[]) => sortItems(issues(refs).filter(issue => isVisible(issue, config) && current(issue)).map(issue => builder.item(issue)));
   const thread = (threadId: string | null): Coordinator | null => !threadId ? null : data.threads?.get(threadId)
     ?? { threadId, title: null, status: data.threadsUnavailable || !data.threads ? "unknown" : "missing" };
   const lane = (value: string | null) => value === null ? -1 : config.laneValues.indexOf(value);
   const peer = (ref: string) => ({ ref, title: builder.title(ref) });
   const roots = builder.rolled.initiatives.filter(initiative => initiative.open && lane(initiative.lane) >= 0)
-    .map(initiative => ({ initiative, item: builder.item(builder.issue(initiative.ref)!) }))
+    .flatMap(initiative => issues([initiative.ref]).map(issue => ({ initiative, item: builder.item(issue) })))
     .sort((a, b) => lane(a.initiative.lane) - lane(b.initiative.lane)
       || (a.initiative.rank ?? Infinity) - (b.initiative.rank ?? Infinity) || compareItems(a.item, b.item));
   const nodes = roots.map(({ initiative, item }) => ({
@@ -164,9 +167,9 @@ export function buildInitiatives(config: Config, data: ViewData, closed = false)
     target: initiative.target,
     parent: initiative.parent ? peer(initiative.parent) : null,
     totals: initiative.totals,
-    deliveries: initiative.deliveries.map(delivery => ({ delivery, members: rows(delivery.members), issue: builder.issue(delivery.ref)! }))
-      // A delivery hidden by the closed toggle still shows while work under it is listed.
-      .filter(({ issue, members }) => listed(issue) || members.length > 0)
+    deliveries: initiative.deliveries.flatMap(delivery => issues([delivery.ref]).map(issue => ({ delivery, members: rows(delivery.members), issue })))
+      // Exclusions always apply; a delivery the closed toggle hides still shows while work under it is listed.
+      .filter(({ issue, members }) => isVisible(issue, config) && (current(issue) || members.length > 0))
       .map(({ delivery, members, issue }) => ({
         item: builder.item(issue), state: delivery.state, stalled: delivery.stalled, owner: thread(delivery.thread), target: delivery.target, members,
       }))
@@ -260,7 +263,14 @@ export const isDecision = (issue: Pick<KataIssue, "labels">, config: Config) =>
  */
 export function decisionGroups(config: Config, data: ViewData): DecisionGroups | null {
   if (!data.decisions) return null;
-  const cards = [...new Map([...data.decisions, ...data.decisionsClosed ?? []].map(issue => [issue.uid ?? issue.qualified_id, issue])).values()];
+  // One card per ticket, the newest copy: open and closed cards are cached apart, so a reopened card can be in both.
+  const latest = new Map<string, KataIssue>();
+  for (const issue of [...data.decisions, ...data.decisionsClosed ?? []]) {
+    const key = issue.uid ?? issue.qualified_id;
+    const seen = latest.get(key);
+    if (!seen || time(issue.updated_at) > time(seen.updated_at)) latest.set(key, issue);
+  }
+  const cards = [...latest.values()];
   const builder = new ItemBuilder(config, [...data.work?.issues ?? [], ...data.open ?? [], ...cards]);
   const items = cards.filter(issue => isDecision(issue, config) && !issue.labels.some(label => config.excludedLabels.includes(label)))
     .map(issue => builder.item(issue));
