@@ -17,4 +17,4 @@ The [Justfile](Justfile) provides recipes for local development, installation, a
 
 [`packages/initiative-rollup`](packages/initiative-rollup) holds the initiative counting rules for the Kata task view and Mission control: roots in any Kata project, membership by parent links, delivery states, requests for you and partial totals. It is pure TypeScript, source only, linked with `file:../../packages/initiative-rollup`.
 
-[`packages/provider-usage`](packages/provider-usage) reads bb's provider-usage contract for Mission control's usage cards and the task view's decision replies and receipts. It matches machines and checks provider limits. Each plugin passes its own `zod` to this source-only package.
+[`packages/provider-usage`](packages/provider-usage) reads bb's provider-usage contract for Mission control's usage cards and for the task view, which holds a decision answer for its creator until the creator's provider limit resets. It matches machines and checks provider limits. Each plugin passes its own `zod` to this source-only package.
