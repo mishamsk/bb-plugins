@@ -571,7 +571,7 @@ test("the project page browses a checkout's files and compares two refs without 
         list: () => [{ id: "empty", name: "Empty", sources: [] },
           { id: "demo", name: "Demo", sources: [{ hostId: "server", path: "/work/demo", isDefault: true }] }],
         paths: ({ environmentId }) => ({ truncated: false,
-          paths: [{ kind: "file", path: environmentId ? "tree.txt" : "main.txt", folderPath: null }] }),
+          paths: [environmentId ? "tree.txt" : "main.txt", "src/deep/nested.txt"].map(path => ({ kind: "file", path, folderPath: null })) }),
         fileContent: () => text("private text"),
       },
       environments: { list: ({ projectId }) => projectId === "demo" ? [environment] : [] },
@@ -595,6 +595,12 @@ test("the project page browses a checkout's files and compares two refs without 
   };
   await slot.findByText("Demo");
   fireEvent.change(slot.getByLabelText("Project"), { target: { value: "demo" } });
+  // A search reveals matches in folders that were listed collapsed.
+  const nested = () => slot.container.querySelector("file-tree-container")?.shadowRoot.querySelector('[data-bb-file="src/deep/nested.txt"]');
+  await waitFor(() => assert.ok(slot.container.querySelector("file-tree-container")));
+  assert.equal(nested(), null);
+  fireEvent.change(slot.getByLabelText("Search files"), { target: { value: "nested" } });
+  await waitFor(() => assert.ok(nested()));
   // The project's own checkout works without an environment.
   await open("main.txt");
   assert.match(await comment("main.txt", "Main note"), /File · Demo · \/work\/demo · main\.txt · SHA-256 [\s\S]*Main note/);

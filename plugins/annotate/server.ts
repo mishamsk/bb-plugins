@@ -40,10 +40,10 @@ export default function plugin(bb: BbPluginApi) {
       }
 
       const [a, b] = [await commit(from), await commit(to)];
-      // Fixed prefixes and no external programs, whatever the user's git config
+      // A fixed layout and no external programs, whatever the user's git config
       // says. --relative keeps to the checkout if it is a repository subfolder.
       const diff = (...args: string[]) => git("diff", "--no-color", "--no-ext-diff", "--no-textconv",
-        "--src-prefix=a/", "--dst-prefix=b/", "--relative", ...args, a, b, "--");
+        "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", "--relative", ...args, a, b, "--");
       try {
         return { from: a, to: b, files: splitPatches(await diff("--name-status", "-z"), await diff("--patch")) };
       } catch (error) {

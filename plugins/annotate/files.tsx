@@ -60,7 +60,7 @@ function CheckoutFiles({ checkout, selected, onSelect, onRefresh }: {
   const sdk = useSdk();
   const [query, setQuery] = useState("");
   const [generation, refresh] = useState(0);
-  const [listing, setListing] = useState<{ paths: string[]; truncated?: boolean; error?: boolean }>();
+  const [listing, setListing] = useState<{ query: string; paths: string[]; truncated?: boolean; error?: boolean }>();
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -70,9 +70,9 @@ function CheckoutFiles({ checkout, selected, onSelect, onRefresh }: {
           ...checkout.route, folders: "main", includeFiles: true, includeDirectories: false,
           limit: 10_000, query: query || undefined, signal,
         });
-        if (!signal.aborted) setListing({ paths: paths.map(row => row.path), truncated });
+        if (!signal.aborted) setListing({ query, paths: paths.map(row => row.path), truncated });
       } catch {
-        if (!signal.aborted) setListing({ paths: [], error: true });
+        if (!signal.aborted) setListing({ query, paths: [], error: true });
       }
     }, query ? 200 : 0);
     return () => {
@@ -91,8 +91,9 @@ function CheckoutFiles({ checkout, selected, onSelect, onRefresh }: {
     {!listing ? <Message>Loading files…</Message> : listing.error
       ? <Warning retry={reload}>Could not load files. Check that this checkout’s machine is connected.</Warning>
       : listing.paths.length ? <div className="min-h-0 flex-1 py-1">
-          <FileTree paths={listing.paths} selectedPath={selected} onSelect={onSelect}
-            initialExpansion={query ? "open" : "closed"} />
+          {/* Start a fresh tree per search to open the folders of every match. */}
+          <FileTree key={listing.query} paths={listing.paths} selectedPath={selected} onSelect={onSelect}
+            initialExpansion={listing.query ? "open" : "closed"} />
         </div> : <Message>No files found.</Message>}
     {listing?.truncated && <p role="status" className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
       Showing {listing.paths.length.toLocaleString()} files. Search to find more.
