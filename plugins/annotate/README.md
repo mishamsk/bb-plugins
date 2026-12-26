@@ -9,7 +9,7 @@ Choose **Annotate** in the thread header or thread menu to save notes in bb. The
 3. In **Diff**, enter or pick two commits, branches or tags. Suggestions list the checkout's local branches, its latest 10 commits and **Current worktree**, the checkout's working state with uncommitted and untracked files. Annotate compares them directly, like `git diff <from> <to>`, and lists the changed files.
    - Commits are compared on the checkout's machine. When it is offline, Annotate uses the project's own checkout on the first machine that is online and names that machine in the title.
    - A ref that the checkout doesn't have is fetched once from its remote: the current branch's remote, else `origin`, else the only remote. The fetch takes no tags and changes no branch, files or index.
-   - **Current worktree** needs the checkout's own machine to be online.
+   - **Current worktree** needs the checkout's own machine to be online, and no unresolved conflicts. Untracked nested repositories are left out.
    - A comparison must be under 8 MB.
 4. Comment as in a thread review and choose **Copy to clipboard**. Files copies the open file's notes and Diff copies the whole comparison's.
 

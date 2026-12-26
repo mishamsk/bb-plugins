@@ -7,7 +7,7 @@ import { button, Editor } from "./editor";
 import { Files, type Selection } from "./files";
 import { refsContract, type Endpoint, type RefFile } from "./refs";
 import { collectReview } from "./review";
-import type { Checkout } from "./source";
+import { digest, type Checkout } from "./source";
 
 type Project = Awaited<ReturnType<PluginBrowserBbSdk["projects"]["list"]>>[number];
 type RefDiff = { from: string; to: string; files: RefFile[] };
@@ -170,8 +170,9 @@ function RefForm({ checkout, onDiff }: {
 function RefReview({ checkout, title, diff }: { checkout: Checkout; title: string; diff: RefDiff }) {
   const context = { environmentId: checkout.id };
   const { draft, entries, error } = useDraft(context, { type: "refs", from: diff.from, to: diff.to });
-  // Both commits identify the review, so each file has a single revision.
-  const files = useMemo(() => diff.files.map(file => ({ ...file, revision: diff.to })), [diff]);
+  // The working tree changes, so a file's patch identifies its revision and
+  // notes on text that has since changed move to Earlier notes.
+  const files = useMemo(() => diff.files.map(file => ({ ...file, revision: digest(file.patch) })), [diff]);
   const [selected, select] = useState<string>();
   const [browse, setBrowse] = useState(false);
   const file = files.find(item => item.path === selected) ?? files[0];

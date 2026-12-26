@@ -9,7 +9,7 @@ import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/
 import { getSingularPatch } from "@pierre/diffs";
 import { lineNote } from "./annotations.ts";
 import hostEntry from "./host.ts";
-import { splitPatches, type Endpoint, type RefFile } from "./refs.ts";
+import { splitPatches, Unmerged, type Endpoint, type RefFile } from "./refs.ts";
 import plugin from "./server.ts";
 
 type Diff = { from: string; to: string; files: RefFile[]; hostId: string; machine: string };
@@ -84,6 +84,7 @@ test("two refs become one patch per file, including renames, submodules and type
     await assert.rejects(diff(ref, "HEAD"), /is not a commit in this checkout/);
   }
   assert.throws(() => splitPatches("M\0a\0", ""), /Could not read/);
+  assert.throws(() => splitPatches(":100644 100644 1234567 0000000 U\0a\0", ""), Unmerged);
 });
 
 test("a ref only on the remote is fetched and compared, and the worktree side includes untracked files", async t => {
@@ -103,15 +104,22 @@ test("a ref only on the remote is fetched and compared, and the worktree side in
   git("checkout", "-q", "-");
   git("branch", "-qD", "topic");
   git("update-ref", "-d", "refs/remotes/origin/topic");
+  // Even a refmap into local branches must not move one.
+  git("config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/heads/*");
+  const refs = git("for-each-ref");
 
-  const fetched = await diff("HEAD", "topic");
+  const fetched = await diff("HEAD", "origin/topic");
   assert.equal(fetched.to, topic);
   assert.deepEqual(fetched.files.map(file => [file.path, file.changeKind]), [["a.txt", "modified"]]);
-  assert.equal(git("rev-parse", "origin/topic"), topic);
+  // The fetch leaves no ref behind, its private one included, and no FETCH_HEAD.
+  assert.equal(git("for-each-ref"), refs);
+  assert.throws(() => git("rev-parse", "--verify", "--quiet", "FETCH_HEAD"));
   await assert.rejects(diff("HEAD", "gone"), /“gone” is not a commit in this checkout or on origin/);
 
   writeFileSync(join(path, "a.txt"), "edited\n");
   writeFileSync(join(path, "new.txt"), "fresh\n");
+  // An untracked nested repository without commits is left out.
+  execFileSync("git", ["init", "-q", join(path, "nested")]);
   const status = git("status", "--porcelain");
   const worktree = await diff("HEAD", "worktree");
   assert.equal(worktree.to, "worktree");

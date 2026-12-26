@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
-import { hostContract, splitPatches, type Endpoint } from "./refs.ts";
+import { hostContract, splitPatches, Unmerged, type Endpoint } from "./refs.ts";
 
 // Host RPC output is capped at 8 MiB. Leave room for the rest of the reply.
 const limit = 8 * 1024 * 1024 - 64 * 1024;
@@ -57,29 +58,32 @@ function checkout(path: string, signal: AbortSignal) {
     return [upstream, "origin"].find(name => remotes.includes(name)) ?? (remotes.length === 1 ? remotes[0] : null);
   }
 
-  // Fetch one ref, with no tags, into FETCH_HEAD and its remote-tracking branch.
+  // Fetch one ref, with no tags, into a private ref of this request alone. The
+  // empty refmap keeps configured mappings from updating branches.
   async function fetch(ref: string) {
     const name = await (remote ??= findRemote());
     if (!name) throw new Refused(`“${ref}” is not a commit in this checkout, which has no remote to fetch it from.`);
     const missing = `“${ref}” is not a commit in this checkout or on ${name}.`;
     const wanted = ref.startsWith(`${name}/`) ? ref.slice(name.length + 1) : ref;
     // Only a plain branch, tag or commit name, never a refspec or an option.
-    if (wanted.startsWith("-") || !await run(["check-ref-format", "--allow-onelevel", wanted]).then(() => true, () => false)) {
+    if (/^[-+]/.test(wanted) || !await run(["check-ref-format", "--allow-onelevel", wanted]).then(() => true, () => false)) {
       throw new Refused(`“${ref}” is not a commit in this checkout.`);
     }
+    const scratch = `refs/annotate/fetch/${randomUUID()}`;
     try {
       await run(["-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--quiet", "--no-tags",
-        "--no-recurse-submodules", name, wanted]);
+        "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", name, `+${wanted}:${scratch}`]);
+      const sha = await local(scratch);
+      if (!sha) throw new Refused(missing);
+      return sha;
     } catch (error) {
       if (error instanceof Refused || signal.aborted) throw error;
       const why = reason((error as Failure).stderr);
       throw new Refused(/couldn't find remote ref/i.test(why) ? missing : `Could not fetch “${ref}” from ${name}: ${why}`);
+    } finally {
+      // The commit stays in the object store. Clean up even after an abort.
+      await git(path, ["update-ref", "-d", scratch], AbortSignal.timeout(10_000)).catch(() => {});
     }
-    for (const candidate of [ref, `refs/remotes/${name}/${wanted}`, "FETCH_HEAD"]) {
-      const sha = await local(candidate);
-      if (sha) return sha;
-    }
-    throw new Refused(missing);
   }
 
   // Each ref resolves, and is fetched, at most once per request.
@@ -97,10 +101,12 @@ function checkout(path: string, signal: AbortSignal) {
     const current = resolve(path, (await run(["rev-parse", "--git-path", "index"])).trim());
     await copyFile(current, index).catch((error: Failure) => { if (error.code !== "ENOENT") throw error; });
     const env = { GIT_INDEX_FILE: index };
-    const untracked = await run(["ls-files", "-z", "--others", "--exclude-standard"], env);
-    if (untracked) {
+    // Directories are nested repositories, which a commit cannot be compared with.
+    const untracked = (await run(["ls-files", "-z", "--others", "--exclude-standard"], env))
+      .split("\0").filter(item => item && !item.endsWith("/"));
+    if (untracked.length) {
       const list = join(dir, "untracked");
-      await writeFile(list, untracked);
+      await writeFile(list, untracked.join("\0"));
       await run(["add", "--intent-to-add", `--pathspec-from-file=${list}`, "--pathspec-file-nul"],
         { ...env, GIT_LITERAL_PATHSPECS: "1" });
     }
@@ -119,9 +125,15 @@ function checkout(path: string, signal: AbortSignal) {
       const sides = a && b ? [a, b] : a ? [a] : ["-R", b!];
       // A fixed layout and no external programs, whatever the user's git config
       // says. --relative keeps to the checkout if it is a repository subfolder.
-      const run2 = (...args: string[]) => run(["diff", "--no-color", "--no-ext-diff", "--no-textconv",
-        "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", "--relative", ...args, ...sides, "--"], env);
-      result.files = splitPatches(await run2("--name-status", "-z"), await run2("--patch"));
+      // One run gives the names, then a NUL, then the patches, all from the same state.
+      const output = await run(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short",
+        "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--raw", "-z", "--patch", ...sides, "--"], env);
+      const cut = output.indexOf("\0\0");
+      if (output && cut < 0) throw new Error("Could not read the git diff output.");
+      result.files = splitPatches(output.slice(0, cut + 1), cut < 0 ? "" : output.slice(cut + 2));
+    } catch (error) {
+      if (error instanceof Unmerged) throw new Refused("This checkout has unresolved conflicts. Resolve them, then compare with the current worktree.");
+      throw error;
     } finally {
       if (dir) await rm(dir, { recursive: true, force: true });
     }

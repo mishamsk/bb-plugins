@@ -70,8 +70,11 @@ function joinTypeChange(deletion: string, addition: string) {
     `@@ -${before.removed} +${after.added} @@`, before.lines, after.lines].join("\n");
 }
 
-// `names` is `git diff --name-status -z`, whose paths need no unquoting. `patch`
-// is the same diff in the same order. Every line of file content has a prefix,
+/** An unmerged path, during a merge or rebase with conflicts. */
+export class Unmerged extends Error {}
+
+// `names` is `git diff --raw -z` or `--name-status -z`, whose paths need no
+// unquoting. `patch` is the same diff in the same order. Every line of file content has a prefix,
 // so only a real header can follow a newline.
 export function splitPatches(names: string, patch: string): RefFile[] {
   const patches = patch ? patch.split(/\n(?=diff --git )/) : [];
@@ -79,7 +82,9 @@ export function splitPatches(names: string, patch: string): RefFile[] {
   const files: RefFile[] = [];
   let next = 0;
   for (let i = 0; fields[i];) {
-    const status = fields[i++][0];
+    // A raw entry ends with the status, as in ":100644 100644 abc def M".
+    const status = fields[i++].split(" ").at(-1)![0];
+    if (status === "U") throw new Unmerged("Unmerged path");
     if (status === "R" || status === "C") i++; // Skip the old path.
     const path = fields[i++];
     const changeKind = kinds[status];
