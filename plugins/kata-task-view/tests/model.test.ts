@@ -27,7 +27,7 @@ test("rows are filtered, sorted by priority then recency, and built into the ini
   const all = tabItems("ready", config, { ready: open, open })!;
   // plans is excluded and scratch is hidden; priority 1 before 2, the newer of two 2s first, unset last.
   assert.deepEqual(all.map(item => item.ref), ["acme#a5", "acme#a3", "acme#a1", "acme#a2"]);
-  assert.deepEqual([all[1]!.someday, all[2]!.initiative, all[3]!.initiative?.ref], [true, { ref: "plans#one", title: "plans#one" }, "plans#one"]);
+  assert.deepEqual([all[1]!.someday, all[2]!.initiative, all[3]!.initiative?.ref], [true, { ref: "plans#one", title: "plans#one", stage: null }, "plans#one"]);
 
   // Blocked: a configured attention value or an open blocker; "ok" and closed blockers do not count.
   const blocked = tabItems("blocked", config, { open })!;

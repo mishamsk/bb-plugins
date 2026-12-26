@@ -47,7 +47,8 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   assert.deepEqual(ready.features, { attention: true, someday: true, initiatives: true, writeActor: "tester", attentionKey: "attention", attentionMessageKey: "attention_msg", recentDays: 7, decisionLabel: "decision" });
 
   const progress = await view("in-progress");
-  assert.deepEqual(progress.items.map(item => [item.ref, item.owner, item.initiative?.title]), [["tools#t1", "bo", "Faster onboarding"], ["acme#a1", "ana", "Faster onboarding"]]);
+  assert.deepEqual(progress.items.map(item => [item.ref, item.owner, item.initiative]), [
+    ["tools#t1", "bo", { ref: "plans#one", title: "Faster onboarding", stage: "build" }], ["acme#a1", "ana", { ref: "plans#one", title: "Faster onboarding", stage: "build" }]]);
 
   // Decision cards in the excluded project show only under Decisions; one elsewhere is blocked on you too.
   const blocked = await view("blocked");

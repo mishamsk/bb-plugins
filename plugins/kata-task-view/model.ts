@@ -69,9 +69,9 @@ export class ItemBuilder {
   issue(ref: string): KataIssue | null { return this.byRef.get(ref) ?? null; }
 
   /** The nearest ancestor with the initiative label, in any project; null when there is none or a parent could not be read. */
-  initiativeOf(issue: KataIssue): { ref: string; title: string | null } | null {
+  initiativeOf(issue: KataIssue): Item["initiative"] {
     const ref = this.rolled.placement.get(issue.qualified_id)?.initiative ?? null;
-    return ref ? { ref, title: this.title(ref) } : null;
+    return ref ? { ref, title: this.title(ref), stage: this.rolled.initiatives.find(initiative => initiative.ref === ref)?.stage ?? null } : null;
   }
 
   item(issue: KataIssue): Item {

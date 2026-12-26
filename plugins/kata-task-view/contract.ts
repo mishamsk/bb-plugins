@@ -47,8 +47,8 @@ export const itemSchema = z.object({
   /** Blockers Kata does not report closed. */
   blockedBy: z.array(peerSchema),
   parent: peerSchema.nullable(),
-  /** The nearest ancestor with the initiative label, in any project. */
-  initiative: peerSchema.nullable(),
+  /** The nearest ancestor with the initiative label, in any project, with its stage. */
+  initiative: z.object({ ref: z.string(), title: z.string().nullable(), stage: z.string().nullable().optional() }).strict().nullable(),
   children: z.object({ open: z.number(), total: z.number() }).strict().nullable(),
   revision: z.number().nullable(),
   updatedAt: z.string().nullable(),

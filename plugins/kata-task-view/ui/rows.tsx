@@ -131,7 +131,8 @@ export function groupItems(items: Item[], grouping: Grouping): Group[] {
   const groups = new Map<string, Group>();
   for (const item of items) {
     const [key, label, hint] = grouping === "owner" ? [item.owner ?? "", item.owner ?? "Unowned", null]
-      : grouping === "initiative" ? [item.initiative?.ref ?? "", item.initiative?.title ?? item.initiative?.ref ?? "No initiative", item.initiative?.ref ?? null]
+      : grouping === "initiative" ? [item.initiative?.ref ?? "", item.initiative?.title ?? item.initiative?.ref ?? "No initiative",
+        item.initiative ? [item.initiative.ref, item.initiative.stage].filter(Boolean).join(" · ") : null]
       : [item.project, item.project, null];
     const group = groups.get(key) ?? { key, label, hint, items: [] };
     group.items.push(item);
