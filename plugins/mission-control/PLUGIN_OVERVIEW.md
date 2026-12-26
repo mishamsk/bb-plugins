@@ -7,7 +7,7 @@ The page reads your Kata initiatives and the bb threads that coordinate them. Yo
 ## Widgets
 
 - **Now and Next** show project-owned initiatives, leads, assignees and delivery progress. Expand a row for target repositories, owners, dependency waits, reviews and fixes.
-- **Needs you** groups unanswered decisions, ordinary human requests and bb prompts. Answered decisions wait for the creator separately.
+- **Needs you** groups decisions, ordinary requests and bb prompts. **Review in Tasks** opens the exact ticket for notes, replies, resolution and recovery. Prompts open their bb threads. Answered decisions wait for the creator separately.
 - **Blocked** lists explicit stalls and failed owner threads. The navigation badge counts each issue or thread once across Needs you and Blocked.
 - **Inactive threads** links to idle Now leads and delivery owners older than 48 hours by default.
 - **Counters** show ideas waiting for triage and decay candidates across projects.
@@ -17,4 +17,4 @@ The page reads your Kata initiatives and the bb threads that coordinate them. Yo
 
 ## Requirements
 
-Use BB 0.51 or later. Kata widgets need the kata CLI on the bb server machine. Disk needs the rex CLI on the bb server machine and dysk on each Rex host.
+Use BB 0.51 or later. Kata widgets need the kata CLI on the bb server machine. Install the Kata task view plugin for ticket reviews. Disk needs the rex CLI on the bb server machine and dysk on each Rex host.

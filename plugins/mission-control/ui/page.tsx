@@ -1,14 +1,11 @@
 import { experimental_useRpcQuery as useRpcQuery, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { replyStatusSchema, type ReviewEntry } from "./card.ts";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { missionSnapshotSchema, rpcContract, type MissionSnapshot } from "../contract.ts";
 import { BlockedList } from "./blocked.tsx";
-import { CardModal } from "./card-modal.tsx";
 import { NeedsYouList } from "./decisions.tsx";
 import { InactiveThreads, InitiativeRow, WorkList } from "./board.tsx";
 import { DiskPanel } from "./disk.tsx";
-import { focusBoard, focusLost } from "./focus.ts";
-import { ago, cx, tasksLinks, useNow, type TaskViewLinks } from "./format.ts";
+import { ago, cx, tasksLinks, useNow } from "./format.ts";
 import { EmptyState, ErrorBanner, IconButton, Panel, SectionLabel, SetupCard, SkeletonRows, StatTile, StatusMark } from "./primitives.tsx";
 import { PrPanel } from "./prs.tsx";
 import { LimitStrip, UsagePanel } from "./usage.tsx";
@@ -90,11 +87,11 @@ function NeedsYouTile({ snapshot }: { snapshot: MissionSnapshot }) {
   if (snapshot.state === "error") return <StatTile label="Needs you" value="Unavailable"><span>Kata could not be read</span></StatTile>;
   const partial = requestsPartial(snapshot) ? <span className="text-warning-text">Requests may be missing or out of date</span> : null;
   if (count > 0) {
-    return <StatTile label="Needs you" value={count} focusId="needs-you-tile">
+    return <StatTile label="Needs you" value={count}>
       <span>Decisions and requests for input</span>{partial}
     </StatTile>;
   }
-  return <StatTile label="Needs you" value={partial ? 0 : "None"} tone={partial ? "neutral" : "calm"} focusId="needs-you-tile">{partial ?? <span>No requests for input</span>}</StatTile>;
+  return <StatTile label="Needs you" value={partial ? 0 : "None"} tone={partial ? "neutral" : "calm"}>{partial ?? <span>No requests for input</span>}</StatTile>;
 }
 
 function Tiles({ snapshot }: { snapshot: MissionSnapshot }) {
@@ -139,30 +136,20 @@ function KataBanners({ snapshot, now }: { snapshot: MissionSnapshot; now: number
   </>;
 }
 
-/**
- * What the Kata task view offers: links to an initiative's tasks and a card's page (bb has no
- * navigation call for another plugin's panel, so these are its documented routes), whether the
- * card modal can read a card through it, and whether it says a reply can go out now (its writes
- * are on and decision cards are set up).
- */
-function useTasksLinks(): TaskViewLinks {
+/** Cross-plugin navigation uses Tasks' panel routes. Discovery only checks availability. */
+function useTasksMethods() {
   const sdk = useSdk();
   const [methods, setMethods] = useState<string[] | null>(null);
-  const [status, setStatus] = useState<{ reply: boolean; taskWrites?: boolean | undefined } | null>(null);
   useEffect(() => {
     let live = true;
     void (async () => {
       const found = await sdk.plugins.experimental_discoverRpc({ pluginId: "kata-task-view" }).catch(() => []);
       const names = found.filter(method => method.pluginId === "kata-task-view").map(method => method.method);
-      if (!live) return;
-      setMethods(names);
-      if (!names.includes("replyStatus")) return;
-      const status = await sdk.plugins.callRpc({ pluginId: "kata-task-view", method: "replyStatus", input: {}, outputSchema: replyStatusSchema }).catch(() => null);
-      if (live) setStatus(status);
+      if (live) setMethods(names);
     })();
     return () => { live = false; };
   }, [sdk]);
-  return useMemo(() => tasksLinks(methods, !!status?.reply, status?.taskWrites), [methods, status]);
+  return methods;
 }
 
 export function MissionControlPage() {
@@ -175,29 +162,7 @@ export function MissionControlPage() {
   // Ask the server to refill expired slots from its cached candidates.
   const expired = prs.data && [...prs.data.active, ...prs.data.merged].some(row => row.at < now - prs.data!.days * 86_400_000);
   useEffect(() => { if (expired) void prs.refetch(); }, [expired]);
-  const links = useTasksLinks();
-  const tasksHref = links.tasks;
-  // The card open in the modal: a copy of its board entry, so it stays open after a reply takes it off the board.
-  const [reviewing, setReviewing] = useState<ReviewEntry | null>(null);
-  const closeCard = useCallback(() => setReviewing(null), []);
-  // Called once a reply settled: Kata is read again by a read that starts now, never one already
-  // running from before the reply (`fresh`), then the board shows that read.
-  const refetchBoard = snapshot.refetch;
-  // Once that board shows, focus that the modal gave back to a card the read then removed (closed
-  // while the read ran) lands on Needs you instead of the page body.
-  const [boardRead, setBoardRead] = useState(0);
-  const boardAfterReply = useCallback(() => {
-    void rpc.call("missionSnapshot", { refresh: true, fresh: true }).catch(() => {})
-      .then(() => refetchBoard()).catch(() => {}).finally(() => { setBoardRead(count => count + 1); });
-  }, [rpc, refetchBoard]);
-  const reviewingNow = useRef(reviewing);
-  reviewingNow.current = reviewing;
-  useEffect(() => {
-    if (boardRead === 0) return;
-    // After this commit, and after the modal's own focus return (one frame after it closed).
-    const frame = requestAnimationFrame(() => { if (!reviewingNow.current && focusLost(document)) focusBoard(document, null); });
-    return () => cancelAnimationFrame(frame);
-  }, [boardRead]);
+  const methods = useTasksMethods();
   const [refreshingMachines, setRefreshingMachines] = useState<ReadonlySet<string>>(new Set());
   const refreshMachine = useCallback(async (label: string) => {
     setRefreshingMachines(current => new Set(current).add(label));
@@ -216,11 +181,10 @@ export function MissionControlPage() {
     const rank = (ref: string | null) => order.get(ref ?? "") ?? order.size;
     return [...data.decisions, ...data.requests].sort((a, b) => rank(a.initiativeRef) - rank(b.initiativeRef));
   }, [data]);
+  const links = useMemo(() => tasksLinks(methods, entries), [methods, entries]);
   const setup = data?.state === "setup";
   const incompatible = !data && outdated && !snapshot.isFetching;
-  // The modal sits beside the scrolling board, not in it, so the board behind neither scrolls nor takes focus.
-  return <div className="relative h-full">
-  <div className="@container h-full overflow-y-auto" inert={reviewing !== null}>
+  return <div className="@container h-full overflow-y-auto">
     <div className="mx-auto w-full max-w-[96rem] space-y-6 p-4 md:p-6">
       {/* Accounts at their 5-hour limit, first on the page: the usage cards themselves sit at the bottom. */}
       <LimitStrip data={usage.data} failed={Boolean(usage.error)} />
@@ -249,7 +213,7 @@ export function MissionControlPage() {
                   {!data ? <SkeletonRows rows={lane === "now" ? 4 : 1} />
                     : !data[lane].length && (data.state === "error" || data.truncated) ? <EmptyState icon="warning" title={name + " is unavailable"} />
                     : !data[lane].length ? <EmptyState icon="inbox" title={"Nothing in " + name} />
-                    : <ul className="divide-y divide-border">{data[lane].map(item => <InitiativeRow key={item.ref} item={item} now={now} tasksHref={tasksHref}
+                    : <ul className="divide-y divide-border">{data[lane].map(item => <InitiativeRow key={item.ref} item={item} now={now} tasksHref={links.tasks}
                       itemHref={links.item} readyHref={lane === "now" ? links.ready : undefined} />)}</ul>}
                 </Panel>
               </div>;
@@ -262,9 +226,9 @@ export function MissionControlPage() {
             </Panel>}
           </section>
           <section className="order-1 min-w-0 space-y-6 @min-[900px]:order-2" aria-label="Needs you and Blocked">
-            {data && entries.length > 0 ? <div tabIndex={-1} data-focus="needs-you-list" aria-label="Needs you" className="outline-none">
+            {data && entries.length > 0 ? <div aria-label="Needs you">
               <SectionLabel aside={<span className="font-mono tabular-nums">{entries.length}</span>}>Needs you</SectionLabel>
-              <NeedsYouList entries={entries} itemHref={links.item} canReply={links.reply} taskWrites={links.taskWrites} onReview={setReviewing} partial={requestsPartial(data)} />
+              <NeedsYouList entries={entries} review={links.review} partial={requestsPartial(data)} />
             </div> : null}
             {data && data.awaitingCreator.length > 0 && <div>
               <SectionLabel>Awaiting the creator</SectionLabel>
@@ -279,7 +243,7 @@ export function MissionControlPage() {
         </div>
       </> : null}
 
-      <PrPanel data={prs.data} error={Boolean(prs.error)} now={now} tasks={tasksHref} item={links.item}
+      <PrPanel data={prs.data} error={Boolean(prs.error)} now={now} tasks={links.tasks} item={links.item}
         onRetry={() => void rpc.call("prStatus", { refresh: true }).catch(() => prs.refetch())} />
 
       <div className="grid gap-6 @min-[900px]:grid-cols-5">
@@ -294,8 +258,6 @@ export function MissionControlPage() {
         </section>
       </div>
     </div>
-  </div>
-  {reviewing ? <CardModal entry={reviewing} links={links} onClose={closeCard} onReplied={boardAfterReply} /> : null}
   </div>;
 }
 

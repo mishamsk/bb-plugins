@@ -39,7 +39,8 @@ rest. The refresh button in the header reloads everything; each disk card also
 has its own refresh.
 
 Mission control reads Kata through `kata list` and `kata ready`.
-Tasks handles all writes from the review dialogs. `kataAuthToken`, `kataEnv` and `rexEnv` are secret settings: they stay on
+All reviews and replies happen in Tasks.
+`kataAuthToken`, `kataEnv` and `rexEnv` are secret settings. They stay on
 the bb server, and their values are removed from any error text the page shows
 or the plugin logs. A value shorter than 4 characters cannot be removed safely,
 so when one appears in a kata error the text is dropped and only the kind of
@@ -104,12 +105,18 @@ answer, records the outcome and closes that ticket. The delivery keeps its own
 status. For a changed question, link a new decision and close the old one as
 superseded. Comments never determine the state.
 
-**Review & reply** opens the decision in the shared review dialog, including
-notes on the description and linked documents. **Review & resolve** opens
-ordinary requests. Comment keeps the request open and confirmed Resolve clears
-attention without closing the task. The Tasks plugin handles reads and writes
-through its RPCs. Without a capable writer the dialog stays read-only.
-After submission the board reads Kata afresh.
+**Review in Tasks** opens the [exact ticket](../kata-task-view/README.md#links)
+using its project-qualified reference and immutable issue UID. Decisions open
+on the Decisions tab for notes, linked evidence, Reply and recovery. Ordinary
+requests open on Blocked. Comment leaves the request open and confirmed
+Resolve clears attention without closing the task. bb prompts still open
+their own threads.
+
+Use browser Back to return to Mission control. Refresh the board to see a
+new answer immediately. If Tasks is unavailable, install or enable the Kata
+task view plugin and reload bb. If a ticket moved or access changed, Tasks
+shows the problem and offers the new reference when known. Check project
+access and refresh the board before trying again.
 
 ## Thread activity
 

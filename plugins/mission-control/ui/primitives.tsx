@@ -24,12 +24,10 @@ export function SkeletonRows({ rows = 3 }: { rows?: number }) {
   </div>;
 }
 
-export function StatTile({ label, value, tone = "neutral", children, focusId }: {
+export function StatTile({ label, value, tone = "neutral", children }: {
   label: string; value: ReactNode; tone?: "neutral" | "critical" | "calm"; children?: ReactNode;
-  /** Lets focus land on the tile (after a dialog closes), found by `data-focus`. */
-  focusId?: string;
 }) {
-  return <section {...focusId ? { tabIndex: -1, "data-focus": focusId } : {}} className={cx("outline-none",
+  return <section className={cx(
     "flex min-h-[7.5rem] flex-col justify-between gap-3 rounded-xl border p-4 transition-colors",
     tone === "critical" ? "border-destructive/40 bg-surface-destructive" : "border-border bg-card",
   )}>

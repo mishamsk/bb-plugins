@@ -82,7 +82,7 @@ function ReadyTasks({ item, href }: { item: Initiative; href: RefLink }) {
       {item.readyPartial ? "Ready · partial" : "Ready"}
     </span>
     <ul className="min-w-0 space-y-1.5">{item.ready.map(task => {
-      const link = href?.(task.ref);
+      const link = href?.(task.ref, task.uid);
       const title = task.title || task.ref;
       return <li key={task.ref} className="wrap-anywhere" title={task.ref}>
         {link ? <a href={link} className={style}>{title}</a>
@@ -97,10 +97,12 @@ function ThreadLink({ id }: { id: string | null }) {
   return id ? <button type="button" className="font-mono hover:underline text-foreground" onClick={() => navigate.toThread(id)}>{id}</button> : <>Unassigned</>;
 }
 
-function TicketLink({ item, href }: { item: Pick<Work, "ref" | "title" | "url">; href: RefLink }) {
+function TicketLink({ item, href }: { item: Pick<Work, "ref" | "uid" | "title" | "url">; href: RefLink }) {
   const label = <><span className="font-mono text-muted-foreground">{item.ref}</span> {item.title}</>;
   const style = "text-foreground hover:underline wrap-anywhere";
-  if (href) return <a className={style} href={href(item.ref)}>{label}</a>;
+  const link = href?.(item.ref, item.uid);
+  if (link) return <a className={style} href={link}>{label}</a>;
+  if (href) return <span className="wrap-anywhere">{label}</span>;
   return item.url ? <UrlLink className={style} href={item.url}>{label}</UrlLink> : <span className={style}>{label}</span>;
 }
 

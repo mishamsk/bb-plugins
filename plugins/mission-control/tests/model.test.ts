@@ -4,7 +4,8 @@ import { issueSchema, listPageSchema, type KataIssue, type KataList } from "../k
 import { buildBoard, classifyThread, initiativeIndex, type ThreadRow } from "../model.ts";
 import { parseConfig } from "../settings.ts";
 import { parseDysk } from "../disk/dysk.ts";
-import { readState } from "../ui/format.ts";
+import { webLinks } from "bb-kata-decision-card/web.ts";
+import { readState, tasksLinks } from "../ui/format.ts";
 
 const config = parseConfig({
   initiativeLabel: "initiative", excludedLabels: "scratch",
@@ -140,24 +141,37 @@ test("never presents kept data as current while a read runs or after it failed",
     ["loading", "error", "current", "refreshing", "stale"]);
 });
 
-test("Review & reply only when the task view can read and reply; Review card when it can only read", async () => {
-  const { tasksLinks } = await import("../ui/format.ts");
-  const methods = ["view", "detail", "guardedComment", "resolve", "replyStatus"];
-  assert.equal(tasksLinks(methods, false, true).taskWrites, true);
-  assert.equal(tasksLinks(methods, true).taskWrites, false);
-  assert.equal(tasksLinks(["detail", "comment", "resolve"], true, true).taskWrites, false);
-  const can = tasksLinks(["view", "detail", "reply", "replyStatus"], true);
-  assert.deepEqual([can.read, can.reply, can.card?.("acme#c1"), can.tasks?.("acme#i1"), can.item?.("acme#t1")],
-    [true, true, "/plugins/kata-task-view/tasks/decisions/acme%23c1", "/plugins/kata-task-view/tasks/initiatives/acme%23i1", "/plugins/kata-task-view/tasks/blocked/acme%23t1"]);
-  assert.equal(can.ready?.("tools#r1"), "/plugins/kata-task-view/tasks/ready/tools%23r1");
-  // Writes off there, or an older task view without replyStatus: the modal opens read-only.
-  const off = tasksLinks(["view", "detail", "reply", "replyStatus"], false);
-  assert.deepEqual([off.read, off.reply], [true, false]);
-  // No task view: the modal shows the board's own copy; no links into Tasks.
-  const none = tasksLinks([], false);
-  assert.deepEqual([none.known, none.read, none.reply, none.card, none.tasks, none.item], [true, false, false, null, null, null]);
-  // Not asked yet: the modal waits rather than say the task view is missing.
-  assert.deepEqual([tasksLinks(null, false).known, tasksLinks(null, false).read], [false, false]);
+test("Needs you links each request to its exact ticket, even with the same short ID in two projects", () => {
+  const metadata = { attention: "needs-human" };
+  const issues = [
+    issue("acme#ask", { uid: "uid-acme", labels: ["decision"], metadata }),
+    issue("tools#ask", { uid: "uid-tools", labels: [], metadata }),
+  ];
+  const board = buildBoard({ config, fetchedAt: 1, index: initiativeIndex(config, list(issues)), threads: new Map() });
+  const entries = [...board.decisions, ...board.requests];
+  const links = tasksLinks(["view", "detail"], entries);
+  assert.deepEqual(entries.map(entry => links.review(entry).href), [
+    "/plugins/kata-task-view/tasks/decisions/acme%23ask/uid-acme",
+    "/plugins/kata-task-view/tasks/blocked/tools%23ask/uid-tools",
+  ]);
+  assert.deepEqual(board.standalone.map(item => links.item?.(item.ref, item.uid)), [null, null]);
+  assert.equal(links.tasks?.("acme#i1"), "/plugins/kata-task-view/tasks/initiatives/acme%23i1");
+  assert.equal(links.ready?.("tools#r1", "uid-ready"), "/plugins/kata-task-view/tasks/ready/tools%23r1/uid-ready");
+
+  for (const entry of entries) {
+    const missing = tasksLinks([], entries).review(entry);
+    assert.equal(missing.href, null);
+    assert.match(missing.message!, /Install or enable/);
+    const incomplete = links.review({ ...entry, uid: null });
+    assert.equal(incomplete.href, null);
+    assert.match(incomplete.message!, /Refresh/);
+  }
+  assert.equal(links.review({ ...board.decisions[0], ref: "ask" }).href, null);
+});
+
+test("plain questions and task titles link only web URLs, including fragments and balanced parentheses", () => {
+  const text = "Check https://example.org/#answers → see (http://example.test/a(b)). <b>javascript:alert(1)</b> https://.";
+  assert.deepEqual([...webLinks(text)].map(link => link.href), ["https://example.org/#answers", "http://example.test/a(b)"]);
 });
 
 test("lists accounts at their 5-hour limit until the window resets", async () => {

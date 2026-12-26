@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { UsageAccount } from "../contract.ts";
+import type { BlockedEntry, DecisionEntry, UsageAccount } from "../contract.ts";
 
 /** Re-render every `intervalMs` so relative times stay current. */
 export function useNow(intervalMs = 30_000): number {
@@ -58,29 +58,34 @@ export function readState({ hasData, error, isLoading, isFetching }: { hasData: 
   return error ? "stale" : "current";
 }
 
-/** A link into the Kata task view for one ref; null when there is none to offer. */
-export type RefLink = ((ref: string) => string) | null;
+export type RefLink = ((ref: string, uid?: string | null) => string | null) | null;
+export type RequestEntry = DecisionEntry | BlockedEntry;
 
-/**
- * What the Kata task view offers this page, from the methods it publishes and whether it says it
- * can reply now; `methods` is null until it was asked. `known`: it was asked. `read`: the card
- * modal can read the whole card through its `detail`. `reply`: the modal can also answer it,
- * through its `reply`. `card`: the card's page in the task view. `item`: any Kata item's detail
- * there, on its Blocked tab.
- */
-export type TaskViewLinks = { known: boolean; tasks: RefLink; ready: RefLink; card: RefLink; item: RefLink; read: boolean; reply: boolean; taskWrites: boolean };
-export function tasksLinks(found: readonly string[] | null, canReply: boolean, taskWrites = false): TaskViewLinks {
-  const methods = found ?? [];
-  const read = methods.includes("detail");
+const requestRef = (entry: RequestEntry) => "ref" in entry ? entry.ref : entry.itemRef;
+const tasksPath = "/plugins/kata-task-view/tasks";
+const itemPath = (tab: string, ref: string, uid?: string | null) =>
+  `${tasksPath}/${tab}/${encodeURIComponent(ref)}${uid ? "/" + encodeURIComponent(uid) : ""}`;
+
+/** Needs you owns the single review link. Other lists still show the ticket as context. */
+export function tasksLinks(methods: readonly string[] | null, entries: readonly RequestEntry[]) {
+  const available = methods?.includes("view") && methods.includes("detail");
+  const requests = new Set(entries.map(requestRef));
+  const review = (entry: RequestEntry) => {
+    const ref = requestRef(entry);
+    if (!ref || !/^[A-Za-z0-9][\w.-]*#[A-Za-z0-9]+$/.test(ref) || !entry.uid || !/^[A-Za-z0-9-]{1,64}$/.test(entry.uid)) {
+      return { href: null, message: "Cannot identify this ticket. Refresh Mission control to check its reference and UID." };
+    }
+    if (!available) return { href: null, message: methods
+      ? "Tasks is unavailable. Install or enable the Kata task view plugin, then reload bb."
+      : "Checking for Tasks…" };
+    return { href: itemPath("ref" in entry ? "decisions" : "blocked", ref, entry.uid), message: null };
+  };
   return {
-    known: found !== null,
-    tasks: methods.includes("view") ? ref => `/plugins/kata-task-view/tasks/initiatives/${encodeURIComponent(ref)}` : null,
-    ready: methods.includes("view") ? ref => `/plugins/kata-task-view/tasks/ready/${encodeURIComponent(ref)}` : null,
-    card: methods.includes("view") ? ref => `/plugins/kata-task-view/tasks/decisions/${encodeURIComponent(ref)}` : null,
-    item: methods.includes("view") ? ref => `/plugins/kata-task-view/tasks/blocked/${encodeURIComponent(ref)}` : null,
-    read,
-    taskWrites: read && taskWrites && methods.includes("guardedComment") && methods.includes("resolve"),
-    reply: read && canReply && methods.includes("reply"),
+    review,
+    tasks: available ? (ref: string) => itemPath("initiatives", ref) : null,
+    ready: available ? (ref: string, uid?: string | null) => itemPath("ready", ref, uid) : null,
+    card: available ? (ref: string, uid?: string | null) => itemPath("decisions", ref, uid) : null,
+    item: available ? (ref: string, uid?: string | null) => requests.has(ref) ? null : itemPath("blocked", ref, uid) : null,
   };
 }
 

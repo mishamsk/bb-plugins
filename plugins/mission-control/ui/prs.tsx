@@ -19,7 +19,9 @@ const setupHints: Record<NonNullable<PrStatus["setup"]>, string> = {
 function KataLink({ item, href, title }: { item: PrRow["issues"][number]["item"]; href: RefLink; title?: boolean }) {
   const label = title && item.title || item.ref;
   const style = "underline decoration-muted-foreground/40 underline-offset-2 hover:text-foreground";
-  if (href) return <a className={style} href={href(item.ref)}>{label}</a>;
+  const link = href?.(item.ref);
+  if (link) return <a className={style} href={link}>{label}</a>;
+  if (href) return <span>{label}</span>;
   return item.url ? <UrlLink className={style} href={item.url}>{label}</UrlLink> : <span>{label}</span>;
 }
 

@@ -3,8 +3,8 @@ name: mission-control
 description: Read project initiatives, delivery progress, owner activity, human requests and linked PRs on the Mission control board in bb.
 ---
 
-Mission control reads Kata, GitHub and bb. Tasks handles writes from the
-review dialogs. Check the plugin's conventions before interpreting a board.
+Mission control reads Kata, GitHub and bb. Tasks handles ticket reviews
+and writes. Check the plugin's conventions before interpreting a board.
 Use the kata-tasks skill for authorized ticket operations.
 
 ```sh
@@ -54,9 +54,16 @@ refresh, pass a file containing `{"refresh":true}` with `--input-file`.
   the decision alone. A changed question gets a new linked decision.
   Close the old decision as superseded. Never infer state from comments.
 - `decisions` holds pending decisions. `requests` holds ordinary requests
-  and pending bb interactions. Review & reply and Review & resolve use
-  Tasks. Resolving an ordinary request clears attention and leaves the
-  task open.
+  and pending bb interactions. **Review in Tasks** uses the ticket's
+  project-qualified `ref` (ordinary requests use `itemRef`) and `uid`.
+  Use the Decisions tab for decisions and Blocked for ordinary requests.
+  Tasks owns notes, replies and recovery. Comment leaves an ordinary
+  request open. Resolve clears attention and leaves the task open.
+  A bb interaction opens its thread.
+- If Tasks is unavailable, enable the Kata task view plugin and reload bb.
+  For a missing or inaccessible ticket, verify access and the current
+  qualified reference by UID. Never substitute a matching short ID.
+  Use browser Back to return to the board and refresh for current counts.
 - `blocked` and `other` hold stalls and failed owner threads. The badge
   adds `summary.needsYou` and `summary.blocked` once per issue or thread.
 

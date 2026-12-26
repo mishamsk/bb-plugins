@@ -27,7 +27,7 @@ export const hillSchema = z.object({
 }).strict();
 
 const ticketSchema = z.object({
-  ref: z.string(), title: z.string(), url: z.string().nullable(),
+  ref: z.string(), uid: z.string().nullable(), title: z.string(), url: z.string().nullable(),
 }).strict();
 
 const workSchema = ticketSchema.extend({
@@ -83,6 +83,7 @@ export const blockedEntrySchema = z.object({
   signal: z.string(),
   reason: z.string(),
   itemRef: z.string().nullable(),
+  uid: z.string().nullable(),
   itemTitle: z.string().nullable(),
   itemUrl: z.string().nullable(),
   initiativeRef: z.string().nullable(),
@@ -93,15 +94,12 @@ export const blockedEntrySchema = z.object({
 export type BlockedEntry = z.infer<typeof blockedEntrySchema>;
 
 /** Open unanswered decision flagged needs-human. */
-export const decisionEntrySchema = z.object({
+export const decisionEntrySchema = ticketSchema.extend({
   id: z.string(),
-  ref: z.string(),
-  title: z.string(),
   /** The attention message: the one-line question. */
   question: z.string().nullable(),
   /** The attention value that flags it. */
   attention: z.string(),
-  url: z.string().nullable(),
   initiativeRef: z.string().nullable(),
   initiativeTitle: z.string().nullable(),
   lane: z.enum(["now", "next"]).nullable(),
@@ -238,17 +236,10 @@ export type PrStatus = z.infer<typeof prStatusSchema>;
 /** `null` (what `bb plugin rpc call` sends without an input file) reads the cache. */
 const refreshInput = z.object({ refresh: z.boolean().default(false) }).strict().nullable().transform(value => value ?? { refresh: false });
 
-/**
- * The board's input. `fresh` (with `refresh`): a read that starts after any read already in
- * flight instead of joining it, so it sees what changed before it was asked, such as a reply.
- */
-const snapshotInput = z.object({ refresh: z.boolean().default(false), fresh: z.boolean().default(false) }).strict().nullable()
-  .transform(value => value ?? { refresh: false, fresh: false });
-
 export const rpcContract = defineRpcContract({
   missionSnapshot: {
     experimental_description: "Kata initiatives in Now and Next with delivery progress, owners, requests and stalls.",
-    input: snapshotInput,
+    input: refreshInput,
     output: missionSnapshotSchema,
     tags: () => [tags.snapshot],
   },

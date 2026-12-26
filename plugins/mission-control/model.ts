@@ -168,7 +168,7 @@ const recordOf = (issue: KataIssue): IssueRecord => ({
   owner: issue.owner ?? null, parent: issue.parent ? linkOf(issue.parent) : null, blockedBy: issue.blocked_by.map(linkOf),
   childCount: issue.child_counts?.total, updatedAt: issue.updated_at,
 });
-const ticket = (issue: KataIssue) => ({ ref: issue.qualified_id, title: issue.title, url: issue.web_url });
+const ticket = (issue: KataIssue) => ({ ref: issue.qualified_id, uid: issue.uid ?? null, title: issue.title, url: issue.web_url });
 type Lane = "now" | "next";
 type Owner = { ref: string; role: MissionSnapshot["inactive"][number]["role"] };
 
@@ -324,7 +324,7 @@ export function buildBoard(input: BoardInput) {
     const entries = human.has(ref) ? requests : context.initiativeRef ? blocked : other;
     entries.push({
       id: `kata:${ref}`, source: "kata", signal, reason: message ?? `Marked ${signal}.`,
-      itemRef: ref, itemTitle: issue.title, itemUrl: issue.web_url, threadId: null, ...context,
+      itemRef: ref, uid: issue.uid ?? null, itemTitle: issue.title, itemUrl: issue.web_url, threadId: null, ...context,
     });
   }
   const previews = readyByInitiative(input);
@@ -363,7 +363,7 @@ export function buildBoard(input: BoardInput) {
     seenThreads.add(id);
     (failure ? blocked : requests).push({
       id: `bb:${id}`, source: "bb", signal: failure ? "failed" : "waiting for input", reason,
-      itemRef: null, itemTitle: null, itemUrl: null, threadId: id, ...group(ref),
+      itemRef: null, uid: null, itemTitle: null, itemUrl: null, threadId: id, ...group(ref),
     });
   };
   if (!input.threadsUnavailable) {

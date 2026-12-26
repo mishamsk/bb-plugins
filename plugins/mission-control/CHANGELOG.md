@@ -4,6 +4,10 @@
 
 **Upgrade note**
 
+- Use Kata task view 0.10.0 for reviews. Mission control now links to the
+  exact ticket in Tasks by project and UID. The review dialog, its document
+  viewer and the `fresh` option on `missionSnapshot` are gone. Use
+  `refresh: true` to update the board after returning.
 - Remove `project`. The board reads all accessible Kata projects.
 - Add `targetKey` (`bb.project`), `reviewLabel` (`review-round`) and
   `fixLabel` (`review-fix`). The defaults work for the standard fields.
