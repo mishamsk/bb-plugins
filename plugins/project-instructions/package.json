@@ -1,0 +1,52 @@
+{
+  "name": "bb-plugin-project-instructions",
+  "version": "0.1.0",
+  "type": "module",
+  "author": "mishamsk",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mishamsk/bb-plugins.git",
+    "directory": "plugins/project-instructions"
+  },
+  "keywords": [
+    "bb-plugin",
+    "instructions"
+  ],
+  "engines": {
+    "bb": ">=0.52.0",
+    "bbPluginSdk": ">=0.6.255 <0.7"
+  },
+  "bb": {
+    "name": "Project instructions",
+    "description": "Give agents extra instructions per project, in every session on every machine, without committing them to Git.",
+    "branding": {
+      "icon": "EditFile"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "bbMarketplace": {
+    "category": "utilities"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "build": "bb plugin build"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "better-sqlite3": "^13.0.3",
+    "cron-parser": "^5.5.0",
+    "hono": "^4.11.9",
+    "tsx": "^4.23.16",
+    "typescript": "^5.7.0"
+  }
+}
