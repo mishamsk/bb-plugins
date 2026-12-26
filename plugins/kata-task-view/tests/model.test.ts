@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { ANSWER_KEY, refOf } from "bb-initiative-rollup/index.ts";
 import { expected, records, root } from "bb-initiative-rollup/fixtures/four-deliveries.ts";
 import { issueSchema, type KataIssue } from "../kata.ts";
-import { answerComment, answerOf, buildInitiatives, decisionGroups, isDecision, parseDecision, roundOf, tabCounts, tabItems } from "../model.ts";
+import { buildInitiatives, decisionGroups, isDecision, parseDecision, tabCounts, tabItems } from "../model.ts";
+import { parseRoute, routePath } from "../ui/state.ts";
 import { parseConfig } from "../settings.ts";
 
 const config = parseConfig({
@@ -100,29 +101,32 @@ test("a decision card reads with every field optional, and splits by state", () 
   // No options or links: only the question (none here) and a free-text recommendation; the body carries the rest.
   const [first] = groups.needsYou;
   assert.deepEqual(parseDecision(cards[0]!, first!, config), {
-    state: "needs-you", question: null, options: [], recommendedKey: null, recommendation: "Ship it, then measure", links: [], round: 1, answered: false, messageSet: false, unreadable: [],
+    state: "needs-you", question: null, options: [], recommendedKey: null, recommendation: "Ship it, then measure", links: [], unreadable: [], answer: null,
   });
-  assert.equal(answerComment("d1", 2, "B\n\nbut later  "), "answer r:d1.r2 · src button\n> B\n>\n> but later");
-  // The request's tag follows the prefix the decision sweep parses.
-  assert.equal(answerComment("d1", 2, "B", "0a1b2c3d"), "answer r:d1.r2 · src button · req 0a1b2c3d\n> B");
+  // An unflagged open card with no answer is open, never answered.
+  const [stuck] = groups.open;
+  assert.equal(parseDecision(cards[4]!, stuck!, config).state, "open");
 
   // Without a decision label there are no decision cards at all.
   const noLabel = { ...config, decisionLabel: "" };
   assert.equal(isDecision(cards[0]!, noLabel), false);
   assert.deepEqual(decisionGroups(noLabel, { decisions: cards }), { needsYou: [], answered: [], open: [], closed: [] });
 
-  // Only an absent round is round 1; a blank or malformed one is unreadable.
-  assert.deepEqual([roundOf({}), roundOf({ "decision.round": "2" }), roundOf({ "decision.round": " " }), roundOf({ "decision.round": "x" })], [1, 2, null, null]);
-
-  // An answer for the round from any source counts; round 1 never matches round 10.
-  const comments = [{ body: "answer r:d1.r10 · src chat\n> A" }, { body: "note" }];
-  assert.equal(answerOf(comments, "d1", 1), null);
-  assert.equal(answerOf(comments, "d1", 10), comments[0]);
+  // The answer is the comment whose UID `decision.answer_id` names, whatever any comment says.
+  const comments = [{ uid: "cmt-a", author: "cos", body: "answer r:d2.r1 · src chat\n> A" }, { uid: "c:ab12cd", author: "tester", body: "B", created_at: "2026-01-03T00:00:00Z" }];
+  const [answered] = groups.answered;
+  assert.deepEqual(parseDecision(cards[1]!, answered!, config, comments).answer, { id: "c:ab12cd", author: "tester", body: "B", at: "2026-01-03T00:00:00Z" });
+  assert.deepEqual(parseDecision(cards[1]!, answered!, config, []).answer, { id: "c:ab12cd", author: null, body: null, at: null });
   const linked = issue("plans#d6", { labels: ["decision"], metadata: {
-    attention: "needs-human", "decision.round": "2",
-    "decision.links": JSON.stringify([{ kind: "file", path: "/work/a.md", hostId: "host_elsewhere" }]),
+    attention: "needs-human", "decision.links": JSON.stringify([{ kind: "file", path: "/work/a.md", hostId: "host_elsewhere" }]),
   } });
-  const parsed = parseDecision(linked, first!, { ...config, decisionFileHost: "host_files" }, [{ body: "answer r:d6.r2 · src chat\n> B" }]);
   // A file link opens on the configured host only, never on one the card names.
-  assert.deepEqual([parsed.round, parsed.answered, parsed.links], [2, true, [{ kind: "file", label: "/work/a.md", path: "/work/a.md", hostId: "host_files" }]]);
+  assert.deepEqual(parseDecision(linked, first!, { ...config, decisionFileHost: "host_files" }).links, [{ kind: "file", label: "/work/a.md", path: "/work/a.md", hostId: "host_files" }]);
+});
+
+test("a link opens one exact item: a project-qualified ref, and its UID when the link names one", () => {
+  assert.deepEqual(parseRoute("decisions/plans%23d1/uid-d1"), { tab: "decisions", filter: null, open: "plans#d1", uid: "uid-d1" });
+  assert.deepEqual(parseRoute("decisions/plans%23d1"), { tab: "decisions", filter: null, open: "plans#d1", uid: null });
+  assert.deepEqual(parseRoute("initiatives/all/tools%23d8/uid-d8"), { tab: "initiatives", filter: null, open: "tools#d8", uid: "uid-d8" });
+  for (const route of ["decisions/plans#d1/uid-d1", "initiatives/plans#one/acme#a1", "ready"]) assert.equal(routePath(parseRoute(route)), route);
 });

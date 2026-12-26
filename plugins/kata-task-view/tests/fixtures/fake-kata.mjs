@@ -212,6 +212,14 @@ if (words === "projects list") {
   // kata's wording when a connect-phase timeout may still have delivered the mutation.
   if (env.FAKE_KATA_MAYBE_FILE && existsSync(env.FAKE_KATA_MAYBE_FILE)) fail(7, "daemon_unavailable", "kata timed out while connecting to the daemon; mutation result may be unknown");
   print({ issue: { revision: state.revision }, event: { actor: recordedActor() }, changed: true });
+} else if (words === "meta set") {
+  // Only a decision's answer is set: at the revision given, which it bumps. With the set fail file, it conflicts.
+  const state = stateFor(args[2]);
+  if ((env.FAKE_KATA_SET_FAIL_FILE && existsSync(env.FAKE_KATA_SET_FAIL_FILE)) || Number(flag("--if-match")) !== state.revision) fail(5, "conflict", `revision mismatch on ${args[2]}`);
+  state.metadata[args[3]] = args[4];
+  state.revision += 1;
+  saveFor(args[2], state);
+  print({ issue: { revision: state.revision }, event: { actor: recordedActor() }, changed: true });
 } else if (args[0] === "comment") {
   // Indistinguishable to the caller from a lost response after commit.
   if (env.FAKE_KATA_COMMENT_LOST_FILE && existsSync(env.FAKE_KATA_COMMENT_LOST_FILE)
@@ -232,16 +240,18 @@ if (words === "projects list") {
   const body = args.find(arg => arg.startsWith("--body="))?.slice("--body=".length);
   const state = readState();
   const receipts = state.receipts ?? {};
-  if (key in receipts && receipts[key] !== body) fail(5, "idempotency_mismatch", "idempotency key was used with a different request");
-  writeState({ ...state, receipts: { ...receipts, [key]: body } });
+  if (key in receipts && receipts[key].body !== body) fail(5, "idempotency_mismatch", "idempotency key was used with a different request");
+  // A replay under the same key returns the original comment and its UID.
+  const uid = receipts[key]?.uid ?? `cmt${String(Object.keys(receipts).length + 1).padStart(3, "0")}`;
+  writeState({ ...state, receipts: { ...receipts, [key]: { body, uid } } });
   // A decision card keeps its comments, so show lists an answer posted earlier (once per key).
   if (isCard(args[1]) && !(key in receipts)) {
     const card = readDecision();
-    writeDecision({ ...card, comments: [...card.comments ?? [], { author: recordedActor() ?? "tester", body, created_at: new Date().toISOString() }] });
+    writeDecision({ ...card, comments: [...card.comments ?? [], { uid, author: recordedActor() ?? "tester", body, created_at: new Date().toISOString() }] });
   }
   // With the comment-lost file, the comment lands but kata's answer never arrives.
   if (env.FAKE_KATA_COMMENT_LOST_FILE && existsSync(env.FAKE_KATA_COMMENT_LOST_FILE)) fail(7, "daemon_unavailable", "timed out awaiting response headers");
-  print({ comment: { author: recordedActor() }, event: { actor: recordedActor() }, changed: true });
+  print({ comment: { uid, author: recordedActor() }, event: { actor: recordedActor() }, changed: true });
   // With the swap file, the token file is replaced right after the comment posts.
   if (env.FAKE_KATA_SWAP_FILE && existsSync(env.FAKE_KATA_SWAP_FILE)) {
     writeFileSync(env.FAKE_KATA_TOKEN_FILE, readFileSync(env.FAKE_KATA_SWAP_FILE, "utf8"));
@@ -255,10 +265,16 @@ if (words === "projects list") {
   const { qualified_id, web_url, ...subject } = issue("tools#late", { title: "Late close", status: "closed", closed_reason: "done", closed_at: daysAgo(0.5), updated_at: daysAgo(0.5) });
   const links = [{ type: "parent", from: { qualified_id: "tools#late", status: "closed" }, to: { qualified_id: "plans#one", status: "open" } }];
   print({ web_url, issue: subject, ...recentMode === "no-links" ? {} : { links }, children: [], comments: [] });
+} else if (args[0] === "show" && args[1] === "tools#d1") {
+  // Another project's card with plans#d1's short ID.
+  const { qualified_id, web_url, ...subject } = issue("tools#d1", { uid: "uid-tools-d1", title: "Decide: lint config", labels: ["decision"], metadata: { attention: "needs-human", attention_msg: "Which lint config?" } });
+  print({ web_url, issue: subject, links: [], children: [], comments: [] });
 } else if (args[0] === "show") {
   const ref = args[1];
-  const base = open().find(item => item.qualified_id === ref) ?? decisionClosed().find(item => item.qualified_id === ref) ?? issue(ref);
-  const { qualified_id, web_url, parent, blocked_by, ...subject } = base;
+  const base = open().find(item => item.qualified_id === ref) ?? decisionClosed().find(item => item.qualified_id === ref);
+  // A decision-like ref no list has is not in Kata.
+  if (!base && /#d\d+$/.test(ref)) fail(4, "not_found", "issue not found");
+  const { qualified_id, web_url, parent, blocked_by, ...subject } = base ?? issue(ref);
   const links = ref === "acme#a1"
     ? [{ type: "parent", from: { qualified_id: ref, status: "open" }, to: { qualified_id: "plans#one", status: "open" } },
       { type: "parent", from: { qualified_id: "acme#a2", status: "open" }, to: { qualified_id: ref, status: "open" } }]
@@ -266,7 +282,7 @@ if (words === "projects list") {
   const card = isCard(ref) ? readDecision() : null;
   print({
     web_url, issue: { ...subject, body: "Decide **when** to roll out." }, links, children: [],
-    comments: [{ author: "bo", body: "Friday works for me.", created_at: daysAgo(1) }, ...card?.comments ?? []],
+    comments: [{ uid: "cmt-friday", author: "bo", body: "Friday works for me.", created_at: daysAgo(1) }, ...card?.comments ?? []],
     ...card?.truncated ? { comments_truncated: true } : {},
   });
 } else if (args[0] === "digest") {

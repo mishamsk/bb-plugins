@@ -8,7 +8,7 @@ import { GroupHeader, ItemRow } from "./rows.tsx";
  * tickets with neither, and recent closes.
  */
 export function DecisionList({ groups, selected, compact, now, onOpen, recentDays, complete, closedUnavailable }: {
-  groups: DecisionGroups; selected: string | null; compact: boolean; now: number; onOpen: (ref: string) => void; recentDays: number; complete: boolean;
+  groups: DecisionGroups; selected: string | null; compact: boolean; now: number; onOpen: (ref: string, uid?: string | null) => void; recentDays: number; complete: boolean;
   /** The recent closes could not be read; the open cards still show. */
   closedUnavailable: boolean;
 }) {

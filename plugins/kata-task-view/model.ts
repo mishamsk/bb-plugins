@@ -1,6 +1,5 @@
-import { createHash } from "node:crypto";
 import { z } from "zod";
-import { decisionState, rollup, type Gaps, type IssueLink, type IssueRecord, type Rollup } from "bb-initiative-rollup/index.ts";
+import { ANSWER_KEY, decisionState, rollup, type Gaps, type IssueLink, type IssueRecord, type Rollup } from "bb-initiative-rollup/index.ts";
 import type { Coordinator, CoordinatorStatus, Decision, DecisionGroups, DecisionLink, InitiativeNode, Item, Tab, TaskDetail, TaskView } from "./contract.ts";
 import { projectOf, type KataCloseRow, type KataDigest, type KataIssue, type KataPeer, type KataShow } from "./kata.ts";
 import { rulesOf, type Config } from "./settings.ts";
@@ -85,6 +84,7 @@ export class ItemBuilder {
     const close = issue.status === "closed" ? this.closes.get(issue.qualified_id) : undefined;
     return {
       ref: issue.qualified_id,
+      uid: issue.uid,
       shortId: issue.short_id,
       project: projectOf(issue),
       title: issue.title,
@@ -315,51 +315,20 @@ function decisionLink(raw: z.infer<typeof linkInputSchema>, config: Config): Dec
   }
 }
 
-/**
- * A card's round, `decision.round` (`2` or `"2"`): 1 when the key is absent, null when it is set
- * to anything else, a blank value included.
- */
-export function roundOf(metadata: Record<string, string>): number | null {
-  if (!Object.hasOwn(metadata, "decision.round")) return 1;
-  const raw = metadata["decision.round"]!.trim();
-  if (!raw) return null;
-  const value = jsonOrText(raw);
-  const number = typeof value === "number" ? value : typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : NaN;
-  return Number.isSafeInteger(number) && number > 0 ? number : null;
-}
-
-/**
- * The answer comment a reply posts: the ledger line the decision sweep reads, then the reply
- * quoted. The line starts `answer r:<short>.r<round> · src button`, as the sweep parses it; `tag`,
- * when given, follows as `· req <tag>` and names the request, so a retry knows its own answer.
- */
-export function answerComment(shortId: string, round: number, body: string, tag?: string): string {
-  const quoted = body.trim().split(/\r?\n/).map(line => line.trimEnd() ? `> ${line.trimEnd()}` : ">").join("\n");
-  return `answer r:${shortId}.r${round} · src button${tag ? ` · req ${tag}` : ""}\n${quoted}`;
-}
-
-/** A request's tag on its answer's ledger line: 8 hex characters of the request id's hash. */
-export const requestTag = (requestId: string) => createHash("sha256").update(requestId).digest("hex").slice(0, 8);
-
-/**
- * The comment that answers this round, from any source (the button, chat): its first line starts
- * `answer r:<short>.r<round>`, with no further digit, so round 1 never matches round 10.
- */
-export function answerOf<T extends { body: string }>(comments: readonly T[], shortId: string, round: number): T | null {
-  const head = new RegExp(`^answer r:${shortId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.r${round}(?!\\d)`);
-  return comments.find(comment => head.test(comment.body.trimStart())) ?? null;
-}
-
 /** A metadata value that may be JSON: parsed when it is, else the raw string. */
 function jsonOrText(raw: string): unknown {
   try { return JSON.parse(raw); } catch { return raw; }
 }
 
+/** The answer a decision records: `decision.answer_id`, the UID of the reply's comment; null when unset or blank. */
+export const answerIdOf = (issue: Pick<KataIssue, "metadata">) => issue.metadata[ANSWER_KEY]?.trim() || null;
+
 /**
- * What a decision card's metadata says, every field optional. A field that is set but cannot be
- * read is left empty and named in `unreadable`, so the page still shows the question and body.
+ * What a decision card says, every metadata field optional. A field that is set but cannot be read
+ * is left empty and named in `unreadable`, so the page still shows the question and body. The state
+ * is the shared one, from status and fields; the answer is the comment whose UID `answer_id` names.
  */
-export function parseDecision(issue: KataIssue, item: Item, config: Config, comments: readonly { body: string }[] = []): Decision {
+export function parseDecision(issue: KataIssue, item: Item, config: Config, comments: readonly { uid?: string | null; author: string; body: string; created_at?: string | null }[] = []): Decision {
   const metadata = issue.metadata;
   const unreadable: string[] = [];
   let options: Decision["options"] = [];
@@ -388,13 +357,11 @@ export function parseDecision(issue: KataIssue, item: Item, config: Config, comm
     if (parsed.success) links = parsed.data.map(link => decisionLink(link, config)).filter((link): link is DecisionLink => link !== null);
     else unreadable.push("decision.links");
   }
-  const round = roundOf(metadata);
-  if (round === null) unreadable.push("decision.round");
+  const answerId = answerIdOf(issue);
+  const comment = answerId ? comments.find(each => each.uid === answerId) : undefined;
   return {
-    // The card's own states: Needs you exactly as the Decisions tab counts it; any other open card shows as answered.
-    state: item.status === "closed" ? "closed" : item.decision === "needs-you" ? "needs-you" : "answered",
-    question: meta(issue, config.attentionMessageKey), options, recommendedKey, recommendation, links, round: round ?? 1,
-    messageSet: Boolean(config.attentionMessageKey) && Object.hasOwn(metadata, config.attentionMessageKey),
-    answered: round !== null && answerOf(comments, issue.qualified_id.slice(issue.qualified_id.indexOf("#") + 1), round) !== null, unreadable,
+    state: item.status === "closed" ? "closed" : item.decision ?? "open",
+    question: meta(issue, config.attentionMessageKey), options, recommendedKey, recommendation, links, unreadable,
+    answer: answerId ? { id: answerId, author: comment?.author || null, body: comment ? comment.body : null, at: comment?.created_at ?? null } : null,
   };
 }

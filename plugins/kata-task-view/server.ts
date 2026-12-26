@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import type { ReplyInput } from "bb-kata-decision-card/types.ts";
-import { bindSubmission, deliverReply, marked, reconcileDelivery, replyBinding, submission, verifyClear, type ReplyRoute } from "./delivery.ts";
+import { HUMAN_ATTENTION } from "bb-initiative-rollup/index.ts";
+import { deliverAnswer, deliveryView, dropPending, PENDING_MAX_AGE_MS, readDelivery, readPending, saveDelivery, savePending, type DeliveryContext, type PendingAnswer } from "./delivery.ts";
 import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
 import { inheritedKataEnv, WriteScopes } from "./scope.ts";
-import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, MAX_BODY, projectOf, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
-import { answerComment, answerOf, requestTag, buildInitiatives, classifyThread, decisionGroups, detailLinks, initiativeThreads, isDecision, issueActivity, ItemBuilder, parseDecision, roundOf, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
+import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, MAX_BODY, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
+import { answerIdOf, buildInitiatives, classifyThread, decisionGroups, detailLinks, initiativeThreads, isDecision, issueActivity, ItemBuilder, parseDecision, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
 import { missingDecisionSettings, missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
 
 export { timing } from "./delivery.ts";
@@ -536,23 +536,46 @@ export default async function plugin(bb: BbPluginApi) {
     return loader;
   }
 
+  const emptyDetail = (config: Config): TaskDetail => ({
+    state: "ok", error: null, fetchedAt: null, item: null, body: null, comments: [], commentsTruncated: false,
+    links: [], activity: [], activityDays: config.recentDays, activityError: null,
+    // Set when the detail is served: who writes about this item would be recorded as, now.
+    writer: null, writesOff: null, decision: null, missing: null,
+  });
+
+  /** Where a read found the issue with this UID, when that is not `ref`: the ref it moved to. */
+  function movedTo(config: Config, uid: string | undefined, ref: string): string | null {
+    if (!uid) return null;
+    const data = cachedData(config);
+    const found = [...data.decisions ?? [], ...data.decisionsClosed ?? [], ...data.open ?? [], ...data.work?.issues ?? []].find(issue => issue.uid === uid);
+    return found && found.qualified_id !== ref ? found.qualified_id : null;
+  }
+
+  /** The requested card is not there: never another issue in its place, only where it went, when known. */
+  const missingDetail = (config: Config, ref: string, uid: string | undefined, message: string): TaskDetail => ({
+    ...emptyDetail(config), state: "error", error: { kind: "failed", message }, missing: { movedTo: movedTo(config, uid, ref) },
+  });
+
   async function readDetail(run: Run, ref: string): Promise<TaskDetail> {
     const { config } = run;
     const signal = deadline(run);
-    const base: TaskDetail = {
-      state: "ok", error: null, fetchedAt: null, item: null, body: null, comments: [], commentsTruncated: false,
-      links: [], activity: [], activityDays: config.recentDays, activityError: null,
-      // Set when the detail is served: who writes about this item would be recorded as, now.
-      writer: null, writesOff: null, decision: null,
-    };
+    const base = emptyDetail(config);
     let show: KataShow;
     try {
       show = await run.kata.show(ref, signal);
     } catch (error) {
       if (!isCurrent(run)) throw new Superseded();
+      if (error instanceof KataError && (error.code === "not_found" || error.exitCode === 4)) {
+        return missingDetail(config, ref, undefined, `${ref} is not in Kata, or this Kata token cannot read it.`);
+      }
       return { ...base, state: "error", error: failureOf(error) };
     }
     ensureCurrent(run);
+    // The ref names its project: an issue Kata returns from another project is never shown for it.
+    const project = projects.cached(config)?.value?.find(each => each.name === ref.slice(0, ref.indexOf("#")));
+    if (project && show.issue.project_id !== null && show.issue.project_id !== project.id) {
+      return missingDetail(config, ref, undefined, `Kata answered ${ref} with an issue from another project, so it is not shown.`);
+    }
     let digest: KataDigest | null = null;
     let activityError: string | null = null;
     if (show.issue.project_id !== null) {
@@ -567,10 +590,16 @@ export default async function plugin(bb: BbPluginApi) {
     const builder = new ItemBuilder(config, [...cached.work?.issues ?? [], ...cached.open ?? [], issue], cached.recent?.closes);
     const item = builder.item(issue);
     const decision = isDecision(issue, config) ? parseDecision(issue, item, config, show.comments) : null;
-    if (decision) {
-      decision.binding = replyBinding(show, config);
-      const recovery = decision.answered && await reconcileDelivery(bb.storage.kv, show, config).catch(() => "unconfirmed");
-      if (recovery) decision.recovery = recovery;
+    if (decision && issue.uid) {
+      const uid = issue.uid;
+      const answerId = answerIdOf(issue);
+      const kv = bb.storage.kv;
+      const rawValue = issue.metadata[config.attentionKey]?.trim();
+      const messageSet = Boolean(config.attentionMessageKey) && Object.hasOwn(issue.metadata, config.attentionMessageKey);
+      decision.saving = issue.status === "open" && !answerId && Boolean(await readPending(kv, uid).catch(() => null));
+      // Left by an answer whose clear stopped part way: the asker's flag, or the message without any flag.
+      decision.leftover = decision.state === "answered" && (rawValue === HUMAN_ATTENTION || (messageSet && !rawValue));
+      decision.delivery = answerId ? deliveryView(uid, answerId, await readDelivery(kv, uid, answerId).catch(() => null)) : null;
     }
     return {
       ...base,
@@ -578,7 +607,7 @@ export default async function plugin(bb: BbPluginApi) {
       item,
       decision,
       body: show.issue.body,
-      comments: show.comments.map(comment => ({ author: comment.author, body: comment.body, at: comment.created_at })),
+      comments: show.comments.map(comment => ({ id: comment.uid, author: comment.author, body: comment.body, at: comment.created_at })),
       commentsTruncated: show.commentsTruncated,
       links: detailLinks(show, ref, builder),
       activity: digest ? issueActivity(digest, show.issue.uid) : [],
@@ -586,56 +615,57 @@ export default async function plugin(bb: BbPluginApi) {
     };
   }
 
-  async function detail(ref: string, refresh: boolean): Promise<TaskDetail> {
+  /**
+   * One item's detail, for exactly the ref asked for and, when given, its UID. A ref that now
+   * names another issue is reported missing, with where the asked-for UID went when a read knows.
+   */
+  async function detail(ref: string, uid: string | undefined, refresh: boolean): Promise<TaskDetail> {
     return withRun(async run => {
-      if (missingSettings(run.config).length > 0) {
-        return { state: "setup", error: null, fetchedAt: null, item: null, body: null, comments: [], commentsTruncated: false, links: [], activity: [], activityDays: run.config.recentDays, activityError: null, writer: null, writesOff: null, decision: null };
-      }
+      if (missingSettings(run.config).length > 0) return { ...emptyDetail(run.config), state: "setup" };
       const result = await detailLoader(ref).get(run, run.config.cacheMs, refresh);
       if (refresh) invalidate([detailTag(ref)]);
+      if (uid && result.item && result.item.uid !== uid) {
+        return missingDetail(run.config, ref, uid, `${ref} now names another issue than the one linked here.`);
+      }
+      if (result.missing && uid) return { ...result, missing: { movedTo: movedTo(run.config, uid, ref) } };
       // The writer is worked out as the detail is served, so it is always the live one; only an
-      // item that needs attention can be answered, so only then is Kata asked about the actor.
-      // A decision card whose answer is posted but whose message is left can be finished too.
-      const finishable = Boolean(result.decision?.answered && (result.decision.messageSet || result.decision.recovery));
-      if (!result.item || result.item.status === "closed" || (!result.item.attention && !finishable)) return result;
+      // item that needs attention, or an open decision card, can be answered.
+      if (!result.item || result.item.status === "closed" || (!result.item.attention && !result.decision)) return result;
       return { ...result, ...await writerState(run.config, run.kata, ref, refresh, deadline(run)) };
     });
   }
 
-  // Writes: a comment, and Resolve (the comment, then clearing the attention value and message
-  // with --if-match). They run one at a time, are never aborted once started, and check the
-  // write scope before each kata launch instead.
+  // Writes: a comment; Resolve (the comment, then clearing the attention value and message with
+  // --if-match); and Reply on a decision card. They run one at a time, are never aborted once
+  // started, and check the write scope before each kata launch instead.
   /** What the page showed: the writer of the detail read it acts on (scope, actor, attention key). */
   type Shown = { scope: string; actor: string; attentionKey: string };
   type Guarded = { revision: number; attention: string; message: string | null };
-  type WriteRequest = ({ kind: "comment"; ref: string; body: string; requestId: string; guard?: Guarded }
-    | ({ kind: "resolve"; ref: string; body: string; requestId: string } & Guarded)
-    | ({ kind: "reply" } & ReplyInput)) & Shown;
-  type Facts = { generation: number; route?: ReplyRoute };
+  type ReplyRequest = { kind: "reply"; ref: string; uid: string; body: string; requestId: string; revision: number; attention: string | null; message: string | null } & Shown;
+  type WriteRequest = (({ kind: "comment"; ref: string; body: string; requestId: string; guard?: Guarded }
+    | ({ kind: "resolve"; ref: string; body: string; requestId: string } & Guarded)) & Shown) | ReplyRequest;
+  /** What a reply leaves for after the queue: the answer to send to the creator, if any. */
+  type Facts = { generation: number; delivery?: Omit<DeliveryContext, "sdk" | "kv"> };
 
   let writeQueue: Promise<unknown> = Promise.resolve();
-  // Keep a Finish behind delivery for its own card, without blocking writes on other cards.
+  // A card's replies and their delivery run one after another, without blocking writes on other cards.
   const replies = new Map<string, Promise<WriteResult>>();
   function write(request: WriteRequest): Promise<WriteResult> {
     const facts: Facts = { generation: settingsGeneration };
     const enqueue = () => {
-      const job = writeQueue.then(() => runWrite(request, facts));
+      const job = writeQueue.then(() => request.kind === "reply" ? runReply(request, facts) : runWrite(request));
       writeQueue = job.catch(() => {});
       return job;
     };
     if (request.kind !== "reply") return enqueue();
     const previous = replies.get(request.ref);
     const job = (previous ? previous.then(enqueue, enqueue) : enqueue()).then(async result => {
-      const posted = finishHint(result);
-      const route = facts.route;
-      if (!route) return posted;
-      // A different page can finish an already routed answer without owning its delivery.
-      if (result.status === "ok" && marked(route.show, `${route.show.issue.short_id}.r${request.round}`)) {
-        await route.kata.show(request.ref).then(show => reconcileDelivery(route.kv, show, route.config)).catch(() => {});
-      }
-      if (result.posted !== "yes") return posted;
-      if (result.status !== "ok" && result.status !== "partial") return posted;
-      return deliverReply(bb.sdk, request, posted, route);
+      if (!facts.delivery) return result;
+      const delivered = await deliverAnswer({ sdk: bb.sdk, kv: bb.storage.kv, ...facts.delivery }).catch(() => null);
+      details.get(request.ref)?.clear();
+      invalidate([detailTag(request.ref)]);
+      if (!delivered) return result;
+      return { ...result, message: `${result.message} ${delivered.note}`, notified: delivered.notified, ...(delivered.queuedUntil ? { queuedUntil: delivered.queuedUntil, queuedFor: delivered.queuedFor } : {}) };
     }).finally(() => {
       if (replies.get(request.ref) === job) replies.delete(request.ref);
     });
@@ -643,25 +673,28 @@ export default async function plugin(bb: BbPluginApi) {
     return job;
   }
 
-  /** A reply whose answer is posted but whose flag is not (known to be) cleared: Reply finishes it. */
-  function finishHint(result: WriteResult): WriteResult {
-    const unfinished = result.posted === "yes" && result.status === "partial";
-    return unfinished ? { ...result, message: `${result.message} The answer is posted; press Reply again to finish the remaining step.` } : result;
-  }
+  type Step = "comment" | "answer" | "attention" | "message";
+  const DONE: Record<Step, string> = { comment: "comment posted", answer: "answer recorded", attention: "attention cleared", message: "message cleared" };
+  const NOT_DONE: Record<Step, string> = { comment: "comment not posted", answer: "answer not recorded", attention: "attention not cleared", message: "message not cleared" };
+  const UNKNOWN: Record<Step, string> = { comment: "whether the comment was posted is not known", answer: "whether the answer was recorded is not known", attention: "whether the attention was cleared is not known", message: "whether the message was cleared is not known" };
 
-  async function runWrite(request: WriteRequest, facts: Facts): Promise<WriteResult> {
+  /**
+   * One write's session: the live writer check, a client that checks the write scope before each
+   * kata launch, and what the write did so far, for its result.
+   */
+  async function session(request: WriteRequest) {
     const run = await startRun();
     const { config } = run;
     const { ref } = request;
     if (!writesEnabled(config)) {
-      return { status: "error", step: null, posted: "no", message: "Writes are off: set writeActor, attentionKey and attentionValues.", fresh: null };
+      return { refused: { status: "error", step: null, posted: "no", message: "Writes are off: set writeActor, attentionKey and attentionValues.", fresh: null } satisfies WriteResult };
     }
     // The write lands only under the scope of the read it acts on, as the actor and on the
     // attention key that read showed: one queued behind others, one from a read under other
     // settings, or one whose scope expired writes nothing.
     let state: WriterState;
     try { state = await writerState(config, run.kata, ref); } catch (error) {
-      return { status: "error", step: "preflight", posted: "no", message: `Nothing was written: ${failureOf(error).message}`, fresh: null };
+      return { refused: { status: "error", step: "preflight", posted: "no", message: `Nothing was written: ${failureOf(error).message}`, fresh: null } satisfies WriteResult };
     }
     const live = state.writer;
     if (!live || request.scope !== live.scope || request.actor !== live.actor || request.attentionKey !== live.attentionKey) {
@@ -673,100 +706,54 @@ export default async function plugin(bb: BbPluginApi) {
         : !live ? "Nothing was written: writes are off. Set writeActor, attentionKey and attentionValues."
         : request.actor !== live.actor && request.scope === live.scope ? `Nothing was written: Kata would record it as ${live.actor}, not ${request.actor} as shown. Check the item and send again.`
         : "Nothing was written: the Kata settings changed, or the page was read too long ago. Check the item and send again.";
-      return { status: "error", step: null, posted: "no", message, fresh: null };
+      return { refused: { status: "error", step: null, posted: "no", message, fresh: null } satisfies WriteResult };
     }
     /** Raised by the launch check below, before kata starts, so that step certainly did not run. */
     const settingsChanged = new KataError("refused", "the settings changed during the write");
     // Writes wait in kata's shared queue behind reads. Right before each kata process starts
     // (retries included), the scope must still be live; otherwise nothing more is sent. A change
     // of display settings alone keeps the scope, so it does not stop a write.
-    const guardedClient = () => new KataClient({ ...config, writeActor: live.actor }, kataConnections, {
+    const kata = new KataClient({ ...config, writeActor: live.actor }, kataConnections, {
       beforeLaunch: async () => {
         if (lifetime.signal.aborted || scopeFor(await readConfig()) !== request.scope) throw settingsChanged;
       },
     });
-    const kata = guardedClient();
-    /** Trimmed for display and for comparing with what the page showed; guards use the raw values. */
-    const freshOf = (meta: { revision: number; metadata: Record<string, string> }) => ({
-      revision: meta.revision,
-      attention: meta.metadata[config.attentionKey]?.trim() || null,
-      attentionMessage: config.attentionMessageKey ? meta.metadata[config.attentionMessageKey]?.trim() || null : null,
-    });
-    type Step = "comment" | "attention" | "message";
-    const DONE: Record<Step, string> = { comment: "comment posted", attention: "attention cleared", message: "message cleared" };
-    const NOT_DONE: Record<Step, string> = { comment: "comment not posted", attention: "attention not cleared", message: "message not cleared" };
-    const UNKNOWN: Record<Step, string> = { comment: "whether the comment was posted is not known", attention: "whether the attention was cleared is not known", message: "whether the message was cleared is not known" };
-    /** The steps this write will take, in order; the ones done so far. */
-    let planned: Step[] = ["comment"];
     const done: Step[] = [];
+    let planned: Step[] = ["comment"];
     let fresh: WriteResult["fresh"] = null;
-    /** A reply's own answer (from the button) is already on the card: this send only clears. */
-    let ownOnCard = false;
-    /** Where another answer on the card came from, when this reply only clears under it. */
-    let otherAnswer: string | null = null;
-    /** Said with any result a reply gets under another source's answer: its own text was not posted. */
-    const notPosted = () => request.kind === "reply" && otherAnswer && !ownOnCard
-      ? ` An answer is already on the card (from ${otherAnswer}), so this text was not posted.` : "";
+    /** The actor Kata recorded the comment as, when it said. */
+    let recordedAs: string | null = null;
     const log = (step: string, outcome: string) => bb.log.info(`kata ${request.kind} ${ref}: ${step} ${outcome}`);
     /** Every step named: what was done, what failed or is unknown, and what was not tried. */
     const summary = (failed: Step, unknown: boolean, reason: string | null) => {
-      const parts = [...ownOnCard ? ["answer already on the card"] : [], ...done.map(step => DONE[step]), unknown ? UNKNOWN[failed] : NOT_DONE[failed],
-        ...planned.slice(planned.indexOf(failed) + 1).map(step => NOT_DONE[step])];
+      const parts = [...done.map(step => DONE[step]), unknown ? UNKNOWN[failed] : NOT_DONE[failed], ...planned.slice(planned.indexOf(failed) + 1).map(step => NOT_DONE[step])];
       const text = parts.join("; ");
       return `${text[0]!.toUpperCase()}${text.slice(1)}${reason ? ` (${reason})` : ""}.${unknown ? " Reload to check." : ""}`;
     };
-    const stop = (step: Step, error: unknown): WriteResult => {
+    const posted = (): WriteResult["posted"] => done.includes("comment") ? "yes" : "no";
+    const stop = (step: Step, error: unknown, hint = ""): WriteResult => {
       const failure = failureOf(error);
       // Kata would have recorded the step as someone else: the page asks the identity again.
       if (error instanceof KataError && error.code === ACTOR_MISMATCH) identity = null;
       log(step, isIdempotencyMismatch(error) ? "idempotency mismatch" : failure.kind);
-      // Kata already holds a different comment under this reply's key: an earlier send of this
-      // reply was posted, with other text. This send posted nothing.
+      // Kata already holds a different comment under this key: an earlier send under the same
+      // request was posted, with other text. This send posted nothing.
       if (step === "comment" && isIdempotencyMismatch(error)) {
-        return {
-          status: "error", step, posted: "no", reconcile: "mismatch", fresh,
-          message: "Kata already has an earlier version of this reply, sent under the same request, so that version was posted and this one was not. Reload and check the comments, then start a new reply if you still need to.",
-        };
+        return { status: "error", step, posted: "no", reconcile: "mismatch", fresh,
+          message: "Kata already has an earlier version of this text, sent under the same request, so that version was posted and this one was not. Reload and check the comments, then start again if you still need to." };
       }
       // A write Kata may have received is never reported as not written.
-      if (!certainlyNotWritten(error)) {
-        return { status: "unknown", step, posted: step === "comment" ? "unknown" : done.includes("comment") || ownOnCard || request.kind !== "reply" ? "yes" : "no", message: summary(step, true, null), fresh };
-      }
+      if (!certainlyNotWritten(error)) return { status: "unknown", step, posted: step === "comment" ? "unknown" : posted(), message: summary(step, true, null) + hint, fresh };
       const reason = failure.kind === "conflict" ? "the item changed" : request.kind === "reply" ? "Kata refused the write" : failure.message;
-      // A clear that fails again under the reply's own answer: still posted, still to finish.
-      if (done.length === 0 && !ownOnCard) {
-        return failure.kind === "conflict"
-          ? { status: "conflict", step, posted: "no", message: "The item changed; nothing was written.", fresh }
+      if (done.length === 0) {
+        return failure.kind === "conflict" ? { status: "conflict", step, posted: "no", message: "The item changed; nothing was written.", fresh }
           : { status: "error", step, posted: "no", message: `Nothing was written: ${reason}`, fresh };
       }
-      // Partial: a step of this send landed. Posted only when the answer on the card is this request's.
-      return { status: "partial", step, posted: done.includes("comment") || ownOnCard || request.kind !== "reply" ? "yes" : "no", message: summary(step, false, reason) + notPosted(), fresh };
+      return { status: "partial", step, posted: posted(), message: summary(step, false, reason) + hint, fresh };
     };
-    // A client that timed out remembers the outage. Reconcile through a fresh guarded client,
-    // without repeating a mutation or assuming that an unanswered clear failed.
-    const failedStep = async (step: Step, error: unknown): Promise<WriteResult> => {
-      const result = stop(step, error);
-      const route = facts.route;
-      if (request.kind !== "reply" || !route?.expected || result.status !== "unknown") return result;
-      try {
-        route.kata = guardedClient();
-        const shown = await route.kata.show(ref);
-        const card = shown.issue;
-        const record = await submission(route.kv, shown, config);
-        if (record?.body !== route.expected || card.status !== "open" || !isDecision(card, config)
-          || card.revision === null || replyBinding(shown, config) !== request.binding || !await route.current()) return result;
-        const checked = freshOf({ revision: card.revision, metadata: card.metadata });
-        if (!checked.attention && !Object.hasOwn(card.metadata, config.attentionMessageKey)) {
-          return { status: "ok", posted: "yes", step: null, fresh: checked, message: "Kata confirmed the answer and cleared flag." };
-        }
-        return { status: "unknown", posted: "yes", step, fresh: checked, message: "Kata confirmed the posted answer. Review the remaining fields and use Finish. No delivery attempted." };
-      } catch { return result; }
-    };
-    /** The actor Kata recorded the comment as, when it said. */
-    let recordedAs: string | null = null;
     /**
      * Kata recorded a step as someone other than the actor shown: that is the truth reported, the
-     * token's identity is asked again next time, and Resolve stops before its next step.
+     * token's identity is asked again next time, and the write stops before its next step.
      */
     const otherActor = (step: Step, actor: string | null): WriteResult | null => {
       if (step === "comment") recordedAs = actor;
@@ -777,223 +764,246 @@ export default async function plugin(bb: BbPluginApi) {
       const parts = [...done.map(each => each === step ? `${DONE[each]} as ${actor}, not as ${request.actor} as shown` : DONE[each]), ...rest.map(each => NOT_DONE[each])];
       const text = parts.join("; ");
       return {
-        status: rest.length > 0 ? "partial" : "ok", step: rest[0] ?? null, posted: done.includes("comment") || ownOnCard || request.kind !== "reply" ? "yes" : "no", wroteAs: actor, fresh,
+        status: rest.length > 0 ? "partial" : "ok", step: rest[0] ?? null, posted: posted(), wroteAs: actor, fresh,
         message: `${text[0]!.toUpperCase()}${text.slice(1)}. Kata records writes with this token as ${actor}; check the Kata token and writeActor.`,
       };
     };
     const asWhom = () => recordedAs ? ` as ${recordedAs}` : "";
     const unreported = () => recordedAs ? "" : " Kata did not report as whom.";
+    /** Trimmed for display and for comparing with what the page showed; guards use the raw values. */
+    const freshOf = (meta: { revision: number; metadata: Record<string, string> }) => ({
+      revision: meta.revision,
+      attention: meta.metadata[config.attentionKey]?.trim() || null,
+      attentionMessage: config.attentionMessageKey ? meta.metadata[config.attentionMessageKey]?.trim() || null : null,
+    });
+    return {
+      refused: null, run, config, live, kata, done, log, stop, otherActor, asWhom, unreported, freshOf,
+      plan: (steps: Step[]) => { planned = steps; },
+      setFresh: (value: WriteResult["fresh"]) => { fresh = value; },
+      fresh: () => fresh,
+    };
+  }
+
+  /** Whatever happened, the item and the lists it appears in are read again. */
+  const afterWrite = (ref: string) => {
+    details.get(ref)?.clear();
+    for (const set of [open, ready, work, recent, decisions, decisionsClosed]) set.clear();
+    invalidate([tags.view, detailTag(ref)]);
+  };
+
+  /** A comment, or Resolve: the comment, then the flag and message cleared under the revision shown. */
+  async function runWrite(request: Exclude<WriteRequest, ReplyRequest>): Promise<WriteResult> {
+    const started = await session(request);
+    if (started.refused) return started.refused;
+    const s = started as Session;
+    const { config, kata, done, log, stop, otherActor, asWhom, unreported, freshOf } = s;
+    const { ref } = request;
     try {
       let meta: { revision: number; metadata: Record<string, string> };
-      /** A reply's card comments, to find an answer already given for the round. */
-      let comments: { body: string }[] = [];
-      let commentsCut = false;
-      try {
-        if (request.kind === "reply") {
-          // A reply reads the whole card: it must still be an open decision card, and the
-          // revision, attention and round guard it like Resolve.
-          const shown = await kata.show(ref);
-          const card = showIssue(shown, ref);
-          comments = shown.comments;
-          commentsCut = shown.commentsTruncated;
-          if (card.status !== "open" || !isDecision(card, config) || ref !== `${projectOf(card)}#${card.short_id}`) {
-            log("preflight", "not an open decision card");
-            return { status: "conflict", step: "preflight", posted: "no", message: "This is no longer an open decision card. Nothing was written.", fresh };
-          }
-          if (card.revision === null) throw new KataError("failed", "Kata did not report the card's revision");
-          if (request.binding !== replyBinding(shown, config)) {
-            return { status: "conflict", step: "preflight", posted: "no", message: "The card, requester or delivery settings changed. Review the card before replying. Nothing was written.", fresh };
-          }
-          facts.route = {
-            config, kata, kv: bb.storage.kv, show: shown, uid: card.uid, requester: config.threadKey && card.metadata[config.threadKey],
-            expected: null,
-            current: async () => {
-              const now = await readConfig();
-              return facts.generation === run.generation && isCurrent(run) && scopeFor(now) === request.scope && now.threadKey === config.threadKey
-                && now.decisionLabel === config.decisionLabel;
-            },
-            invalidate: () => { details.get(ref)?.clear(); invalidate([detailTag(ref)]); },
-          };
-          meta = { revision: card.revision, metadata: card.metadata };
-        } else meta = await kata.meta(ref);
-      } catch (error) {
+      try { meta = await kata.meta(ref); } catch (error) {
         log("preflight", failureOf(error).kind);
-        return { status: "error", step: "preflight", posted: "no", message: `Nothing was written: ${failureOf(error).message}`, fresh };
+        return { status: "error", step: "preflight", posted: "no", message: `Nothing was written: ${failureOf(error).message}`, fresh: null };
       }
-      fresh = freshOf(meta);
-      const value = fresh.attention;
-      const message = fresh.attentionMessage;
-      const rawValue = meta.metadata[config.attentionKey]!;
+      const fresh = freshOf(meta);
+      s.setFresh(fresh);
+      const rawValue = meta.metadata[config.attentionKey];
       const rawMessage = config.attentionMessageKey ? meta.metadata[config.attentionMessageKey] : undefined;
-      const short = ref.slice(ref.indexOf("#") + 1);
-      const hasMessage = rawMessage !== undefined && Boolean(config.attentionMessageKey);
-      /**
-       * A reply's answer for this round already on the card, from an earlier send of this reply or
-       * from another path (the decision thread's chat): no second answer is posted. Whatever of the
-       * flag and message is left is cleared under the same guards, or the reply is refused.
-       */
-      let existing: { body: string } | null = null;
-      let guardedAnswer: string | undefined;
-      /** Where the answer on the card came from, from its ledger line (`src chat`). */
-      let source: string | null = null;
-      if (request.kind === "reply") {
-        const round = roundOf(meta.metadata);
-        if (round === null) {
-          log("preflight", "round unreadable");
-          return { status: "conflict", step: "preflight", posted: "no", message: "The card's round cannot be read, so an answer could not name it. Nothing was written; answer in the decision thread.", fresh };
-        }
-        if (round !== request.round) {
-          log("preflight", "another round");
-          return { status: "conflict", step: "preflight", posted: "no", message: "The card is on another round of this decision now. Nothing was written; read the card again.", fresh };
-        }
-        existing = answerOf(comments, short, round);
-        // This request's own answer: its ledger line carries this request's tag (an earlier send of
-        // the same reply). Any other answer (chat, or a Reply from another page) is not this reply's.
-        const lineOf = (comment: { body: string }) => comment.body.trimStart().split(/\r?\n/)[0]!;
-        // This request's tag, or an earlier request's of the same reply (one a restart replaced). The
-        // tag hashes the request id alone, never the write scope, so it survives new settings.
-        const mineTags = new Set([request.requestId, ...request.priorRequestIds].map(requestTag));
-        const tagged = (comment: { body: string }) => mineTags.has(/· req ([0-9a-f]{8})(?:\s|$)/.exec(lineOf(comment))?.[1] ?? "");
-        const answers = comments.filter(comment => answerOf([comment], short, round) !== null);
-        ownOnCard = answers.some(tagged);
-        const other = answers.find(comment => !tagged(comment));
-        const src = other ? /· src (\S+)/.exec(lineOf(other))?.[1] ?? null : null;
-        source = other ? src === "button" ? "another Reply" : src === "chat" ? "chat" : "another source" : null;
-        if (!ownOnCard) otherAnswer = source;
-        const route = facts.route!;
-        if (request.recovery) {
-          const recovery = await reconcileDelivery(route.kv, route.show, config).catch(() => null);
-          if (recovery !== request.recovery || request.body || request.attention !== null || request.message !== null
-            || meta.revision !== request.revision || !existing) {
-            return { status: "conflict", step: "preflight", posted: "no", fresh, message: "Delivery cannot be verified. Reload and check the card and thread." };
-          }
-          route.expected = existing.body;
-          return { status: "ok", step: null, posted: "yes", fresh, message: "Answer already posted. No changes to the answer or flags." };
-        }
-        if (!existing && commentsCut) {
-          log("preflight", "comments cut off");
-          return { status: "error", step: "preflight", posted: "no", message: `Kata cut this card's comments off, so whether an answer for round ${round} is already on it cannot be checked. Nothing was written; answer in the decision thread.`, fresh };
-        }
-        if (existing && !value && !hasMessage) {
-          log("preflight", "already answered");
-          return { status: "conflict", step: "preflight", posted: ownOnCard ? "yes" : "no", message: `An answer for round ${round} is already on the card.`, fresh };
-        }
-        // Ownership decides whose draft was posted and who can deliver it. The stored
-        // question and answer guard protects both clears regardless of the draft id.
-        if (existing) {
-          const original = await submission(route.kv, route.show, config).catch(() => null);
-          if (original === null || (ownOnCard && !original)) {
-            return { status: "conflict", step: "preflight", posted: ownOnCard ? "unknown" : "no", fresh, message: "The original question, requester or answer could not be verified. Check Kata and the thread. Nothing was cleared or sent." };
-          }
-          guardedAnswer = original?.body;
-          if (ownOnCard) route.expected = existing.body;
-        }
-        if (!existing && !request.body.trim()) {
-          return { status: "error", step: "preflight", posted: "no", message: "Nothing was written: write an answer first.", fresh };
-        }
-      }
-      // A reply that finishes an answer already posted may find the flag cleared and only the message left.
-      const flagged = Boolean(value && config.attentionValues.includes(value));
-      if (!flagged && !(existing && !value)) {
+      if (!fresh.attention || !config.attentionValues.includes(fresh.attention)) {
         log("preflight", "not flagged");
         return { status: "conflict", step: "preflight", posted: "no", message: "The item changed: it no longer needs attention. Nothing was written.", fresh };
       }
-      // A detail refresh can join an older read. Only this queued preflight checks the live request.
       const guard = request.kind === "comment" ? request.guard : request;
-      if (guard && (meta.revision !== guard.revision || value !== guard.attention || message !== (guard.message?.trim() || null))) {
+      if (guard && (meta.revision !== guard.revision || fresh.attention !== guard.attention || fresh.attentionMessage !== (guard.message?.trim() || null))) {
         log("preflight", "changed");
         return { status: "conflict", step: "preflight", posted: "no", message: "The item changed since it was read. Nothing was written; review it and try again.", fresh };
       }
-      let body = request.kind === "reply" ? answerComment(short, request.round, request.body, requestTag(request.requestId)) : request.body;
-      if (body.length > MAX_BODY) {
-        return { status: "error", step: "preflight", posted: "no", message: `Nothing was written: the reply is too long for a Kata comment (${MAX_BODY.toLocaleString("en")} characters with its answer line and quoting).`, fresh };
-      }
-      // Kata's key: from the scope and the request id; a reply's also names the card and its round.
-      let key = idempotencyKey(request.scope, request.kind === "reply" ? `${request.requestId}:${ref}:r${request.round}` : request.requestId);
-      // Whether there is a message to clear is decided on the raw value: one of only spaces is cleared too.
-      if (request.kind !== "comment") planned = [...existing ? [] : ["comment" as const], ...flagged ? ["attention" as const] : [], ...hasMessage ? ["message" as const] : []];
-
-      if (!existing) {
-        let onRefusal: (() => Promise<void>) | undefined;
-        if (request.kind === "reply" && facts.route) {
-          const guard = await bindSubmission(facts.route, request, key).catch(() => null);
-          if (!guard) {
-            return { status: "error", step: "preflight", posted: "no", fresh, message: "Could not bind this reply to the original card and answer. Nothing was written. Check Kata before retrying." };
-          }
-          onRefusal = guard.onRefusal;
-          key = guard.commentKey;
-          body = guard.body;
-          facts.route.submittedTag = guard.tag;
-          guardedAnswer = body;
-        }
-        if (facts.route) facts.route.expected = body;
-        let receipt;
-        try { receipt = await kata.comment(ref, body, key); } catch (error) {
-          if (certainlyNotWritten(error) || isIdempotencyMismatch(error)) await onRefusal?.();
-          return await failedStep("comment", error);
-        }
-        done.push("comment");
-        log("comment", "posted");
-        const commentAs = otherActor("comment", receipt.actor);
-        if (commentAs) return commentAs;
-        if (request.kind === "comment") return { status: "ok", step: null, posted: "yes", message: `Comment posted${asWhom()}.${unreported()}`, fresh };
-      } else log("comment", "already on the card");
-
+      // Kata's key: from the scope and the request id.
+      const key = idempotencyKey(request.scope, request.requestId);
+      if (request.kind === "resolve") s.plan(["comment", "attention", ...rawMessage !== undefined ? ["message" as const] : []]);
+      let receipt;
+      try { receipt = await kata.comment(ref, request.body, key); } catch (error) { return stop("comment", error); }
+      done.push("comment");
+      log("comment", "posted");
+      const commentAs = otherActor("comment", receipt.actor);
+      if (commentAs) return commentAs;
+      if (request.kind === "comment") return { status: "ok", step: null, posted: "yes", message: `Comment posted${asWhom()}.${unreported()}`, fresh };
       // Kata keeps comments apart from the issue: posting one leaves the issue's revision as it
-      // was (checked against kata 0.24). So the revision the user saw, confirmed by the preflight,
-      // still guards the first unset: if anything changed the item since, including a new message
-      // under the same attention value, --if-match fails and nothing is cleared. Were a Kata
-      // version to bump the revision on a comment, this unset would fail as a conflict and the
-      // result would be partial; a clear is never unguarded. Each unset also names the value it
-      // clears, and the message unset runs only at the revision the first unset returned.
-      let cleared;
-      let revision: number | null = meta.revision;
-      const guardFailure = (step: "attention" | "message"): WriteResult => ({
-        status: "conflict", step, posted: done.includes("comment") || ownOnCard ? "yes" : "no", fresh,
-        message: "The answer is on the card, but the original question, requester or answer could not be verified. Remaining fields were kept. Nothing was sent.",
-      });
-      if (planned.includes("attention")) {
-        if (guardedAnswer && !await verifyClear(facts.route!, ref, guardedAnswer, meta.revision, !hasMessage).catch(() => false)) return guardFailure("attention");
-        try { cleared = await kata.unset(ref, config.attentionKey, meta.revision, rawValue); } catch (error) { return await failedStep("attention", error); }
-        revision = cleared.revision;
-        done.push("attention");
-        log("attention", "cleared");
-        fresh = { revision: revision ?? fresh.revision, attention: null, attentionMessage: message };
-        const attentionAs = otherActor("attention", cleared.actor);
-        if (attentionAs) return attentionAs;
-      }
-      if (planned.includes("message")) {
-        if (revision === null) return stop("message", new KataError("refused", "Kata did not report the revision to guard the message with"));
-        if (guardedAnswer && !await verifyClear(facts.route!, ref, guardedAnswer, revision, true).catch(() => false)) return guardFailure("message");
-        try { cleared = await kata.unset(ref, config.attentionMessageKey, revision, rawMessage!); } catch (error) { return await failedStep("message", error); }
-        revision = cleared.revision;
-        done.push("message");
-        log("message", "cleared");
-        fresh = { revision: revision ?? fresh.revision, attention: null, attentionMessage: null };
-        const messageAs = otherActor("message", cleared.actor);
-        if (messageAs) return messageAs;
-      }
-      if (existing && request.kind === "reply") {
-        // The answer was already there: this send cleared what was left. The button's own answer
-        // counts as this reply posted; another source's leaves this text unposted.
-        return {
-          status: "ok", step: null, posted: ownOnCard ? "yes" : "no", fresh,
-          message: ownOnCard ? `The answer for round ${request.round} was already on the card. The flag is now cleared.`
-            : request.body.trim() ? `An answer for round ${request.round} was already on the card (from ${source}), so this text was not posted; the flag is now cleared.`
-            : `Flag cleared: the answer for round ${request.round} on the card is from ${source}.`,
-        };
-      }
-      return {
-        status: "ok", step: null, posted: "yes", fresh,
-        message: request.kind === "reply" ? `Answer posted${asWhom()} and flag cleared.${unreported()}` : `Resolved: comment posted${asWhom()} and attention cleared.${unreported()}`,
-      };
+      // was. So the revision the user saw, confirmed by the preflight, still guards the first
+      // unset, and each unset names the value it clears.
+      const cleared = await clearFlag(s, ref, meta.revision, rawValue!, rawMessage);
+      if ("status" in cleared) return cleared;
+      return { status: "ok", step: null, posted: "yes", fresh: s.fresh(), message: `Resolved: comment posted${asWhom()} and attention cleared.${unreported()}` };
     } finally {
-      // Whatever happened, the item and the lists it appears in are read again.
-      details.get(ref)?.clear();
-      for (const set of [open, ready, work, recent, decisions, decisionsClosed]) set.clear();
-      invalidate([tags.view, detailTag(ref)]);
+      afterWrite(ref);
     }
   }
+
+  type Session = Exclude<Awaited<ReturnType<typeof session>>, { refused: WriteResult }>;
+  /**
+   * Clear the attention flag (when `rawValue` is set) and then the message (when `rawMessage` is
+   * set), each only at the revision the step before left and only while it holds the value read.
+   */
+  async function clearFlag(s: Session, ref: string, revision: number, rawValue: string | undefined, rawMessage: string | undefined): Promise<WriteResult | { revision: number }> {
+    const { config, kata, done, log, stop, otherActor } = s;
+    let at: number | null = revision;
+    if (rawValue !== undefined) {
+      let cleared;
+      try { cleared = await kata.unset(ref, config.attentionKey, at, rawValue); } catch (error) { return stop("attention", error); }
+      at = cleared.revision;
+      done.push("attention");
+      log("attention", "cleared");
+      s.setFresh({ revision: at ?? revision, attention: null, attentionMessage: rawMessage?.trim() || null });
+      const as = otherActor("attention", cleared.actor);
+      if (as) return as;
+    }
+    if (rawMessage !== undefined) {
+      if (at === null) return stop("message", new KataError("refused", "Kata did not report the revision to guard the message with"));
+      let cleared;
+      try { cleared = await kata.unset(ref, config.attentionMessageKey, at, rawMessage); } catch (error) { return stop("message", error); }
+      at = cleared.revision;
+      done.push("message");
+      log("message", "cleared");
+      s.setFresh({ revision: at ?? revision, attention: null, attentionMessage: null });
+      const as = otherActor("message", cleared.actor);
+      if (as) return as;
+    }
+    return { revision: at ?? revision };
+  }
+
+  /**
+   * Reply on a decision card that needs you, or (an empty body) Finish what an earlier reply left.
+   * State comes from the card's status and fields and from this plugin's records keyed by the
+   * card's UID, never from comment text. One answer per card: an answer recorded in
+   * `decision.answer_id`, or one being saved under another request, refuses a new one.
+   */
+  async function runReply(request: ReplyRequest, facts: Facts): Promise<WriteResult> {
+    const started = await session(request);
+    if (started.refused) return started.refused;
+    const s = started as Session;
+    const { run, config, live, kata, done, log, stop, freshOf } = s;
+    const { ref, uid } = request;
+    const kv = bb.storage.kv;
+    const conflict = (message: string, posted: WriteResult["posted"] = "no"): WriteResult => ({ status: "conflict", step: "preflight", posted, message, fresh: s.fresh() });
+    try {
+      let card: KataIssue;
+      try { card = showIssue(await kata.show(ref), ref); } catch (error) {
+        log("preflight", failureOf(error).kind);
+        return { status: "error", step: "preflight", posted: "no", message: `Nothing was written: ${failureOf(error).message}`, fresh: null };
+      }
+      if (card.uid !== uid) return conflict(`${ref} now names another issue than the card you read. Nothing was written.`);
+      if (card.status !== "open" || !isDecision(card, config)) return conflict("This is no longer an open decision card. Nothing was written.");
+      if (card.revision === null) return { status: "error", step: "preflight", posted: "no", message: "Nothing was written: Kata did not report the card's revision.", fresh: null };
+      s.setFresh(freshOf({ revision: card.revision, metadata: card.metadata }));
+      const answerId = answerIdOf(card);
+      let pending: PendingAnswer | null;
+      try { pending = await readPending(kv, uid); } catch { return { ...conflict("The plugin's record of answers being saved could not be read. Nothing was written."), status: "error" }; }
+      // An answer recorded by any path makes one still being saved here moot.
+      if (pending && answerId) { await dropPending(kv, uid); pending = null; }
+      const rawValue = card.metadata[config.attentionKey];
+      const rawMessage = config.attentionMessageKey ? card.metadata[config.attentionMessageKey] : undefined;
+      const flagged = rawValue?.trim() === HUMAN_ATTENTION;
+      const changed = card.revision !== request.revision;
+      const own = async (id: string) => (await readDelivery(kv, uid, id).catch(() => null))?.requestId === request.requestId;
+      const delivery = (id: string) => { facts.delivery = { config, kata, ref, uid, answerId: id, current: currentFor(run, request, facts, config) }; };
+
+      if (request.body.trim()) {
+        if (answerId) {
+          // A repeated submission: the answer is recorded. It posts and sends nothing new; a retry
+          // of the reply that recorded it only completes a send that never started.
+          if (!await own(answerId)) return conflict("This card already has an answer. Nothing was written.");
+          delivery(answerId);
+          return { status: "ok", step: null, posted: "yes", fresh: s.fresh(), message: "Your answer is already recorded on the card; nothing was posted again." };
+        }
+        if (pending && pending.requestId !== request.requestId) return conflict("An earlier answer to this card is still being saved. Use Finish on the card to complete it; nothing was written.");
+        if (pending && pending.body !== request.body) return { status: "error", step: "preflight", posted: "no", reconcile: "mismatch", fresh: s.fresh(), message: "An earlier version of this reply is being saved under the same request. Use Finish on the card to complete it; this text was not sent." };
+        if (changed || (!pending && (!flagged || rawValue!.trim() !== request.attention || (rawMessage?.trim() || null) !== (request.message?.trim() || null)))) {
+          log("preflight", "changed");
+          return conflict(flagged || pending ? "The card changed since it was read. Nothing was written; review it and try again." : "The card no longer asks for you. Nothing was written.");
+        }
+        if (request.body.length > MAX_BODY) return { status: "error", step: "preflight", posted: "no", fresh: s.fresh(), message: `Nothing was written: the reply is too long for a Kata comment (${MAX_BODY.toLocaleString("en")} characters).` };
+        return await saveAnswer(pending ?? { requestId: request.requestId, key: replyKey(uid, request.requestId), body: request.body, actor: live.actor, at: Date.now() }, !pending);
+      }
+
+      // Finish: complete what an earlier reply left, for the card exactly as it was read.
+      if (changed) return conflict("The card changed since it was read. Nothing was written; review it and try again.");
+      if (pending) return await saveAnswer(pending, false);
+      if (!answerId) return conflict("Nothing is left to finish: no answer to this card is being saved or recorded.");
+      const leftMessage = rawMessage !== undefined && (flagged || !rawValue?.trim());
+      const record = await readDelivery(kv, uid, answerId).catch(() => null);
+      const sendable = record?.state === "pending" || record?.state === "failed";
+      if (!flagged && !leftMessage && !sendable) return conflict("Nothing is left to finish.");
+      s.plan([...flagged ? ["attention" as const] : [], ...leftMessage ? ["message" as const] : []]);
+      const cleared = await clearFlag(s, ref, card.revision, flagged ? rawValue : undefined, leftMessage ? rawMessage : undefined);
+      if ("status" in cleared) return cleared;
+      delivery(answerId);
+      return { status: "ok", step: null, posted: record?.requestId === request.requestId ? "yes" : "no", fresh: s.fresh(),
+        message: flagged || leftMessage ? "The answer is recorded and the flag is cleared." : "The answer is recorded." };
+
+      /**
+       * Post the answer under its saved key (the same comment at most once, whichever page or
+       * restart sends it), record the comment's UID as `decision.answer_id` at the revision read,
+       * then clear the flag and message. The record is kept until `answer_id` holds the comment.
+       */
+      async function saveAnswer(answer: PendingAnswer, fresh: boolean): Promise<WriteResult> {
+        if (answer.actor !== live.actor) return conflict(`The answer being saved was started as ${answer.actor}, and writes now post as ${live.actor}. Nothing was written.`);
+        if (Date.now() - answer.at > PENDING_MAX_AGE_MS) return conflict("The answer being saved is too old to post again safely. Check the card's comments, and record the answer in Kata by hand.");
+        s.plan(["comment", "answer", ...flagged ? ["attention" as const] : [], ...rawMessage !== undefined ? ["message" as const] : []]);
+        if (fresh) {
+          try { await savePending(kv, uid, answer); } catch {
+            return { status: "error", step: "preflight", posted: "no", fresh: s.fresh(), message: "The answer could not be saved before posting it, so nothing was written." };
+          }
+        }
+        let commentId = answer.commentId ?? null;
+        if (commentId === null) {
+          let receipt;
+          try { receipt = await kata.comment(ref, answer.body, answer.key); } catch (error) {
+            // Only a send that certainly posted nothing lets go of the answer it started.
+            if (fresh && (certainlyNotWritten(error) || isIdempotencyMismatch(error))) await dropPending(kv, uid);
+            return stop("comment", error, " Finish on the card completes the answer once it is clear.");
+          }
+          log("comment", "posted");
+          commentId = receipt.id ?? null;
+          done.push("comment");
+          const commentAs = s.otherActor("comment", receipt.actor);
+          if (commentAs) return commentAs;
+        } else done.push("comment");
+        if (!commentId) return { status: "partial", step: "answer", posted: "yes", fresh: s.fresh(), message: "The answer is posted, but Kata did not return its comment ID, so it is not recorded as the card's answer yet." };
+        // Delivery is reserved for this answer before Kata names it, so a restart in between still sends it once.
+        try {
+          await savePending(kv, uid, { ...answer, commentId });
+          await saveDelivery(kv, uid, commentId, { state: "pending", requestId: answer.requestId, to: null, at: null, reason: null });
+        } catch {
+          return { status: "partial", step: "answer", posted: "yes", fresh: s.fresh(), message: "The answer is posted but not recorded as the card's answer: the plugin's storage did not answer. Use Finish to record it." };
+        }
+        let recorded;
+        try { recorded = await kata.setAnswer(ref, commentId, card.revision!); } catch (error) {
+          return stop("answer", error, " Review the card, then use Finish to record it.");
+        }
+        done.push("answer");
+        log("answer", "recorded");
+        await dropPending(kv, uid);
+        delivery(commentId);
+        const answerAs = s.otherActor("answer", recorded.actor);
+        if (answerAs) return answerAs;
+        if (recorded.revision === null) return stop("attention", new KataError("refused", "Kata did not report the revision to guard the clear with"), " Use Finish to clear it.");
+        const cleared = await clearFlag(s, ref, recorded.revision, flagged ? rawValue : undefined, rawMessage);
+        if ("status" in cleared) return { ...cleared, message: `${cleared.message} Finish on the card clears the rest.` };
+        return { status: "ok", step: null, posted: answer.requestId === request.requestId ? "yes" : "no", fresh: s.fresh(),
+          message: answer.requestId === request.requestId ? `Answer posted${s.asWhom()}, recorded, and the flag cleared.${s.unreported()}` : "The answer started earlier is posted, recorded, and the flag cleared." };
+      }
+    } finally {
+      afterWrite(ref);
+    }
+  }
+
+  /** A reply's Kata key: from the card's UID and the request id, never the write scope, so a retry after a restart posts the same comment. */
+  const replyKey = (uid: string, requestId: string) => createHash("sha256").update(`answer:${uid}:${requestId}`).digest("hex").slice(0, 40);
+
+  /** Whether the settings that pick where and as whom an answer goes are still the ones a reply ran under. */
+  const currentFor = (run: Run, request: ReplyRequest, facts: Facts, config: Config) => async () => {
+    const now = await readConfig();
+    return facts.generation === run.generation && isCurrent(run) && scopeFor(now) === request.scope && now.threadKey === config.threadKey && now.decisionLabel === config.decisionLabel;
+  };
 
   settings.onChange(async () => {
     settingsGeneration++;
@@ -1015,7 +1025,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.rpc.register(rpcContract, {
     view: ({ tab, refresh, closed }) => view(tab, refresh, closed),
-    detail: ({ ref, refresh }) => detail(ref, refresh),
+    detail: ({ ref, uid, refresh }) => detail(ref, uid, refresh),
     links: async () => {
       const methods = await bb.sdk.plugins.experimental_discoverRpc({ pluginId: "mission-control" }).catch(() => []);
       return { missionControl: methods.some(method => method.pluginId === "mission-control") };
@@ -1033,8 +1043,7 @@ export default async function plugin(bb: BbPluginApi) {
     comment: input => write({ kind: "comment", ...input }),
     guardedComment: ({ revision, attention, message, ...input }) => write({ kind: "comment", ...input, guard: { revision, attention, message } }),
     resolve: input => write({ kind: "resolve", ...input }),
-    reply: (input): WriteResult | Promise<WriteResult> => input.binding ? write({ kind: "reply", ...input, binding: input.binding })
-      : { status: "error", posted: "no", step: "preflight", fresh: null, message: "Update Tasks and Mission control and reload bb before replying. Nothing was written or sent." },
+    reply: input => write({ kind: "reply", ...input }),
   }, { experimental_discoverable: true });
 
 }

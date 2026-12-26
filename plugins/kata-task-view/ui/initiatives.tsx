@@ -44,7 +44,7 @@ const threadName = (thread: Coordinator) => thread.title ?? thread.threadId;
 /** Each initiative with its deliveries (and the reviews and fixes under them), its other work and nested initiatives, in lane order. */
 export function InitiativeTree({ nodes, selected, compact, now, onOpen, onFilter, missionControlHref }: {
   nodes: InitiativeNode[]; selected: string | null; compact: boolean; now: number;
-  onOpen: (ref: string) => void; onFilter: (ref: string) => void;
+  onOpen: (ref: string, uid?: string | null) => void; onFilter: (ref: string) => void;
   /** Builds the link back to Mission control; null when it is not installed. */
   missionControlHref: (() => string) | null;
 }) {
@@ -55,7 +55,7 @@ export function InitiativeTree({ nodes, selected, compact, now, onOpen, onFilter
         <button type="button" onClick={() => onFilter(node.item.ref)} className="min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <span className="block truncate text-sm font-semibold text-foreground hover:underline">{node.item.title}</span>
         </button>
-        <button type="button" onClick={() => onOpen(node.item.ref)} className="font-mono text-[11px] text-muted-foreground hover:text-foreground hover:underline">{node.item.ref}</button>
+        <button type="button" onClick={() => onOpen(node.item.ref, node.item.uid)} className="font-mono text-[11px] text-muted-foreground hover:text-foreground hover:underline">{node.item.ref}</button>
         {node.stage ? <Chip title="Stage">{node.stage}</Chip> : null}
         {node.target ? <Chip title="Target repository" mono>→ {node.target}</Chip> : null}
         {node.parent ? <button type="button" onClick={() => onFilter(node.parent!.ref)} className="text-[11px] text-muted-foreground hover:text-foreground hover:underline">in {node.parent.title ?? node.parent.ref}</button> : null}

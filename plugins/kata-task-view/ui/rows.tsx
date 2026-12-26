@@ -61,13 +61,13 @@ function Context({ item, tab }: { item: Item; tab: Tab }) {
 
 /** One item: priority, ref, title with its signals, owner and age. A button that opens the detail. */
 export function ItemRow({ item, tab, selected, compact, now, onOpen, depth = 0, extra }: {
-  item: Item; tab: Tab; selected: boolean; compact: boolean; now: number; onOpen: (ref: string) => void; depth?: number;
+  item: Item; tab: Tab; selected: boolean; compact: boolean; now: number; onOpen: (ref: string, uid?: string | null) => void; depth?: number;
   /** Chips after the title, such as a delivery's state. */
   extra?: ReactNode;
 }) {
   const flagged = item.attention !== null;
   return <li className="relative">
-    <button type="button" data-row={item.ref} onClick={() => onOpen(item.ref)} aria-current={selected ? "true" : undefined}
+    <button type="button" data-row={item.ref} onClick={() => onOpen(item.ref, item.uid)} aria-current={selected ? "true" : undefined}
       className={cx("group grid w-full grid-cols-[auto_minmax(0,1fr)] gap-x-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         "@min-[560px]/list:grid-cols-[2.75rem_8rem_minmax(0,1fr)_4rem] @min-[560px]/list:items-start @min-[800px]/list:grid-cols-[2.75rem_9.5rem_minmax(0,1fr)_minmax(0,7rem)_4rem]",
         compact ? "py-1.5" : "py-2.5", depth === 0 ? "px-4" : depth === 1 ? "pl-9 pr-4" : "pl-14 pr-4",

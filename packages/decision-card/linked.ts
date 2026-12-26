@@ -191,7 +191,7 @@ type Registry = { cards: Map<string, CardForNotes>; opened: Map<string, Opened>;
  * key, one shape, optional fields only). A card shown with Reply offers itself to the viewer's
  * picker while it is shown; Annotate on one of its links records the card for that document.
  */
-const REGISTRY_KEY = Symbol.for("bb-kata-decision-card/doc-notes@1");
+const REGISTRY_KEY = Symbol.for("bb-kata-decision-card/doc-notes@2");
 const registry: Registry = (() => {
   const holder = globalThis as typeof globalThis & { [REGISTRY_KEY]?: Registry };
   const found = holder[REGISTRY_KEY];
@@ -203,7 +203,7 @@ const changed = () => { registry.version++; for (const listener of registry.list
 export const subscribeCards = (listener: () => void) => { registry.listeners.add(listener); return () => { registry.listeners.delete(listener); }; };
 export const cardsVersion = () => registry.version;
 
-/** A card shown with Reply: listed in the viewer's picker, for this scope and round. */
+/** A card shown with Reply: listed in the viewer's picker, for this scope and question. */
 export function offerCard(card: CardForNotes) {
   const before = registry.cards.get(card.ref);
   if (before && JSON.stringify(before) === JSON.stringify(card)) return;

@@ -31,6 +31,8 @@ export type DecisionState = z.infer<typeof decisionStateSchema>;
 
 export const itemSchema = z.object({
   ref: z.string(),
+  /** The issue's immutable UID: a link or a write names it, so it reaches only this issue. */
+  uid: z.string().nullable(),
   shortId: z.string(),
   project: z.string(),
   title: z.string(),
@@ -130,14 +132,29 @@ export const decisionLinkSchema = z.discriminatedUnion("kind", [
 ]);
 export type DecisionLink = z.infer<typeof decisionLinkSchema>;
 
+/** The recorded answer: the comment whose UID `decision.answer_id` holds; `body` null when that comment was not read. */
+export const decisionAnswerSchema = z.object({ id: z.string(), author: z.string().nullable(), body: z.string().nullable(), at: z.string().nullable() }).strict();
+
 /**
- * What a decision card's metadata says. Every field is optional on the card: a missing or
- * malformed one is empty here, named in `unreadable`, and the body still shows.
+ * Delivery of a recorded answer to the card's creator, kept per issue UID and answer id in the
+ * plugin's storage. `pending`: not sent yet. `failed`: certainly not sent (`reason`). `sending`: a
+ * send is running. `unconfirmed`: a send started and its outcome is not known, so it is never sent
+ * again. `sent`, `queued`: bb took it; `at` is when it went or goes out.
+ */
+export const decisionDeliverySchema = z.object({
+  state: z.enum(["pending", "sending", "sent", "queued", "failed", "unconfirmed"]),
+  to: z.string().nullable(),
+  at: z.number().nullable(),
+  reason: z.string().nullable(),
+}).strict();
+
+/**
+ * What a decision card says. Every metadata field is optional on the card: a missing or malformed
+ * one is empty here, named in `unreadable`, and the body still shows. The state comes from the
+ * card's status and fields only, never from comment text.
  */
 export const decisionSchema = z.object({
-  binding: z.string().optional(),
-  recovery: z.string().optional(),
-  state: z.enum(["needs-you", "answered", "closed"]),
+  state: decisionStateSchema,
   /** The one-line question: the attention message. */
   question: z.string().nullable(),
   options: z.array(z.object({ key: z.string(), label: z.string() }).strict()),
@@ -146,16 +163,19 @@ export const decisionSchema = z.object({
   /** A recommendation that names no option, as text. */
   recommendation: z.string().nullable(),
   links: z.array(decisionLinkSchema),
-  /** `decision.round`, 1 when the key is absent; also 1 when it is unreadable (then named in `unreadable`). */
-  round: z.number().int().positive(),
-  /** Whether the card's comments hold an answer for this round (`answer r:<short>.r<round>`). */
-  answered: z.boolean(),
-  /** Whether the card still has `attentionMessageKey` at all, blank included: Reply's finish clears it. */
-  messageSet: z.boolean(),
   /** The metadata keys that were set but could not be read. */
   unreadable: z.array(z.string()),
+  /** The answer `decision.answer_id` records; null without one. */
+  answer: decisionAnswerSchema.nullable().optional(),
+  /** Delivery of that answer to the creator, when Tasks recorded it; null otherwise. */
+  delivery: decisionDeliverySchema.nullable().optional(),
+  /** Tasks started saving an answer and has not recorded it: Finish records it, posting it at most once. */
+  saving: z.boolean().optional(),
+  /** The answer is recorded, but the needs-human flag or the message is still set: Finish clears them. */
+  leftover: z.boolean().optional(),
 }).strict();
 export type Decision = z.infer<typeof decisionSchema>;
+export type DecisionDelivery = z.infer<typeof decisionDeliverySchema>;
 
 /** Parts of a view that could not be read; the rest still shows. */
 export const unavailablePartSchema = z.enum(["open", "ready", "initiatives", "recent", "close-details", "coordinators", "decisions", "decisions-closed"]);
@@ -223,7 +243,8 @@ export const detailSchema = z.object({
   fetchedAt: z.number().nullable(),
   item: itemSchema.nullable(),
   body: z.string().nullable(),
-  comments: z.array(z.object({ author: z.string(), body: z.string(), at: z.string().nullable() }).strict()),
+  /** Every comment, oldest first; `id` is its UID. */
+  comments: z.array(z.object({ id: z.string().nullable(), author: z.string(), body: z.string(), at: z.string().nullable() }).strict()),
   commentsTruncated: z.boolean(),
   links: z.array(z.object({ type: z.string(), direction: z.enum(["out", "in"]), ref: z.string(), title: z.string().nullable(), status: z.string().nullable() }).strict()),
   activity: z.array(z.object({ actor: z.string(), actions: z.array(z.string()) }).strict()),
@@ -236,6 +257,11 @@ export const detailSchema = z.object({
   writesOff: z.string().nullable(),
   /** Set when the item is a decision card: its question, options, recommendation and links. Comment and Resolve give way to Reply. */
   decision: decisionSchema.nullable(),
+  /**
+   * Set when the requested card is not there: the ref is not in its project, or now names an issue
+   * with another UID. `movedTo` is the ref of the requested UID when a read found it elsewhere.
+   */
+  missing: z.object({ movedTo: z.string().nullable() }).strict().nullable(),
 }).strict();
 export type TaskDetail = z.infer<typeof detailSchema>;
 
@@ -247,7 +273,7 @@ export const writeResultSchema = z.object({
    */
   status: z.enum(["ok", "conflict", "partial", "unknown", "error"]),
   /** The step that stopped the write. */
-  step: z.enum(["preflight", "comment", "attention", "message"]).nullable(),
+  step: z.enum(["preflight", "comment", "answer", "attention", "message"]).nullable(),
   /** Whether the comment reached Kata; `unknown` when Kata did not answer the comment itself. */
   posted: z.enum(["yes", "no", "unknown"]),
   message: z.string(),
@@ -259,17 +285,19 @@ export const writeResultSchema = z.object({
   reconcile: z.enum(["mismatch", "scope"]).optional(),
   /** The actor Kata recorded a write as, when it is not the one shown. */
   wroteAs: z.string().optional(),
-  /** Delivery to the requester. A busy queue need not have a scheduled time. */
+  /** Delivery to the creator: sent, queued, or certainly or possibly not sent (`failed`, see the message). `off` is never sent. */
   notified: z.enum(["yes", "failed", "off", "queued"]).optional(),
   queuedUntil: z.number().optional(),
   queuedFor: z.string().optional(),
-  routeRecorded: z.boolean().optional(),
   /** The item's attention as last read from Kata, when it was read. */
   fresh: z.object({ revision: z.number(), attention: z.string().nullable(), attentionMessage: z.string().nullable() }).strict().nullable(),
 }).strict();
 export type WriteResult = z.infer<typeof writeResultSchema>;
 
-const refInput = z.string().regex(/^[A-Za-z0-9][\w.-]*#[A-Za-z0-9]+$/, "Use a Kata ref such as project#abc4");
+/** A project-qualified Kata ref: a bare short ID could resolve in another project, so it is never taken. */
+export const refInput = z.string().max(200).regex(/^[A-Za-z0-9][\w.-]*#[A-Za-z0-9]+$/, "Use a project-qualified Kata ref such as project#abc4");
+/** An issue UID as Kata prints it. */
+export const uidInput = z.string().regex(/^[A-Za-z0-9-]{1,64}$/);
 const bodyInput = z.string().max(20_000).refine(value => value.trim().length > 0, "Write a comment");
 /** Reused when retrying the same write, so Kata posts the comment once. */
 const requestIdInput = z.string().regex(/^[A-Za-z0-9-]{8,64}$/);
@@ -303,7 +331,7 @@ export const rpcContract = defineRpcContract({
   },
   detail: {
     experimental_description: "One Kata item with its body, comments, links and recent activity.",
-    input: z.object({ ref: z.string().min(1).max(200), refresh: z.boolean().default(false) }).strict(),
+    input: z.object({ ref: refInput, uid: uidInput.optional(), refresh: z.boolean().default(false) }).strict(),
     output: detailSchema,
     tags: input => [tags.detail, detailTag(input.ref)],
   },
@@ -328,22 +356,11 @@ export const rpcContract = defineRpcContract({
     output: writeResultSchema,
   },
   reply: {
-    experimental_description: "Answer a decision card: post the reply as an answer comment, clear its attention flag and message only if the card has not changed since it was read, then deliver the posted answer once to the requester thread recorded on the card.",
+    experimental_description: "Answer a decision card that needs you: post the reply as one comment, record its UID in decision.answer_id and clear the needs-human flag and message, only if the card has not changed since it was read, then send the answer once to the card's creator. With an empty body, finish what an earlier reply left: record an answer being saved, clear a flag left behind, send a pending answer.",
     input: z.object({
-      ref: refInput, body: z.string().max(20_000), requestId: requestIdInput, ...writerInput,
-      // Accept legacy input only to return a useful upgrade error before doing any work.
-      binding: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-      recovery: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-      /**
-       * The revision, attention value, message and round the user saw. `attention` is null when
-       * an answer is already on the card and only its message is left to clear.
-       */
-      revision: z.number().int().nonnegative(), attention: z.string().min(1).nullable(), message: z.string().nullable(), round: z.number().int().positive(),
-      /**
-       * Earlier request ids of this same reply (at most 3), from before a restart or new write
-       * settings forced a new request: an answer tagged with one of them is this reply's own.
-       */
-      priorRequestIds: z.array(requestIdInput).max(3).default([]),
+      ref: refInput, uid: uidInput, body: z.string().max(20_000), requestId: requestIdInput, ...writerInput,
+      /** The revision, attention value and message the user saw. */
+      revision: z.number().int().nonnegative(), attention: z.string().min(1).nullable(), message: z.string().nullable(),
     }).strict(),
     output: writeResultSchema,
   },

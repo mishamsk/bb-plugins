@@ -1,9 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Decision, Item, Writer, WriteResult } from "../contract.ts";
-import { answerLength, composeReply, editDraft, editedSinceSent, editsLeftOnCard, headingAbove, linesOf, matchesOf, newDraft, notedAnnotations, notesOf, outgoingText, pickOption, placeAnnotation, readWriteEntry, REPLY_LIMIT, replyMode, replyTooLong, sendBlock, settleDraft, targetChange, targetOf, writes, type Annotation, type Draft } from "../ui/draft.ts";
+import { answerInputOf, composeReply, editDraft, editedSinceSent, headingAbove, linesOf, matchesOf, newDraft, notedAnnotations, notesOf, outgoingText, pickOption, placeAnnotation, readWriteEntry, REPLY_LIMIT, replyMode, replyTooLong, sendBlock, settleDraft, targetChange, targetFor, targetOf, writes, type Annotation, type Draft } from "../ui/draft.ts";
 import { MAX_BODY } from "../kata.ts";
-import { answerComment } from "../model.ts";
 
 const ok: WriteResult = { status: "ok", step: null, posted: "yes", message: "Comment posted.", fresh: null };
 const nothing: WriteResult = { status: "error", step: "comment", posted: "no", message: "Nothing was written.", fresh: null };
@@ -100,105 +99,72 @@ test("picking a decision option puts its key in the reply, keeping what you wrot
   assert.equal(pickOption("Only if it is cheap", "C", keys), "C: Only if it is cheap");
 });
 
-test("a reply is bound to its round and question, and a partial one is finished, never posted twice", async () => {
+test("a reply is bound to its card and question, and a partial one is finished, never posted twice", async () => {
   const sent: Draft[] = [];
-  const partial: WriteResult = { status: "partial", step: "attention", posted: "yes", message: "Comment posted; attention not cleared.", fresh: null };
-  const send = (result: WriteResult, target = { round: 1, question: "Lean plan?" }, finish = false) =>
+  const partial: WriteResult = { status: "partial", step: "attention", posted: "yes", message: "Comment posted; answer recorded; attention not cleared.", fresh: null };
+  const card = { uid: "uid-d1", question: "Lean plan?" };
+  const send = (result: WriteResult, target = card, finish = false) =>
     writes.send("plans#d1", "reply", "scope-a", async request => { sent.push(request); return result; }, { target, finish });
 
-  // The answer posts but the flag stays: the draft and its request id stay, so Reply finishes it.
-  writes.edit("plans#d1", "B", "scope-a", { round: 1, question: "Lean plan?" });
+  // The answer posts but the flag stays: the draft and its request id stay, so Finish completes it.
+  writes.edit("plans#d1", "B", "scope-a", card);
   await send(partial);
   const kept = readWriteEntry("plans#d1").draft;
   assert.deepEqual([kept.body, kept.sent, kept.requestId], ["B", "posted", sent[0]!.requestId]);
-  // Another answer was on the card (chat, or a Reply from another page), so this text was not posted: the page keeps it.
-  const unposted = settleDraft({ ...newDraft("id-x", "B"), sent: "never" }, { status: "ok", posted: "no" }, undefined, "reply");
-  assert.deepEqual([unposted.body, unposted.sent, unposted.requestId], ["B", "no", "id-x"]);
   // A clear that fails again never makes it forget the answer is on the card.
   assert.equal(settleDraft(kept, { status: "conflict", posted: "no" }, undefined, "reply").sent, "posted");
-  // Under new write settings it goes through "start a new reply", never "keep" (which would post nothing new).
-  assert.equal(sendBlock(kept, "scope-b"), "scope");
-  // Starting a new reply after a lost receipt carries the earlier request id, so Reply still knows
-  // the answer it posted (on another card here, to leave this one's sequence as it is).
-  const target9 = { round: 1, question: "Lean plan?" };
-  const sent9: Draft[] = [];
-  writes.edit("plans#d9", "B", "scope-a", target9);
-  await writes.send("plans#d9", "reply", "scope-a", async request => { sent9.push(request); throw new Error("timed out"); }, { target: target9 });
-  writes.startNew("plans#d9", "scope-b");
-  const restarted = readWriteEntry("plans#d9").draft;
-  assert.deepEqual([restarted.body, restarted.priorRequestIds, restarted.requestId === sent9[0]!.requestId], ["B", [sent9[0]!.requestId], false]);
-  await writes.send("plans#d9", "reply", "scope-b", async request => { sent9.push(request); return ok; }, { target: target9 });
-  assert.deepEqual([sent9[1]!.priorRequestIds, readWriteEntry("plans#d9").draft.body], [[sent9[0]!.requestId], ""]);
-
-  // Two scope changes in a row: lost receipt, start new under scope-b, then keep for scope-c. The
-  // first request id is still carried, with the one each change replaced, at most 3, newest last.
-  const sent8: Draft[] = [];
-  writes.edit("plans#d8", "B", "scope-a", target9);
-  await writes.send("plans#d8", "reply", "scope-a", async request => { sent8.push(request); throw new Error("timed out"); }, { target: target9 });
-  writes.startNew("plans#d8", "scope-b");
-  const second = readWriteEntry("plans#d8").draft;
-  assert.equal(sendBlock(second, "scope-c"), "moved");
-  writes.keep("plans#d8", "scope-c");
-  await writes.send("plans#d8", "reply", "scope-c", async request => { sent8.push(request); return ok; }, { target: target9 });
-  assert.deepEqual(sent8[1]!.priorRequestIds, [sent8[0]!.requestId, second.requestId]);
-  // Retargeting keeps them too, and the list stays bounded.
-  const long = { ...newDraft("id-4"), priorRequestIds: ["id-1", "id-2", "id-3"] };
-  assert.deepEqual(editDraft({ ...long, sent: "no", body: "x" }, "y", () => "id-5").priorRequestIds, ["id-2", "id-3", "id-4"]);
-  await send(ok);
+  // Finish sends no text and consumes the posted draft once it is done.
+  await send(ok, card, true);
   assert.deepEqual([sent.length, sent[1]!.requestId, readWriteEntry("plans#d1").draft.body], [2, sent[0]!.requestId, ""]);
 
-  // An earlier send that may have posted, and then a new round: never sent as the new round's answer.
-  writes.edit("plans#d1", "C", "scope-a", { round: 1, question: "Lean plan?" });
+  // A reply written for another question, or for another card at this ref, waits for review.
+  writes.edit("plans#d1", "C", "scope-a", card);
+  assert.equal(sendBlock(readWriteEntry("plans#d1").draft, "scope-a", { ...card, question: "Lean plan, then?" }), "retarget");
+  assert.equal(sendBlock(readWriteEntry("plans#d1").draft, "scope-a", { ...card, uid: "uid-other" }), "retarget");
+  await send(ok, { ...card, question: "Lean plan, then?" });
+  assert.equal(sent.length, 2);
+  // You review it and use it for the question as it is now: the same text under a new request id.
+  writes.retarget("plans#d1", "scope-a", { ...card, question: "Lean plan, then?" });
+  await send(ok, { ...card, question: "Lean plan, then?" });
+  assert.deepEqual([sent.length, sent[2]!.body, sent[2]!.requestId === sent[1]!.requestId], [3, "C", false]);
+  // A reply already sent, with its outcome open, is never moved to another question.
+  writes.edit("plans#d1", "A", "scope-a", card);
   await send({ status: "unknown", step: "comment", posted: "unknown", message: "Not known.", fresh: null });
-  const round2 = { round: 2, question: "Lean plan, then?" };
-  assert.equal(sendBlock(readWriteEntry("plans#d1").draft, "scope-a", round2), "retarget");
-  await send(ok, round2);
-  assert.equal(sent.length, 3);
-  // You review it and use it for round 2: the same text under a new request id, bound to round 2.
-  writes.retarget("plans#d1", "scope-a", round2);
-  await send(ok, round2);
-  assert.deepEqual([sent.length, sent[3]!.body, sent[3]!.requestId === sent[2]!.requestId, sent[3]!.target], [4, "C", false, round2]);
-  // A changed question in the same round needs the same review.
-  writes.edit("plans#d1", "A", "scope-a", round2);
-  assert.equal(sendBlock(readWriteEntry("plans#d1").draft, "scope-a", { round: 2, question: "Something else?" }), "retarget");
+  writes.retarget("plans#d1", "scope-a", { ...card, question: "Something else?" });
+  assert.equal(readWriteEntry("plans#d1").draft.target?.question, "Lean plan?");
 
-  // Finishing an answer already on the card goes out even with an empty draft.
+  // Finishing an answer already on the card goes out even with an empty draft, and keeps a draft that sent nothing.
   writes.discard("plans#d1");
-  await send(ok, round2, true);
-  assert.deepEqual([sent.length, sent[4]!.body], [5, ""]);
-});
+  writes.edit("plans#d1", "Unrelated note", "scope-a", card);
+  writes.discard("plans#d1");
+  await send(ok, card, true);
+  assert.deepEqual([sent.length, sent.at(-1)!.body], [5, ""]);
 
-test("a changed route blocks the draft and cannot retarget a submitted request after a scope change", async () => {
-  const ref = "plans#bound";
-  const original = { round: 1, question: "Proceed?", binding: "a".repeat(64) };
-  const moved = { ...original, binding: "b".repeat(64) };
-  writes.edit(ref, "Proceed", "scope-a", original);
-  const draft = () => readWriteEntry(ref).draft;
-  assert.equal(sendBlock(draft(), "scope-a", moved), "retarget");
-  await writes.send(ref, "reply", "scope-a", async () => {
-    throw new Error("lost response");
-  }, { target: original });
-  writes.startNew(ref, "scope-b");
-  writes.retarget(ref, "scope-b", moved);
-  assert.deepEqual([draft().target, draft().submitted?.text, sendBlock(draft(), "scope-b", moved)], [original, "Proceed", "retarget"]);
-});
-
-test("a decision card offers Reply, Finish, or nothing, from what the read shows", () => {
+  // What Reply sends: the card's UID, the revision, flag and message shown, and the text.
   const writer: Writer = { scope: "scope-a", actor: "tester", actorFrom: "setting", attentionKey: "attention", attentionMessageKey: "attention_msg", issue: "start" };
-  const card = { status: "open", attention: "needs-help", attentionMessage: "Lean plan?" } as Item;
-  const decision: Decision = { state: "needs-you", question: "Lean plan?", options: [], recommendedKey: null, recommendation: null, links: [], round: 1, answered: false, messageSet: true, unreadable: [] };
+  const item = { ref: "plans#d1", uid: "uid-d1", title: "Decide", status: "open", attention: "needs-human", attentionMessage: "Lean plan?", revision: 4 };
+  assert.deepEqual(answerInputOf(item, writer, { requestId: "req-1" }, "B"), {
+    ref: "plans#d1", uid: "uid-d1", body: "B", requestId: "req-1", scope: "scope-a", actor: "tester", attentionKey: "attention", revision: 4, attention: "needs-human", message: "Lean plan?",
+  });
+  assert.deepEqual(targetFor(item, { question: "Lean plan?" }), card);
+});
+
+test("a decision card offers Reply while it needs you, Finish for what an answer left, and nothing otherwise", () => {
+  const writer: Writer = { scope: "scope-a", actor: "tester", actorFrom: "setting", attentionKey: "attention", attentionMessageKey: "attention_msg", issue: "start" };
+  const card = { status: "open", attention: "needs-human", attentionMessage: "Lean plan?" } as Item;
+  const decision: Decision = { state: "needs-you", question: "Lean plan?", options: [], recommendedKey: null, recommendation: null, links: [], unreadable: [], answer: null, delivery: null, saving: false, leftover: false };
   assert.equal(replyMode(card, decision, writer), "reply");
   assert.equal(replyMode(card, decision, null), "none");
-  // An answer for the round is already on the card: Reply only finishes, with the flag set or only the question left.
-  assert.equal(replyMode(card, { ...decision, answered: true }, writer), "finish");
-  assert.equal(replyMode({ ...card, attention: null, attentionMessage: null }, { ...decision, state: "answered", answered: true }, writer), "finish");
-  assert.equal(replyMode({ ...card, attention: null, attentionMessage: null }, { ...decision, state: "answered", question: null, answered: true, messageSet: false }, writer), "none");
-  const cleared = { ...decision, answered: true, messageSet: false, question: null, recovery: "a".repeat(64) };
-  assert.equal(replyMode({ ...card, attention: null }, cleared, writer), "recover");
-  assert.equal(replyMode({ ...card, attention: null }, { ...cleared, recovery: "unconfirmed" }, writer), "none");
-  // A message of only spaces reads as no question, but its key is still there to clear: Finish stays.
-  assert.equal(replyMode({ ...card, attention: null, attentionMessage: null }, { ...decision, state: "answered", question: null, answered: true }, writer), "finish");
-  assert.equal(replyMode(card, { ...decision, unreadable: ["decision.round"] }, writer), "round");
+  // An open card neither flagged nor answered offers nothing: it is not asking you, and it is not answered.
+  assert.equal(replyMode({ ...card, attention: "stuck" }, { ...decision, state: "open" }, writer), "none");
+  // An answer being saved, a flag left behind, or a send not done yet: Finish.
+  assert.equal(replyMode(card, { ...decision, saving: true }, writer), "finish");
+  const answered: Decision = { ...decision, state: "answered", answer: { id: "cmt001", author: "tester", body: "B", at: null } };
+  assert.equal(replyMode(card, { ...answered, leftover: true }, writer), "finish");
+  for (const state of ["pending", "failed"] as const) assert.equal(replyMode(card, { ...answered, delivery: { state, to: "thr_request1", at: null, reason: null } }, writer), "finish");
+  // Sent, queued, or a send whose outcome is unknown: nothing more, so an answer goes at most once.
+  for (const state of ["sending", "sent", "queued", "unconfirmed"] as const) assert.equal(replyMode(card, { ...answered, delivery: { state, to: "thr_request1", at: null, reason: null } }, writer), "none");
+  assert.equal(replyMode({ ...card, status: "closed" }, { ...answered, state: "closed", leftover: true }, writer), "none");
 });
 
 const description = "## Decisions\n\n1. Ship on Friday\n   Recommended: yes.\n2. Keep the old API\n   for one more release\n   Recommended: yes.\n3. Drop the beta flag";
@@ -242,7 +208,7 @@ test("a note follows its lines when the description changes: to the nearest matc
 });
 
 test("a retry sends exactly what was sent; later edits are kept, and shown as unsent once the answer is on the card", async () => {
-  const target = { round: 1, question: "Ship it?" };
+  const target = { uid: "uid-n1", question: "Ship it?" };
   const texts: string[] = [];
   const ids: string[] = [];
   const send = (result: () => Promise<WriteResult>, finish = false) => writes.send("plans#n1", "reply", "scope-a", async (draft, text) => { texts.push(text); ids.push(draft.requestId); return await result(); }, { target, finish, description });
@@ -254,16 +220,11 @@ test("a retry sends exactly what was sent; later edits are kept, and shown as un
   writes.annotate("plans#n1", list => list.map(each => ({ ...each, note: "Actually no." })), "scope-a", target);
   const held = readWriteEntry("plans#n1").draft;
   assert.deepEqual([held.requestId, editedSinceSent(held), outgoingText(held, description)], [ids[0], true, "> 1. Ship on Friday\n\nYes.\n\nB"]);
-  await send(lost);
-  // Starting a new request (new write settings) still sends that text, now naming the first request as earlier.
-  writes.startNew("plans#n1", "scope-a");
   await send(async () => ok);
-  assert.deepEqual(texts, Array(3).fill("> 1. Ship on Friday\n\nYes.\n\nB"));
-  assert.deepEqual([ids[1] === ids[0], ids[2] === ids[0]], [true, false]);
-  // It was posted: the edit is kept as an unsent draft under a new request with no earlier ones,
-  // so the answer on the card never counts as its own.
+  assert.deepEqual([texts, ids[1] === ids[0]], [Array(2).fill("> 1. Ship on Friday\n\nYes.\n\nB"), true]);
+  // It was posted: the edit is kept as an unsent draft under a new request id.
   const left = readWriteEntry("plans#n1").draft;
-  assert.deepEqual([left.unsent, notesOf(left)[0]!.note, left.body, left.priorRequestIds, left.submitted, ids.includes(left.requestId)], ["own", "Actually no.", "B", [], undefined, false]);
+  assert.deepEqual([left.unsent, notesOf(left)[0]!.note, left.body, left.submitted, ids.includes(left.requestId)], ["own", "Actually no.", "B", undefined, false]);
   // With no edits since the send, a posted reply consumes the draft as before.
   writes.discard("plans#n1");
   writes.edit("plans#n1", "A", "scope-a", target);
@@ -277,115 +238,19 @@ test("a retry sends exactly what was sent; later edits are kept, and shown as un
   assert.equal(texts.at(-1), "C, but later");
 });
 
-test("the length check measures the answer comment the task view writes, and never stops a finish", async () => {
-  // The same comment length as the server's own answer line and quoting.
-  const text = "> 1. Ship on Friday\n\nNo.\n\n   indented  \n\nB";
-  assert.equal(answerLength("plans#ab12", 3, text), answerComment("ab12", 3, text, "deadbeef").length);
+test("the length check is Kata's comment limit, as the reply posts the text exactly, and never stops a finish", async () => {
   assert.equal(REPLY_LIMIT, MAX_BODY);
-  // Regression: under 18,000 characters, but over the limit once every one of 1,000 lines is quoted.
-  const long = Array.from({ length: 1000 }, () => "x".repeat(17)).join("\n");
-  assert.deepEqual([long.length < 18_000, replyTooLong("plans#ab12", 1, long)], [true, true]);
-  const target = { round: 1, question: "Ship it?" };
+  const long = "x".repeat(REPLY_LIMIT + 1);
+  assert.deepEqual([replyTooLong("x".repeat(REPLY_LIMIT)), replyTooLong(long)], [false, true]);
+  const target = { uid: "uid-n2", question: "Ship it?" };
   const texts: string[] = [];
   writes.edit("plans#n2", long, "scope-a", target);
   await writes.send("plans#n2", "reply", "scope-a", async (_draft, sent) => { texts.push(sent); return ok; }, { target });
   assert.equal(texts.length, 0);
-  // Reply: finish only clears what an answer already on the card left: it sends no text.
+  // Finish only completes what is on the card: it sends no text.
   await writes.send("plans#n2", "reply", "scope-a", async (_draft, sent) => { texts.push(sent); return ok; }, { target, finish: true });
   assert.deepEqual(texts, [""]);
   // Notes left empty send nothing, and bind nothing.
   writes.annotate("plans#n3", list => [...list, note("n5", 1, 1, "")], "scope-a", target);
   assert.equal(readWriteEntry("plans#n3").draft.scope, null);
-});
-
-test("held text stays held until every earlier request is settled, and through a changed question in the same round", async () => {
-  const round1 = { round: 1, question: "Ship it?" };
-  const texts: string[] = [];
-  const ids: string[] = [];
-  const send = (result: WriteResult | null, ref: string, target = round1) => writes.send(ref, "reply", readWriteEntry(ref).draft.scope ?? "scope-a", async (draft, text) => {
-    texts.push(text); ids.push(draft.requestId);
-    if (!result) throw new Error("timed out");
-    return result;
-  }, { target, description });
-  const refused: WriteResult = { status: "conflict", step: "preflight", posted: "no", message: "The item changed since it was read. Nothing was written.", fresh: null };
-
-  // Regression: "Yes" sent, outcome lost, edited to "No", restarted under new write settings. The
-  // new request's preflight is refused before it could look for the first one's answer: "Yes"
-  // stays held, so the next send still sends it, never "No".
-  writes.edit("plans#h1", "Yes", "scope-a", round1);
-  await send(null, "plans#h1");
-  writes.edit("plans#h1", "No", "scope-a", round1);
-  writes.startNew("plans#h1", "scope-b");
-  await send(refused, "plans#h1");
-  await send({ ...ok, status: "ok", posted: "yes" }, "plans#h1");
-  assert.deepEqual(texts, ["Yes", "Yes", "Yes"]);
-  // The task view found "Yes" by the earlier id: "No" is kept, said to be unsent.
-  assert.deepEqual([readWriteEntry("plans#h1").draft.body, readWriteEntry("plans#h1").draft.unsent], ["No", "own"]);
-  // A send that ends ok without posting (it cleared under another answer) says the earlier one is not there: released.
-  writes.edit("plans#h2", "Yes", "scope-a", round1);
-  await send(null, "plans#h2");
-  writes.startNew("plans#h2", "scope-b");
-  await send({ status: "ok", step: null, posted: "no", message: "Cleared under the chat's answer.", fresh: null }, "plans#h2");
-  assert.equal(readWriteEntry("plans#h2").draft.submitted, undefined);
-
-  // A changed question in the same round: the round takes one answer, so the review keeps the
-  // held text and the earlier ids. A new round lets both the text and the unsent note go.
-  writes.edit("plans#h3", "Yes", "scope-a", round1);
-  await send(null, "plans#h3");
-  const first = ids.at(-1)!;
-  writes.edit("plans#h3", "No", "scope-a", round1);
-  const reworded = { round: 1, question: "Ship it on Monday?" };
-  writes.retarget("plans#h3", "scope-a", reworded);
-  const same = readWriteEntry("plans#h3").draft;
-  assert.deepEqual([outgoingText(same), same.priorRequestIds, same.target], ["Yes", [first], reworded]);
-  writes.retarget("plans#h1", "scope-b", { round: 2, question: "Ship it now?" });
-  const next = readWriteEntry("plans#h1").draft;
-  assert.deepEqual([outgoingText(next), next.unsent], ["No", undefined]);
-});
-
-test("a fresh read that shows the earlier answer landed keeps later edits in view, and notes keep one order", async () => {
-  const round1 = { round: 1, question: "Ship it?" };
-  writes.edit("plans#h4", "Yes", "scope-a", round1);
-  await writes.send("plans#h4", "reply", "scope-a", async () => { throw new Error("timed out"); }, { target: round1 });
-  writes.edit("plans#h4", "No", "scope-a", round1);
-  const draft = readWriteEntry("plans#h4").draft;
-  const answered = { answered: true, round: 1 };
-  // Answer on the card, flag and question cleared (no Reply or Finish): the edits show as unsent.
-  assert.equal(editsLeftOnCard(draft, answered, "none"), true);
-  assert.equal(editsLeftOnCard(draft, answered, "finish"), false);
-  assert.equal(editsLeftOnCard(draft, { answered: false, round: 1 }, "none"), false);
-  assert.equal(editsLeftOnCard(draft, { answered: true, round: 2 }, "none"), false);
-  assert.equal(editsLeftOnCard({ ...draft, body: "Yes" }, answered, "none"), false);
-
-  // Overlapping notes: each shows under its last line, and goes out in that same order.
-  const wide = note("w", 3, 5, "About items 1 and 2."), narrow = note("n", 4, 4, "About item 1's line.");
-  assert.deepEqual(notedAnnotations([wide, narrow], description).map(each => each.id), ["n", "w"]);
-  assert.deepEqual(notedAnnotations([wide, narrow]).map(each => each.id), ["n", "w"]);
-});
-
-test("edits left by an answer from elsewhere are kept as unsent, and a card read never claims whose answer it is", async () => {
-  const round1 = { round: 1, question: "Ship it?" };
-  // "Yes" lost, edited to "No", restarted under new settings; the chat answered and left the flag set.
-  writes.edit("plans#h5", "Yes", "scope-a", round1);
-  await writes.send("plans#h5", "reply", "scope-a", async () => { throw new Error("timed out"); }, { target: round1 });
-  writes.edit("plans#h5", "No", "scope-a", round1);
-  writes.startNew("plans#h5", "scope-b");
-  // Finish clears under the chat's answer: ok, posted nothing. "No" is kept as unsent, from elsewhere.
-  const texts: string[] = [];
-  await writes.send("plans#h5", "reply", "scope-b", async (_draft, text) => { texts.push(text); return { status: "ok", step: null, posted: "no", message: "Cleared under the decision thread's answer.", fresh: null }; }, { target: round1, finish: true });
-  const left = readWriteEntry("plans#h5").draft;
-  assert.deepEqual([texts, left.unsent, left.body, left.submitted, left.priorRequestIds], [[""], "other", "No", undefined, []]);
-  // Without edits, it still only lets the held text go, keeping the reply's text as before.
-  writes.edit("plans#h6", "Yes", "scope-a", round1);
-  await writes.send("plans#h6", "reply", "scope-a", async () => { throw new Error("timed out"); }, { target: round1 });
-  writes.startNew("plans#h6", "scope-b");
-  await writes.send("plans#h6", "reply", "scope-b", async () => ({ status: "ok", step: null, posted: "no", message: "Cleared.", fresh: null }), { target: round1, finish: true });
-  assert.deepEqual([readWriteEntry("plans#h6").draft.unsent, readWriteEntry("plans#h6").draft.submitted, readWriteEntry("plans#h6").draft.body], [undefined, undefined, "Yes"]);
-  // A notice derived from a card read is never marked as this reply's own answer (the panel then says
-  // "An answer for this round is already on the card"); only the RPC's confirmation is.
-  writes.edit("plans#h7", "Yes", "scope-a", round1);
-  await writes.send("plans#h7", "reply", "scope-a", async () => { throw new Error("timed out"); }, { target: round1 });
-  writes.edit("plans#h7", "No", "scope-a", round1);
-  const read = readWriteEntry("plans#h7").draft;
-  assert.deepEqual([editsLeftOnCard(read, { answered: true, round: 1 }, "none"), read.unsent], [true, undefined]);
 });

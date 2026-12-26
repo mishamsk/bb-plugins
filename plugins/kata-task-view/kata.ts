@@ -2,6 +2,7 @@
 // (kata.ts). Keep fixes to them in sync with that copy. The command allowlist and the write
 // builders are this plugin's own.
 import { z } from "zod";
+import { ANSWER_KEY } from "bb-initiative-rollup/index.ts";
 import type { KataErrorKind } from "./contract.ts";
 import { effectiveSecrets, ExecutableMissingError, holdsShortSecret, redact, redactEvery, resolveExecutable, runProcess } from "./exec.ts";
 
@@ -125,6 +126,8 @@ export type KataMeta = { revision: number; metadata: Record<string, string> };
 
 const linkSchema = z.object({ type: z.string(), from: peerSchema, to: peerSchema }).loose();
 const commentSchema = z.object({
+  /** The comment's immutable UID, which `decision.answer_id` records. */
+  uid: optionalString,
   author: z.string().default(""),
   body: z.string().default(""),
   created_at: optionalString,
@@ -303,13 +306,21 @@ const COMMANDS: CommandSpec[] = [
   { words: ["meta", "get"], positional: [anyRef], flags: { "--json": "bool" } },
   // The effective actor: kata status reports the daemon's identity for the token, if it has one.
   { words: ["status"], positional: [anyRef], flags: { "--json": "bool" } },
-  // Writes: a comment, and clearing the two configured attention keys. Each runs as the write actor.
+  // Writes: a comment, recording a decision's answer, and clearing the two configured attention
+  // keys. Each runs as the write actor, and every metadata write is guarded by the issue revision.
   {
     words: ["comment"], positional: [anyRef], write: true,
     flags: { "--body": "value", "--as": "value", "--idempotency-key": "value", "--json": "bool" },
     required: ["--body", "--as", "--idempotency-key"],
     check: (flags, policy) => actorIs(flags, policy) && once(flags, "--body", "--idempotency-key") && flags.get("--body")![0]!.trim() !== ""
       && (flags.get("--body")![0]!.length <= MAX_BODY) && /^bb-ktv-[A-Za-z0-9-]{8,64}$/.test(flags.get("--idempotency-key")![0]!),
+  },
+  {
+    words: ["meta", "set"], write: true,
+    positional: [anyRef, key => key === ANSWER_KEY, value => /^[A-Za-z0-9:_-]{1,64}$/.test(value)],
+    flags: { "--if-match": "value", "--as": "value", "--json": "bool" },
+    required: ["--if-match", "--as"],
+    check: (flags, policy) => actorIs(flags, policy) && once(flags, "--if-match") && /^\d+$/.test(flags.get("--if-match")![0]!),
   },
   {
     words: ["meta", "unset"], write: true,
@@ -364,11 +375,13 @@ export const writeArgs = {
     ["comment", ref, `--body=${body}`, `--as=${actor}`, "--idempotency-key", `bb-ktv-${key}`, "--json"],
   unset: (ref: string, key: string, ifMatch: number, ifValue: string, actor: string) =>
     ["meta", "unset", ref, key, "--if-match", String(ifMatch), `--if-value=${ifValue}`, `--as=${actor}`, "--json"],
+  answer: (ref: string, commentId: string, ifMatch: number, actor: string) =>
+    ["meta", "set", ref, ANSWER_KEY, commentId, "--if-match", String(ifMatch), `--as=${actor}`, "--json"],
 };
 
 /** The issue revision a write printed, wherever kata put it; null when it printed none. */
-/** What a write's answer says: the revision it left, and the actor Kata recorded it as. */
-export type WriteReceipt = { revision: number | null; actor: string | null };
+/** What a write's answer says: the revision it left, the actor Kata recorded it as, and a new comment's UID. */
+export type WriteReceipt = { revision: number | null; actor: string | null; id?: string | null };
 const textAt = (raw: unknown, object: string, field: string): string | null => {
   const value = ((raw as Record<string, Record<string, unknown> | undefined> | null)?.[object])?.[field];
   return typeof value === "string" && value !== "" ? value : null;
@@ -382,7 +395,7 @@ function tokenActorOf(status: z.infer<typeof statusSchema>): string | null {
 }
 /** The code of the refusal when Kata would record a write as someone other than shown. */
 export const ACTOR_MISMATCH = "actor_mismatch";
-const isWrite = (args: readonly string[]) => args[0] === "comment" || (args[0] === "meta" && args[1] === "unset");
+const isWrite = (args: readonly string[]) => args[0] === "comment" || (args[0] === "meta" && (args[1] === "unset" || args[1] === "set"));
 
 export function revisionOf(raw: unknown): number | null {
   const record = (raw ?? {}) as Record<string, unknown>;
@@ -519,7 +532,13 @@ export class KataClient {
    */
   async comment(ref: string, body: string, key: string): Promise<WriteReceipt> {
     const raw = await this.run(writeArgs.comment(ref, body, this.config.writeActor, key));
-    return { revision: revisionOf(raw), actor: textAt(raw, "comment", "author") ?? textAt(raw, "event", "actor") };
+    return { revision: revisionOf(raw), actor: textAt(raw, "comment", "author") ?? textAt(raw, "event", "actor"), id: textAt(raw, "comment", "uid") };
+  }
+
+  /** Record a decision's answer: set `decision.answer_id` to the comment's UID, only if the issue is still at `ifMatch`. */
+  async setAnswer(ref: string, commentId: string, ifMatch: number): Promise<WriteReceipt> {
+    const raw = await this.run(writeArgs.answer(ref, commentId, ifMatch, this.config.writeActor));
+    return { revision: revisionOf(raw), actor: textAt(raw, "event", "actor") };
   }
 
   /** Clear one attention key only if the issue is still at `ifMatch` and the key still holds `ifValue`. */

@@ -2,30 +2,39 @@ import { useCallback, useSyncExternalStore } from "react";
 import { TABS, type Tab } from "../contract.ts";
 
 /**
- * The page's location inside the panel: `<tab>[/<item>]`, and for By initiative
- * `initiatives[/<initiative>|all[/<item>]]`. Segments arrive percent-encoded.
+ * The page's location inside the panel, the route other plugins link to:
+ * `<tab>[/<project#short>[/<uid>]]`, and for By initiative
+ * `initiatives[/<initiative>|all[/<project#short>[/<uid>]]]`. Segments are percent-encoded (`#` as
+ * `%23`). The item is always a project-qualified ref; with a UID, the page shows that issue only.
  */
-export type Route = { tab: Tab; filter: string | null; open: string | null };
+export type Route = { tab: Tab; filter: string | null; open: string | null; uid: string | null };
 
 const decode = (segment: string) => { try { return decodeURIComponent(segment); } catch { return segment; } };
 
 export function parseRoute(subPath: string): Route {
-  const [first, second, third] = subPath.split("/").filter(Boolean).map(decode);
+  const [first, second, third, fourth] = subPath.split("/").filter(Boolean).map(decode);
   const tab = (TABS as readonly string[]).includes(first ?? "") ? first as Tab : "ready";
   if (tab === "initiatives") {
-    return { tab, filter: second && second !== "all" ? second : null, open: third ?? null };
+    return { tab, filter: second && second !== "all" ? second : null, open: third ?? null, uid: third ? fourth ?? null : null };
   }
-  return { tab, filter: null, open: second ?? null };
+  return { tab, filter: null, open: second ?? null, uid: second ? third ?? null : null };
 }
 
 /** Unencoded segments for `toPluginPanel`, which encodes them. */
 export function routePath(route: Route): string {
+  const item = route.open ? [route.open, ...route.uid ? [route.uid] : []].join("/") : null;
   if (route.tab === "initiatives") {
-    if (route.open) return `initiatives/${route.filter ?? "all"}/${route.open}`;
+    if (item) return `initiatives/${route.filter ?? "all"}/${item}`;
     return route.filter ? `initiatives/${route.filter}` : "initiatives";
   }
-  return route.open ? `${route.tab}/${route.open}` : route.tab;
+  return item ? `${route.tab}/${item}` : route.tab;
 }
+
+/** The input of a detail read: the ref, and the UID when the link named one. */
+export const detailInput = (ref: string, uid: string | null) => ({ ref, refresh: false, ...uid ? { uid } : {} });
+
+/** A project-qualified Kata ref (`project#short`): the only kind of item ref the page opens. */
+export const isQualifiedRef = (ref: string) => /^[A-Za-z0-9][\w.-]*#[A-Za-z0-9]+$/.test(ref);
 
 export type Grouping = "project" | "initiative" | "owner";
 export type Prefs = {

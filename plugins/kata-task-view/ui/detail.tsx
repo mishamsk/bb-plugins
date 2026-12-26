@@ -11,23 +11,24 @@ import { Composer } from "bb-kata-decision-card/composer.tsx";
 import { WebText } from "bb-kata-decision-card/web-text.tsx";
 import { unavailableReply } from "./draft.ts";
 import { AttentionBadge, PriorityMark } from "./rows.tsx";
+import { detailInput } from "./state.ts";
 
-/** The card's Reply, through this plugin's own reply RPC; the answer is checked for shape like the reads. */
+/** The card's Reply and Finish, through this plugin's own reply RPC; the answer is checked for shape like the reads. */
 function useReplyCall(): ReplyCall {
   const rpc = useRpc<typeof rpcContract>();
   return useCallback(async input => {
     const status = await rpc.call("replyStatus", {}).catch(() => null);
-    if (!input.binding || status?.directReply !== true) return unavailableReply();
+    if (!input.uid || status?.directReply !== true) return unavailableReply();
     if (!status.reply) return { status: "error", posted: "no", step: "preflight", fresh: null, message: "Reply is disabled in Tasks. Nothing was sent." } as const;
-    return currentWriteResult(await rpc.call("reply", input));
+    return currentWriteResult(await rpc.call("reply", { ...input, uid: input.uid }));
   }, [rpc]);
 }
 
 /** One item: header, attention with the composer, body, comments, links and recent activity. */
-export function DetailPane({ itemRef, onClose, onOpen, now }: {
-  itemRef: string; onClose: () => void; onOpen: (ref: string) => void; now: number;
+export function DetailPane({ itemRef, uid, onClose, onOpen, now }: {
+  itemRef: string; uid: string | null; onClose: () => void; onOpen: (ref: string, uid?: string | null) => void; now: number;
 }) {
-  const query = useRpcQuery({ contract: rpcContract, method: "detail", input: { ref: itemRef, refresh: false } });
+  const query = useRpcQuery({ contract: rpcContract, method: "detail", input: detailInput(itemRef, uid) });
   const detail = useMemo(() => currentDetail(query.data), [query.data]);
   // A copy an older build of the plugin read: read it again rather than render it.
   const outdated = query.data !== undefined && detail === undefined;
@@ -60,7 +61,11 @@ export function DetailPane({ itemRef, onClose, onOpen, now }: {
           <button type="button" onClick={() => { void query.refetch(); }} className="mt-2 block rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-raised">Retry</button>
         </ErrorBanner></div>
         : !detail ? <SkeletonRows rows={6} /> : null}
-      {detail?.state === "error" ? <div className="p-5"><ErrorBanner title="Kata could not be read">{detail.error?.message}</ErrorBanner></div> : null}
+      {detail?.missing ? <div className="p-5"><ErrorBanner title="This card is not here">
+        {detail.error?.message} Nothing else is shown in its place.
+        {detail.missing.movedTo ? <button type="button" onClick={() => onOpen(detail.missing!.movedTo!, uid)} className="mt-2 block rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-raised">Open it at {detail.missing.movedTo}</button> : null}
+      </ErrorBanner></div>
+        : detail?.state === "error" ? <div className="p-5"><ErrorBanner title="Kata could not be read">{detail.error?.message}</ErrorBanner></div> : null}
       {item ? <>
         <dl className="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-5 py-4 text-xs">
           <dt className="text-muted-foreground">Priority</dt><dd><PriorityMark priority={item.priority} /></dd>
@@ -73,7 +78,8 @@ export function DetailPane({ itemRef, onClose, onOpen, now }: {
           {item.close ? <><dt className="text-muted-foreground">Closed</dt><dd className="text-foreground">{item.close.reason ?? "closed"}{item.close.actor ? ` by ${item.close.actor}` : ""}{item.close.evidence.length ? ` · ${item.close.evidence.join(", ")}` : ""}{item.close.message ? <span className="mt-0.5 block text-muted-foreground">{item.close.message}</span> : null}</dd></> : null}
         </dl>
         <WriteOutcome itemRef={item.ref} />
-        {detail?.decision ? <DecisionPanel item={item} decision={detail.decision} writer={item.status !== "closed" ? detail.writer : null} writesOff={detail.writesOff} reply={reply} description={detail.body} />
+        {detail?.state === "stale" ? <div className="mx-5 mb-4"><ErrorBanner tone="warning" title="An older copy of this card">Kata could not be read just now, so this may be out of date; writes check the card again first.</ErrorBanner></div> : null}
+        {detail?.decision ? <DecisionPanel item={item} decision={detail.decision} writer={item.status !== "closed" ? detail.writer : null} writesOff={detail.writesOff} reply={reply} description={detail.body} ago={at => ago(at, now)} />
           : item.attention ? <section className="mx-5 mb-4 rounded-xl border border-destructive/40 bg-surface-destructive/60 p-4">
           <div className="flex flex-wrap items-center gap-2"><AttentionBadge value={item.attention} /><span className="text-[11px] text-muted-foreground">revision {item.revision ?? "?"}</span></div>
           <p className="mt-2 text-sm font-medium leading-snug text-foreground wrap-anywhere"><WebText text={item.attentionMessage ?? "Flagged without a message."} /></p>
@@ -85,7 +91,7 @@ export function DetailPane({ itemRef, onClose, onOpen, now }: {
           <ul className="space-y-1">{item.blockedBy.map(peer => <li key={peer.ref}><RefButton refText={peer.ref} title={peer.title} onOpen={onOpen} /></li>)}</ul>
         </Section> : null}
         <CardText body={detail?.body ?? null} comments={detail?.comments ?? []} commentsTruncated={detail?.commentsTruncated ?? false} ago={at => ago(at, now)}
-          annotate={detail ? annotateTarget(item, detail.decision, item.status !== "closed" ? detail.writer : null) : null} />
+          annotate={detail ? annotateTarget(item, detail.decision, item.status !== "closed" ? detail.writer : null) : null} answerId={detail?.decision?.answer?.id ?? null} />
         {detail && detail.links.length > 0 ? <Section title="Links">
           <ul className="space-y-1">{detail.links.map(link => <li key={`${link.type}:${link.direction}:${link.ref}`} className="flex items-baseline gap-2 text-xs">
             <span className="w-20 shrink-0 text-muted-foreground">{linkLabel(link.type, link.direction)}</span>

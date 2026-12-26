@@ -5,46 +5,47 @@ import { DOC_VIEWER_ID, docTargetOf, isDocNote, offerCard, openedFrom, withdrawC
 import type { AnnotateTarget } from "./annotate.tsx";
 import { CardGlyph as Glyph, cx } from "./glyphs.tsx";
 import { useNoteCount, useWriteEntry } from "./react.ts";
-import { draftText, editedSinceSent, editsLeftOnCard, linkedNotes, notedAnnotations, notesOf, outgoingText, referenceOf, pickOption, REPLY_LIMIT, replyInputOf, replyMode, replyTooLong, scopeMoved, sendBlock, targetFor, upgradeMessage, writes, type Annotation, type Draft, type DraftTarget, type WriteKind } from "./store.ts";
-import { outcomeMessage } from "./outcome.ts";
-import type { CardItem, Decision, DecisionLink, ReplyCall, Writer, WriteResult } from "./types.ts";
+import { answerInputOf, draftText, editedSinceSent, linkedNotes, notedAnnotations, notesOf, outgoingText, referenceOf, pickOption, REPLY_LIMIT, replyMode, replyTooLong, resendable, scopeMoved, sendBlock, targetFor, writes, type Annotation, type Draft, type DraftTarget, type ReplyMode, type WriteKind } from "./store.ts";
+import { localClock, outcomeMessage } from "./outcome.ts";
+import type { CardItem, Decision, DecisionDelivery, DecisionLink, ReplyCall, Writer, WriteResult } from "./types.ts";
 
-const STATE_LABEL: Record<Decision["state"], string> = { "needs-you": "Needs you", answered: "Answered, awaiting follow-up", closed: "Closed" };
+const STATE_LABEL: Record<Decision["state"], string> = { "needs-you": "Needs you", answered: "Answered · awaiting the creator", open: "Open · not asking you", closed: "Handled" };
 
 /** A decision card's state as a labelled badge. */
 function StateBadge({ state }: { state: Decision["state"] }) {
   return <span className={cx("inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider",
     state === "needs-you" ? "bg-surface-destructive text-destructive-text" : "border border-border text-muted-foreground")}>
-    {state === "needs-you" ? <Glyph name="warning" className="size-3" /> : state === "answered" ? <Glyph name="check" className="size-3" /> : null}
+    {state === "needs-you" ? <Glyph name="warning" className="size-3" /> : state === "answered" || state === "closed" ? <Glyph name="check" className="size-3" /> : null}
     {STATE_LABEL[state]}
   </span>;
 }
 
 /**
  * A decision card: its state, the question, the options with the recommended one marked, its
- * links, and Reply while it needs you. On these cards Reply replaces Comment and Resolve.
+ * links, the recorded answer and its delivery to the creator, and what you can do from here:
+ * Reply while it needs you, Finish while an answer is left part way. On these cards Reply
+ * replaces Comment and Resolve.
  */
-export function DecisionPanel({ item, decision, writer, writesOff, reply, description = null, onAnnotateOpen }: {
+export function DecisionPanel({ item, decision, writer, writesOff, reply, description = null, onAnnotateOpen, ago }: {
   item: CardItem; decision: Decision; writer: Writer | null; writesOff: string | null;
-  /** Sends a reply: the task view's own `reply` RPC, called by whichever page shows the card. */
+  /** Sends a reply, or with no text a Finish: the task view's own `reply` RPC. */
   reply: ReplyCall;
   /** The card's description as shown below it: notes on it go out in the order they show there. */
   description?: string | null;
-  /** Called once bb took an Annotate open, so a page over bb's panel (Mission control's modal) can get out of its way. */
+  /** Called once bb took an Annotate open, so a page over bb's panel can get out of its way. */
   onAnnotateOpen?: (() => void) | undefined;
+  /** Formats a comment's time ("4m ago"). */
+  ago?: ((at: string | null) => string) | undefined;
 }) {
   const { draft, busy } = useWriteEntry(item.ref);
-  if (!decision.binding) { writer = null; writesOff = upgradeMessage; }
   const mode = replyMode(item, decision, writer);
   const canReply = mode === "reply";
-  const target: DraftTarget = targetFor(decision);
-  // The guarded final clear removed this question. Keep the original draft's wording on recovery.
-  if (mode === "recover" && draft.target?.binding === decision.binding && draft.target) target.question = draft.target.question;
+  const target = targetFor(item, decision);
   const keys = decision.options.map(option => option.key);
   const pick = (key: string) => { if (writer && busy === null) writes.edit(item.ref, pickOption(draft.body, key, keys), writer.scope, target); };
   // A card you can reply to is listed in the "Annotate for card" viewer's picker while it is
-  // shown; Annotate on one of its links binds that document's notes to this reply, for this scope
-  // and round. Shown without Reply, it ends those bindings too.
+  // shown; Annotate on one of its links binds that document's notes to this reply. Shown without
+  // Reply, it ends those bindings too.
   const offered = canReply && writer ? JSON.stringify({ ref: item.ref, title: item.title, scope: writer.scope, target, links: decision.links } satisfies CardForNotes) : null;
   useEffect(() => {
     if (!offered) { withdrawCard(item.ref, "done"); return; }
@@ -52,17 +53,18 @@ export function DecisionPanel({ item, decision, writer, writesOff, reply, descri
     return () => withdrawCard(item.ref, "gone");
   }, [offered, item.ref]);
   const linked = notesOf(draft).filter(isDocNote);
+  const answer = decision.answer ?? null;
   return <section aria-label="Decision" className={cx("mx-5 mb-4 min-w-0 rounded-xl border p-4", decision.state === "needs-you" ? "border-destructive/40 bg-surface-destructive/60" : "border-border bg-surface-recessed/40")}>
     <div className="flex flex-wrap items-center gap-2">
       <StateBadge state={decision.state} />
-      <span className="text-[11px] text-muted-foreground">Decision{mode === "round" ? null : ` · round ${decision.round}`}</span>
+      <span className="text-[11px] text-muted-foreground">Decision</span>
     </div>
     <p className="mt-2 text-base font-medium leading-snug text-foreground wrap-anywhere"><WebText text={decision.question ?? item.title} /></p>
     {decision.options.length > 0 ? <div className="mt-3">
       <p className="mb-1.5 text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">Options{canReply ? <span className="font-normal normal-case tracking-normal"> · tap one to reply with it</span> : null}</p>
       <ul className="space-y-1.5">{decision.options.map(option => {
         const recommended = option.key === decision.recommendedKey;
-        const picked = draft.body.trim() === option.key || draft.body.trim().startsWith(`${option.key}:`);
+        const picked = canReply && (draft.body.trim() === option.key || draft.body.trim().startsWith(`${option.key}:`));
         const content = <>
           {/* A long key is cut short at its end in the chip; the full key is its title. */}
           <span title={option.key} className={cx("inline-flex h-6 min-w-6 max-w-[5.5rem] shrink-0 items-center rounded-md px-1 font-mono text-xs font-semibold",
@@ -87,17 +89,54 @@ export function DecisionPanel({ item, decision, writer, writesOff, reply, descri
         {offered ? <AnnotateLink card={offered} link={link} onOpen={onAnnotateOpen} /> : null}
       </li>)}</ul>
     </div> : null}
-    {linked.length > 0 ? <LinkedNotes itemRef={item.ref} notes={linked} links={decision.links} writer={writer} target={target} busy={busy} /> : null}
+    {linked.length > 0 ? <LinkedNotes itemRef={item.ref} notes={linked} links={decision.links} writer={canReply ? writer : null} target={target} busy={busy} /> : null}
     {decision.unreadable.length > 0 ? <p className="mt-3 text-xs text-warning-text">Could not read {decision.unreadable.join(", ")} on this card; the description below has the full text.</p> : null}
-    {draft.unsent || editsLeftOnCard(draft, decision, mode) ? <UnsentEdits itemRef={item.ref} draft={draft} busy={busy} description={description} links={decision.links} inBox={mode === "reply"} own={draft.unsent === "own"} /> : null}
-    {mode === "round" ? <p className="mt-3 text-xs text-warning-text">Reply is off: the card's round cannot be read, so an answer could not name it. Answer in the decision thread.</p>
-      : mode === "finish" || mode === "recover" ? <FinishBox item={item} decision={decision} writer={writer!} target={target} reply={reply} description={description} />
+    {answer ? <AnswerView answer={answer} delivery={decision.delivery ?? null} ago={ago} /> : null}
+    <DraftLeft itemRef={item.ref} draft={draft} busy={busy} mode={mode} takesReply={decision.state === "needs-you" && !decision.saving} description={description} links={decision.links} />
+    {mode === "finish" ? <FinishBox item={item} decision={decision} writer={writer!} reply={reply} />
       : mode === "reply" ? <ReplyBox item={item} decision={decision} writer={writer!} target={target} reply={reply} description={description} />
-      : decision.recovery === "unconfirmed" ? <p className="mt-3 text-xs text-warning-text">Delivery unconfirmed. Check the requester thread, queue and Kata before taking action. Automatic delivery is blocked.</p>
-      : decision.state !== "needs-you" && !decision.recovery && !decision.messageSet ? null
-      : writesOff ? <p className="mt-3 text-xs text-warning-text">{writesOff}</p>
-      : <p className="mt-3 text-xs text-muted-foreground">Read-only: set the Kata task view's <code className="font-mono">writeActor</code> to reply from here, or answer in the decision thread.</p>}
+      : <ModeNote item={item} decision={decision} writer={writer} writesOff={writesOff} />}
   </section>;
+}
+
+/** Why the card offers nothing to do here. */
+function ModeNote({ item, decision, writer, writesOff }: { item: CardItem; decision: Decision; writer: Writer | null; writesOff: string | null }) {
+  const note = "mt-3 text-xs text-muted-foreground";
+  if (decision.state === "closed") return <p className={note}>Handled: its creator closed this decision.{decision.answer ? "" : " No answer was recorded on it."}</p>;
+  if (decision.state === "open") return <p className={note}>Not asking you: the card is open without a needs-human flag or an answer{item.attention ? ` (flag: ${item.attention})` : ""}. Reply opens once its creator flags it needs-human.</p>;
+  if (decision.state === "answered") {
+    const stuck = decision.leftover || decision.saving || resendable(decision);
+    if (!stuck) return <p className={note}>Its creator has the answer and closes the decision once it is handled.</p>;
+  }
+  if (writesOff) return <p className="mt-3 text-xs text-warning-text">{writesOff}</p>;
+  if (!writer) return <p className={note}>Read-only: set the Kata task view's <code className="font-mono">writeActor</code> to reply from here, or answer in the decision thread.</p>;
+  return null;
+}
+
+/** The recorded answer, found by `decision.answer_id`, and where its delivery to the creator stands. */
+function AnswerView({ answer, delivery, ago }: { answer: NonNullable<Decision["answer"]>; delivery: DecisionDelivery | null; ago: ((at: string | null) => string) | undefined }) {
+  return <div className="mt-4 rounded-lg border border-border bg-card p-3" role="group" aria-label="Recorded answer">
+    <p className="flex flex-wrap items-baseline justify-between gap-2 text-[11px] text-muted-foreground">
+      <span><span className="font-medium uppercase tracking-[0.14em]">Answer</span>{answer.author ? <> · <span className="text-foreground">{answer.author}</span></> : null}</span>
+      <span title={answer.at ?? undefined}>{answer.at ? ago ? ago(answer.at) : answer.at : null} <code className="font-mono">{answer.id}</code></span>
+    </p>
+    {answer.body !== null ? <Markdown content={answer.body} className="mt-1.5 text-sm" />
+      : <p className="mt-1.5 text-xs text-warning-text">The comment this answer names is not among the comments read. Open the card in Kata to read it.</p>}
+    {delivery ? <p className={cx("mt-2 text-xs", delivery.state === "failed" || delivery.state === "unconfirmed" ? "text-warning-text" : "text-muted-foreground")}>{deliveryText(delivery)}</p> : null}
+  </div>;
+}
+
+/** Where the answer's delivery to the creator stands, in a sentence. */
+export function deliveryText(delivery: DecisionDelivery, clock: (at: number) => string = localClock): string {
+  const to = delivery.to ? ` to ${delivery.to}` : " to its creator";
+  switch (delivery.state) {
+    case "pending": return `Not sent${to} yet.`;
+    case "sending": return `Sending${to}…`;
+    case "sent": return `Sent${to}${delivery.at ? ` at ${clock(delivery.at)}` : ""}.`;
+    case "queued": return `Queued${to}${delivery.at ? ` for ${clock(delivery.at)}` : ""}.`;
+    case "failed": return `Not sent${to}: ${delivery.reason ?? "the send did not start"} The answer stays on the card.`;
+    case "unconfirmed": return `A send${to} started, and whether it arrived is not known. It is never sent twice: check ${delivery.to ?? "the creator's thread"}.`;
+  }
 }
 
 const linkClass = "inline-flex min-w-0 max-w-full items-center gap-1 text-foreground underline decoration-muted-foreground/40 underline-offset-2 hover:decoration-foreground";
@@ -189,44 +228,44 @@ function CopyPath({ label, path }: { label: string; path: string }) {
   </span>;
 }
 
-/**
- * Sends the draft as this card's reply, for the card as this read shows it: the text
- * `writes.send` picks (what it sent before, while that may be on the card), or none for a finish.
- */
-function useReply(item: CardItem, decision: Decision, writer: Writer, target: DraftTarget, reply: ReplyCall, description: string | null) {
-  return (finish: boolean) => void writes.send(item.ref, "reply", writer.scope, (draft, text) => reply(replyInputOf(item, decision, writer, draft, text)), {
-    target, finish, description, links: decision.links, recovery: replyMode(item, decision, writer) === "recover",
+/** Sends the draft as this card's reply (with text) or Finish (without), for the card as this read shows it. */
+function useReply(item: CardItem, decision: Decision, writer: Writer, reply: ReplyCall, description: string | null) {
+  const target = targetFor(item, decision);
+  return (finish: boolean) => void writes.send(item.ref, "reply", writer.scope, (draft, text) => reply(answerInputOf(item, writer, draft, text)), {
+    target, finish, description, links: decision.links,
   });
 }
 
 /**
- * Edits left after an earlier answer of this reply was posted: they were not sent. They stay here
- * to copy or discard, and go out as a new reply only while the card's round still takes one.
+ * Text the draft holds that the card no longer takes as a reply: edits made after the answer on
+ * the card was sent, a reply written while the card stopped asking, or a send whose outcome was
+ * never confirmed. It stays here to copy or discard, never sent on its own.
  */
-function UnsentEdits({ itemRef, draft, busy, description, links, inBox, own }: { itemRef: string; draft: Draft; busy: WriteKind | null; description: string | null; links: DecisionLink[]; inBox: boolean;
-  /** Whether the reply RPC confirmed the answer on the card is this reply's own; a card read cannot tell. */
-  own: boolean;
-}) {
+function DraftLeft({ itemRef, draft, busy, mode, takesReply, description, links }: { itemRef: string; draft: Draft; busy: WriteKind | null; mode: ReplyMode; takesReply: boolean; description: string | null; links: DecisionLink[] }) {
   const [copied, setCopied] = useState(false);
   const text = draftText(draft, description, links);
+  if (takesReply || busy !== null || !text.trim() || (mode === "finish" && draft.submitted)) return null;
   const copy = async () => {
     try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { setCopied(false); }
   };
-  return <div className="mt-3 rounded-lg border border-warning/40 p-3 text-xs text-warning-text" role="group" aria-label="Edits not sent">
-    <p>{own ? "Your earlier answer is on the card" : "An answer for this round is already on the card"}; your later edits were not sent.{inBox ? " They are in the box below: Reply sends them as a new reply." : " The card takes no new reply for this round, so they are kept here to copy."}</p>
-    {!inBox && text.trim() ? <blockquote className="mt-2 max-h-60 overflow-y-auto whitespace-pre-wrap border-l-2 border-warning/40 pl-2 text-foreground select-text wrap-anywhere">{text}</blockquote> : null}
+  const why = draft.unsent === "own" ? "Your answer is on the card; these later edits were not sent."
+    : draft.submitted ? "An earlier send of this reply never confirmed its outcome. Compare it with the card's answer above, then discard it."
+    : "This reply was not sent: the card no longer takes one.";
+  return <div className="mt-3 rounded-lg border border-warning/40 p-3 text-xs text-warning-text" role="group" aria-label="Reply not sent">
+    <p>{why}</p>
+    <blockquote className="mt-2 max-h-60 overflow-y-auto whitespace-pre-wrap border-l-2 border-warning/40 pl-2 text-foreground select-text wrap-anywhere">{text}</blockquote>
     <div className="mt-2 flex flex-wrap gap-2">
-      {!inBox ? <button type="button" onClick={() => { void copy(); }} className={cx(buttonClass, "min-h-11 border border-border bg-card font-medium text-foreground hover:bg-surface-raised sm:min-h-0")}>{copied ? "Copied" : "Copy"}</button> : null}
-      <button type="button" onClick={() => writes.discard(itemRef)} disabled={busy !== null} className={cx(buttonClass, "min-h-11 text-muted-foreground hover:bg-surface-raised hover:text-foreground sm:min-h-0")}>Discard them</button>
+      <button type="button" onClick={() => { void copy(); }} className={cx(buttonClass, "min-h-11 border border-border bg-card font-medium text-foreground hover:bg-surface-raised sm:min-h-0")}>{copied ? "Copied" : "Copy"}</button>
+      <button type="button" onClick={() => writes.discard(itemRef)} className={cx(buttonClass, "min-h-11 text-muted-foreground hover:bg-surface-raised hover:text-foreground sm:min-h-0")}>Discard</button>
     </div>
   </div>;
 }
 
 /**
- * Reply to a card that needs you. One tap posts the reply as an answer comment, clears the flag
- * and message only if the card is as this read showed it (revision, flag, message, round), and
- * delivers the posted answer to the requester when enabled. The draft store keeps the request id
- * across retries. A draft written for another round or question waits for review.
+ * Reply to a card that needs you. One tap posts the reply, with its notes, as one comment, records
+ * that comment's UID in `decision.answer_id`, clears the flag and message only if the card is as
+ * this read showed it, and sends the answer once to the card's creator. The draft keeps its
+ * request id across retries, and the task view saves the answer under it, so it posts at most once.
  */
 function ReplyBox({ item, decision, writer, target, reply: call, description }: { item: CardItem; decision: Decision; writer: Writer; target: DraftTarget; reply: ReplyCall; description: string | null }) {
   const { draft, busy } = useWriteEntry(item.ref);
@@ -239,9 +278,9 @@ function ReplyBox({ item, decision, writer, target, reply: call, description }: 
   const onLines = notedAnnotations(held).length;
   const onDocs = linkedNotes(held).length;
   const notes = onLines + onDocs;
-  const tooLong = replyTooLong(item.ref, decision.round, text);
+  const tooLong = replyTooLong(text);
   const ready = text.trim().length > 0 && !tooLong && busy === null && block === null;
-  const reply = useReply(item, decision, writer, target, call, description);
+  const reply = useReply(item, decision, writer, call, description);
   return <div className="mt-4 space-y-2">
     <label htmlFor={fieldId} className="flex flex-wrap items-center justify-between gap-x-2 text-xs text-muted-foreground">
       <span className="font-medium text-foreground">Your reply</span>
@@ -255,38 +294,42 @@ function ReplyBox({ item, decision, writer, target, reply: call, description }: 
       <summary className="cursor-pointer text-foreground">{notesSummary(onLines, onDocs)} · <span className="text-muted-foreground">{resend ? "Preview what Reply sends again" : "Preview the reply"}</span></summary>
       <pre className="mt-2 max-h-72 overflow-y-auto whitespace-pre-wrap font-mono text-[11.5px] text-foreground wrap-anywhere">{text}</pre>
     </details> : null}
-    {tooLong ? <p className="text-xs text-warning-text">This reply is too long for a Kata comment: with the lines your notes quote, the answer line and the quoting, it must fit in {REPLY_LIMIT.toLocaleString("en")} characters. Shorten it, or note fewer lines.</p> : null}
+    {tooLong ? <p className="text-xs text-warning-text">This reply is too long for a Kata comment: with the lines your notes quote it must fit in {REPLY_LIMIT.toLocaleString("en")} characters. Shorten it, or note fewer lines.</p> : null}
     <DraftBlock itemRef={item.ref} writer={writer} draft={draft} busy={busy} target={target} />
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <button type="button" onClick={() => reply(false)} disabled={!ready}
         className="min-h-11 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 sm:min-h-0 sm:py-1.5 sm:text-xs">
         {busy === "reply" ? "Replying…" : "Reply"}
       </button>
-      <span className="min-w-0 flex-1 text-[11px] text-muted-foreground">Posts your answer on the card and clears the flag if unchanged. When delivery is on, the requester gets your answer. Receipts contain only references.</span>
+      <span className="min-w-0 flex-1 text-[11px] text-muted-foreground">Posts your answer as one comment, records it as the card's answer and clears the flag if the card is unchanged, then sends it once to the card's creator. The card stays open for its creator.</span>
     </div>
   </div>;
 }
 
 /**
- * An answer for this round is already on the card, but its flag or message is still set: Reply
- * clears what is left, under the same guards, and posts nothing.
+ * An answer left part way: being saved but not recorded, recorded with the flag or message still
+ * set, or recorded and not yet sent to the creator. Finish completes what is left, under the
+ * same guards, and posts nothing new; it sends the answer at most once.
  */
-function FinishBox({ item, decision, writer, target, reply: call, description }: { item: CardItem; decision: Decision; writer: Writer; target: DraftTarget; reply: ReplyCall; description: string | null }) {
-  const { draft, busy } = useWriteEntry(item.ref);
-  const reply = useReply(item, decision, writer, target, call, description);
-  const blocked = sendBlock(draft, writer.scope, target) !== null;
-  const recover = replyMode(item, decision, writer) === "recover";
-  const left = item.attention !== null ? "its flag is still set" : "its question is still set";
+function FinishBox({ item, decision, writer, reply: call }: { item: CardItem; decision: Decision; writer: Writer; reply: ReplyCall }) {
+  const { busy } = useWriteEntry(item.ref);
+  const reply = useReply(item, decision, writer, call, null);
+  const delivery = decision.delivery ?? null;
+  const steps = [
+    decision.saving ? "record the answer started here (posted at most once)" : null,
+    decision.saving || decision.leftover ? "clear the needs-human flag and message if the card is unchanged" : null,
+    decision.saving || resendable(decision) ? `send the answer once to ${delivery?.to ?? "the card's creator"}` : null,
+  ].filter(Boolean);
+  const label = decision.saving ? "Finish saving the answer" : decision.leftover ? "Finish" : "Send to the creator";
   return <div className="mt-4 space-y-2 rounded-lg border border-border bg-card p-3">
-    <p className="text-sm text-foreground">An answer for round {decision.round} is already on the card. {recover ? "Review it in the comments before delivery." : `However, ${left}.`}</p>
-    {decision.recovery === "unconfirmed" ? <p className="text-xs text-warning-text">Delivery unconfirmed. Finish only clears the remaining fields. Check the requester thread, queue and Kata.</p> : null}
-    {!recover || blocked ? <DraftBlock itemRef={item.ref} writer={writer} draft={draft} busy={busy} target={target} field={false} /> : null}
+    <p className="text-sm text-foreground">{decision.saving ? "An answer to this card was started and is not recorded yet." : decision.leftover ? "The answer is recorded, but the card still asks for you." : "The answer is recorded and not sent to its creator yet."}</p>
+    <p className="text-xs text-muted-foreground">Finish will {steps.join(", then ")}.</p>
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-      <button type="button" onClick={() => reply(true)} disabled={busy !== null || blocked}
+      <button type="button" onClick={() => reply(true)} disabled={busy !== null}
         className="min-h-11 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 sm:min-h-0 sm:py-1.5 sm:text-xs">
-        {busy === "reply" ? "Finishing…" : recover ? "Deliver posted answer" : "Reply: finish"}
+        {busy === "reply" ? "Finishing…" : label}
       </button>
-      <span className="min-w-0 flex-1 text-[11px] text-muted-foreground">{recover ? "Only delivers the verified answer. Leaves the answer and flags unchanged." : "Clears the remaining fields if unchanged. Posts no second answer."}</span>
+      <span className="min-w-0 flex-1 text-[11px] text-muted-foreground">Posts as <code className="font-mono">{writer.actor}</code>. Nothing is posted twice and nothing goes to anyone but the creator.</span>
     </div>
   </div>;
 }
@@ -294,32 +337,23 @@ function FinishBox({ item, decision, writer, target, reply: call, description }:
 const buttonClass = "rounded-md px-3 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /**
- * Why the draft cannot go out as it is, with what to do: keep it for new write settings, or
- * check the comments and start again when it may already be posted. Shared by Comment and Reply.
+ * Why the draft cannot go out as it is, with what to do: keep it for new write settings, review
+ * it for the card's question as it is now, or check the card and start again when it may already
+ * be posted. Shared by Comment and Reply.
  */
-export function DraftBlock({ itemRef, writer, draft, busy, target = null, field = true }: {
+export function DraftBlock({ itemRef, writer, draft, busy, target = null }: {
   itemRef: string; writer: Writer; draft: Draft; busy: WriteKind | null; target?: DraftTarget | null;
-  /** Whether the draft's text is in a box above; without one (Finish), the text is shown here. */
-  field?: boolean;
 }): ReactNode {
   const block = sendBlock(draft, writer.scope, target);
   if (block === "retarget" && target && draft.target) {
     const was = draft.target;
-    if (was.round === target.round && was.binding !== target.binding) return <div className="rounded-lg border border-warning/40 p-3 text-xs text-warning-text">
-      <p>The card, requester or delivery settings changed, or this draft came from an older page. Check the card before continuing.</p>
-      {draft.submitted ? <p>Check the earlier submission in Kata and the original thread. This submission cannot be redirected.</p>
-        : <button type="button" onClick={() => writes.retarget(itemRef, writer.scope, target)} disabled={busy !== null} className={buttonClass}>Keep for the reviewed card and settings</button>}
-      <button type="button" onClick={() => writes.discard(itemRef)} disabled={busy !== null} className={buttonClass}>Discard draft</button>
-    </div>;
+    const otherCard = (was.uid ?? null) !== (target.uid ?? null);
     return <div className="rounded-lg border border-warning/40 p-3 text-xs text-warning-text" role="group" aria-label="Review before sending">
-      <p>This reply was written for {was.round !== target.round ? `round ${was.round}` : "an earlier question"}{was.question ? <>: <q className="wrap-anywhere">{was.question}</q></> : null}.
-        {" "}The card is now on {was.round !== target.round ? `round ${target.round}` : "a new question"}{target.question ? <>: <q className="wrap-anywhere">{target.question}</q></> : null}.
-        {draft.sent === "unknown" || draft.sent === "posted" ? ` It may already be on the card as the round ${was.round} answer; check the comments.` : null}
-        {field ? " Review the text above, then use it for this card as it is now, or discard it." : null}</p>
-      {!field && outgoingText(draft).trim() ? <blockquote className="mt-2 whitespace-pre-wrap border-l-2 border-warning/40 pl-2 text-foreground wrap-anywhere">{outgoingText(draft)}</blockquote> : null}
-      {!field ? <p className="mt-2">Use it for this card as it is now, or discard it.</p> : null}
+      <p>This reply was written for {otherCard ? "another card at this ref" : "an earlier question"}{was.question ? <>: <q className="wrap-anywhere">{was.question}</q></> : null}.
+        {" "}The card now asks{target.question ? <>: <q className="wrap-anywhere">{target.question}</q></> : " something else"}.
+        {draft.submitted ? " It was already sent for that question: discard it here, and check the card's comments." : " Review the text above, then use it for this card as it is now, or discard it."}</p>
       <div className="mt-2 flex flex-wrap gap-2">
-        <button type="button" onClick={() => writes.retarget(itemRef, writer.scope, target)} disabled={busy !== null} className={cx(buttonClass, "min-h-11 border border-border bg-card font-medium text-foreground hover:bg-surface-raised sm:min-h-0")}>Use for {was.round !== target.round ? `round ${target.round}` : "this question"}</button>
+        {draft.submitted ? null : <button type="button" onClick={() => writes.retarget(itemRef, writer.scope, target)} disabled={busy !== null} className={cx(buttonClass, "min-h-11 border border-border bg-card font-medium text-foreground hover:bg-surface-raised sm:min-h-0")}>Use for this question</button>}
         <button type="button" onClick={() => writes.discard(itemRef)} disabled={busy !== null} className={cx(buttonClass, "min-h-11 text-muted-foreground hover:bg-surface-raised hover:text-foreground sm:min-h-0")}>Discard</button>
       </div>
     </div>;
@@ -336,23 +370,21 @@ export function DraftBlock({ itemRef, writer, draft, busy, target = null, field 
   if (block) {
     return <div className="rounded-lg border border-warning/40 p-3 text-xs text-warning-text" role="group" aria-label="Check before sending">
       <p>{block === "mismatch"
-        ? "An earlier version of this reply was already posted under the same request, so Kata will not take this text under it. Reload and check the comments, then start a new reply to send this text, or discard it."
-        : draft.sent === "posted"
-          ? `Your answer is on the card, and since then ${scopeMoved(writer.issue)}. Start a new reply to finish it under the new settings: Reply finds the answer on the card and does not post it again.`
-          : target
-            ? `This reply may already be posted, and since then ${scopeMoved(writer.issue)}. Start a new reply to send it under the new settings: Reply first looks for its answer on the card, so it is not posted twice; or discard it.`
-            : `This reply may already be posted, and since then ${scopeMoved(writer.issue)}, so sending it again would be a new request and could post it twice. Reload and check the comments, then start a new reply to send this text, or discard it.`}</p>
+        ? "An earlier version of this text was already posted under the same request, so Kata will not take this text under it. Reload and check the comments, then start again to send this text, or discard it."
+        : target
+          ? `This reply may already be saved, and since then ${scopeMoved(writer.issue)}. Start again to send it under the new settings: the task view still saves at most one answer, and the card offers Finish for one already started.`
+          : `This comment may already be posted, and since then ${scopeMoved(writer.issue)}, so sending it again could post it twice. Reload and check the comments, then start again to send this text, or discard it.`}</p>
       <div className="mt-2 flex gap-2">
-        <button type="button" onClick={() => writes.startNew(itemRef, writer.scope)} disabled={busy !== null} className={cx(buttonClass, "border border-border bg-card font-medium text-foreground hover:bg-surface-raised")}>Start a new reply</button>
+        <button type="button" onClick={() => writes.startNew(itemRef, writer.scope)} disabled={busy !== null} className={cx(buttonClass, "border border-border bg-card font-medium text-foreground hover:bg-surface-raised")}>Start again</button>
         <button type="button" onClick={() => writes.discard(itemRef)} disabled={busy !== null} className={cx(buttonClass, "text-muted-foreground hover:bg-surface-raised hover:text-foreground")}>Discard</button>
       </div>
     </div>;
   }
   // Edits since the send stay on the draft; a retry sends what was sent, never them.
-  const edits = editedSinceSent(draft) ? " Your edits since then are kept but not sent with it; if it turns out to be on the card, they stay here as unsent." : "";
-  if (draft.sent === "posted") return <p className="text-[11px] text-muted-foreground">Your answer is posted; Reply finishes the remaining step without posting it again.{edits}</p>;
-  if (draft.sent === "unknown") return <p className="text-[11px] text-muted-foreground">This reply may already be posted. Sending it again sends the same reply under the same request, so Kata posts it at most once.{edits}</p>;
-  return draft.submitted ? <p className="text-[11px] text-muted-foreground">An earlier send of this reply may be on the card, so Reply sends that same text again and posts it at most once.{edits}</p> : null;
+  const edits = editedSinceSent(draft) ? " Your edits since then are kept but not sent with it." : "";
+  if (draft.sent === "posted") return <p className="text-[11px] text-muted-foreground">Your answer is posted; Finish completes the rest without posting it again.{edits}</p>;
+  if (draft.sent === "unknown") return <p className="text-[11px] text-muted-foreground">This may already be posted. Sending it again sends the same text under the same request, so it posts at most once.{edits}</p>;
+  return null;
 }
 
 const OUTCOME_LABEL: Record<WriteResult["status"], string> = { ok: "Done", conflict: "Item changed", partial: "Partly written", unknown: "Outcome unknown", error: "Not written" };
@@ -360,7 +392,7 @@ const OUTCOME_LABEL: Record<WriteResult["status"], string> = { ok: "Done", confl
 /** The last write's result for an item; shown outside the reply box, so it outlives it. */
 export function WriteOutcome({ itemRef, className = "mx-5 mb-4" }: { itemRef: string; className?: string }) {
   const { result } = useWriteEntry(itemRef);
-  const warning = result && (result.wroteAs || result.notified === "failed" || result.receipt === "failed" || result.routeRecorded === false);
+  const warning = result && (result.wroteAs || result.notified === "failed");
   const tone = !result ? "" : result.status === "ok" && !warning ? "border-success/40 text-success" : result.status === "partial" || result.status === "unknown" || warning ? "border-warning/40 text-warning-text" : "border-destructive/40 text-destructive-text";
   return <div aria-live="polite" role="status" className={result ? className : undefined}>
     {result ? <div className={cx("flex items-start gap-2 rounded-lg border px-3 py-2 text-xs", tone)}>
@@ -388,7 +420,8 @@ export function CardSection({ title, aside, children }: { title: string; aside?:
   </section>;
 }
 
-export type CardComment = { author: string; body: string; at: string | null };
+/** A comment as the card shows it; `id` is its UID, which `decision.answer_id` names. */
+export type CardComment = { id?: string | null | undefined; author: string; body: string; at: string | null };
 
 /**
  * The annotate view, in a chunk of its own: it needs bb's code view (Pierre), which bb then
@@ -414,21 +447,24 @@ class AnnotateBoundary extends Component<{ fallback: ReactNode; children: ReactN
  * and they go into its reply draft. `writer` is the one the page passes the card.
  */
 export function annotateTarget(item: CardItem, decision: Decision | null, writer: Writer | null): AnnotateTarget | null {
-  if (!decision?.binding || !writer || replyMode(item, decision, writer) !== "reply") return null;
-  return { itemRef: item.ref, writer, target: targetFor(decision) };
+  if (!decision || !writer || replyMode(item, decision, writer) !== "reply") return null;
+  return { itemRef: item.ref, writer, target: targetFor(item, decision) };
 }
 
 /**
- * The item's body and its comments (where an answer for the round shows). The body shows as
- * Markdown; on a card you can reply to, it also shows as source lines to annotate (the default
- * there), and a toggle switches between the two.
+ * The item's body and its comments, oldest first, every one shown as plain history. The comment
+ * a decision's `answer_id` names is marked as its answer. The body shows as Markdown; on a card you
+ * can reply to, it also shows as source lines to annotate (the default there), and a toggle
+ * switches between the two.
  */
-export function CardText({ body, comments, commentsTruncated, ago, annotate = null }: {
+export function CardText({ body, comments, commentsTruncated, ago, annotate = null, answerId = null }: {
   body: string | null; comments: readonly CardComment[]; commentsTruncated: boolean;
   /** Formats a comment's time ("4m ago"). */
   ago: (at: string | null) => string;
   /** Where notes on the body go (see `annotateTarget`); null shows the body only as Markdown. */
   annotate?: AnnotateTarget | null;
+  /** The UID of the comment a decision records as its answer. */
+  answerId?: string | null;
 }) {
   const [view, setView] = useState<"annotate" | "rendered">("annotate");
   const notes = useNoteCount(annotate?.itemRef ?? null);
@@ -450,10 +486,16 @@ export function CardText({ body, comments, commentsTruncated, ago, annotate = nu
         : body?.trim() ? <Markdown content={body} className="text-sm" /> : <p className="text-xs text-muted-foreground">No description.</p>}
     </CardSection>
     <CardSection title="Comments" aside={comments.length ? `${comments.length}${commentsTruncated ? "+" : ""}` : null}>
-      {comments.length > 0 ? <ol className="space-y-3">{comments.map((comment, index) => <li key={index} className="rounded-lg bg-surface-recessed/60 px-3 py-2">
-        <p className="mb-1 flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground"><span className="font-medium text-foreground">{comment.author || "unknown"}</span><span title={comment.at ?? undefined}>{ago(comment.at)}</span></p>
-        <Markdown content={comment.body} className="text-sm" />
-      </li>)}</ol> : <p className="text-xs text-muted-foreground">No comments.</p>}
+      {comments.length > 0 ? <ol className="space-y-3">{comments.map((comment, index) => {
+        const isAnswer = Boolean(answerId && comment.id === answerId);
+        return <li key={comment.id ?? index} className={cx("rounded-lg px-3 py-2", isAnswer ? "border border-primary/40 bg-card" : "bg-surface-recessed/60")}>
+          <p className="mb-1 flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground">
+            <span><span className="font-medium text-foreground">{comment.author || "unknown"}</span>{isAnswer ? <span className="ml-1.5 rounded-full border border-primary/50 px-1.5 text-[10px] font-medium text-foreground">Answer</span> : null}</span>
+            <span title={comment.at ?? undefined}>{ago(comment.at)}</span>
+          </p>
+          <Markdown content={comment.body} className="text-sm" />
+        </li>;
+      })}</ol> : <p className="text-xs text-muted-foreground">No comments.</p>}
     </CardSection>
   </>;
 }

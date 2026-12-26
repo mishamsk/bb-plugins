@@ -18,6 +18,10 @@ test("only the allowed kata commands run, and writes only as the write actor", a
   const refused = [
     ["close", "acme#a1", "--done", "--json"],
     ["meta", "set", "acme#a1", "attention", "ok", "--as", "tester", "--json"],
+    // Only a decision's answer is set, only at a revision, and never to a value that reads as a flag.
+    ["meta", "set", "acme#a1", "decision.answer_id", "cmt001", "--as=tester", "--json"],
+    ["meta", "set", "acme#a1", "decision.answer_id", "--x", "--if-match", "7", "--as=tester", "--json"],
+    ["meta", "set", "acme#a1", "decision.round", "2", "--if-match", "7", "--as=tester", "--json"],
     ["meta", "unset", "acme#a1", "lane", "--if-match", "7", "--as", "tester", "--json"],
     ["meta", "unset", "acme#a1", "attention", "--as", "tester", "--json"],
     ["meta", "unset", "acme#a1", "attention", "--if-match", "7", "--as", "tester", "--json"],
@@ -41,9 +45,11 @@ test("only the allowed kata commands run, and writes only as the write actor", a
 
   // The builders' commands pass.
   await client.run(["show", "acme#a1", "--json"]);
-  assert.deepEqual(await client.comment("acme#a1", "--looks like a flag", "12345678"), { revision: null, actor: "tester" });
+  assert.deepEqual(await client.comment("acme#a1", "--looks like a flag", "12345678"), { revision: null, actor: "tester", id: "cmt001" });
+  assert.deepEqual(writeArgs.answer("acme#a1", "cmt001", 7, "tester"), ["meta", "set", "acme#a1", "decision.answer_id", "cmt001", "--if-match", "7", "--as=tester", "--json"]);
+  assert.deepEqual(await client.setAnswer("acme#a1", "cmt001", 7), { revision: 8, actor: "tester" });
   const calls = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).args);
-  assert.deepEqual(calls.at(-1), ["comment", "acme#a1", "--body=--looks like a flag", "--as=tester", "--idempotency-key", "bb-ktv-12345678", "--json"]);
+  assert.deepEqual(calls.at(-3), ["comment", "acme#a1", "--body=--looks like a flag", "--as=tester", "--idempotency-key", "bb-ktv-12345678", "--json"]);
 });
 
 test("a failed write counts as not written only when kata's error envelope says it never reached Kata", () => {

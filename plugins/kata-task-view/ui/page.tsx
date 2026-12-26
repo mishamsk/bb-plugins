@@ -12,7 +12,7 @@ import { EmptyState, ErrorBanner, IconButton, Panel, SetupCard, SkeletonRows } f
 import { GroupHeader, groupItems, ItemRow, useRowKeys } from "./rows.tsx";
 import { MISSION_CONTROL, pluginPanelHref } from "./links.ts";
 import { SPLIT } from "./layout.ts";
-import { groupingFor, parseRoute, routePath, TAB_LABEL, usePrefs, type Grouping, type Prefs, type Route } from "./state.ts";
+import { detailInput, groupingFor, isQualifiedRef, parseRoute, routePath, TAB_LABEL, usePrefs, type Grouping, type Prefs, type Route } from "./state.ts";
 
 export const PANEL_PATH = "tasks";
 
@@ -32,7 +32,7 @@ export function HeaderActions({ subPath }: PluginNavPanelProps) {
     try {
       await Promise.allSettled([
         rpc.call("view", { ...viewInput(route.tab, prefs), refresh: true }),
-        route.open ? rpc.call("detail", { ref: route.open, refresh: true }) : Promise.resolve(),
+        route.open && isQualifiedRef(route.open) ? rpc.call("detail", { ref: route.open, refresh: true }) : Promise.resolve(),
       ]);
     } finally { setRefreshing(false); }
   }, [rpc, route.tab, route.open, prefs]);
@@ -145,7 +145,7 @@ const EMPTY_INCOMPLETE: Record<Tab, { title: string; hint: string }> = {
 };
 
 function ItemList({ items, tab, grouping, selected, compact, now, onOpen }: {
-  items: Item[]; tab: Tab; grouping: Grouping; selected: string | null; compact: boolean; now: number; onOpen: (ref: string) => void;
+  items: Item[]; tab: Tab; grouping: Grouping; selected: string | null; compact: boolean; now: number; onOpen: (ref: string, uid?: string | null) => void;
 }) {
   const groups = useMemo(() => groupItems(items, grouping), [items, grouping]);
   return <>{groups.map(group => <section key={group.key} aria-label={group.label}>
@@ -156,17 +156,27 @@ function ItemList({ items, tab, grouping, selected, compact, now, onOpen }: {
 }
 
 /** The detail inside its boundary, whose Retry reads the item again (the read the pane shares). */
-function DetailPart({ itemRef, onClose, onOpen, now }: { itemRef: string; onClose: () => void; onOpen: (ref: string) => void; now: number }) {
+function DetailPart({ itemRef, uid, onClose, onOpen, now }: { itemRef: string; uid: string | null; onClose: () => void; onOpen: (ref: string, uid?: string | null) => void; now: number }) {
   const rpc = useRpc<typeof rpcContract>();
-  const query = useRpcQuery({ contract: rpcContract, method: "detail", input: { ref: itemRef, refresh: false } });
+  const query = useRpcQuery({ contract: rpcContract, method: "detail", input: detailInput(itemRef, uid) });
   // Kata is read again, not the server's cached copy, then the pane's read takes that copy.
   const retry = useCallback(async () => {
-    await rpc.call("detail", { ref: itemRef, refresh: true }).catch(() => {});
+    await rpc.call("detail", { ...detailInput(itemRef, uid), refresh: true }).catch(() => {});
     await query.refetch();
-  }, [rpc, itemRef, query.refetch]);
-  return <PartBoundary title={`${itemRef} could not be shown`} resetKey={itemRef} onRetry={retry} onClose={onClose}>
-    <DetailPane itemRef={itemRef} onClose={onClose} onOpen={onOpen} now={now} />
+  }, [rpc, itemRef, uid, query.refetch]);
+  return <PartBoundary title={`${itemRef} could not be shown`} resetKey={`${itemRef}/${uid ?? ""}`} onRetry={retry} onClose={onClose}>
+    <DetailPane itemRef={itemRef} uid={uid} onClose={onClose} onOpen={onOpen} now={now} />
   </PartBoundary>;
+}
+
+/** A link whose item is not a project-qualified ref: never looked up, as it could name an issue in another project. */
+function UnqualifiedRef({ itemRef, onClose }: { itemRef: string; onClose: () => void }) {
+  return <div className="p-5">
+    <ErrorBanner title="This link does not name a card's project">
+      <code className="font-mono">{itemRef}</code> is not a project-qualified Kata ref (<code className="font-mono">project#id</code>), so it is not opened: a short ID alone can name a card in another project.
+      <button type="button" onClick={onClose} className="mt-2 block rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-raised">Close</button>
+    </ErrorBanner>
+  </div>;
 }
 
 /**
@@ -179,7 +189,7 @@ export function TaskViewPage(props: PluginNavPanelProps) {
   const [prefs] = usePrefs();
   const view = useView(route.tab, prefs);
   // Any move, Back and Forward between items included, shows the page again; Back to Ready always leads out.
-  const toReady = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ tab: "ready", filter: null, open: null }) });
+  const toReady = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ tab: "ready", filter: null, open: null, uid: null }) });
   return <PartBoundary title={`${TAB_LABEL[route.tab]} could not be shown`} resetKey={`${route.tab}/${route.filter ?? ""}/${route.open ?? ""}`}
     onRetry={view.refetch} onClose={toReady} closeLabel="Back to Ready">
     <TaskViewContent {...props} />
@@ -196,9 +206,9 @@ function TaskViewContent({ subPath }: PluginNavPanelProps) {
   const now = useNow();
   const keys = useRowKeys();
   const go = useCallback((next: Route, replace = false) => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath(next), replace }), [navigate]);
-  const open = (ref: string) => go({ ...route, open: ref });
+  const open = (ref: string, uid?: string | null) => go({ ...route, open: ref, uid: uid ?? null });
   const close = useCallback(() => {
-    go({ ...route, open: null });
+    go({ ...route, open: null, uid: null });
     // Back on the row that was open, for keyboard users.
     const ref = route.open;
     if (ref) requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`button[data-row="${CSS.escape(ref)}"]`)?.focus());
@@ -278,7 +288,7 @@ function TaskViewContent({ subPath }: PluginNavPanelProps) {
       : [(lanesCut ? EMPTY_INCOMPLETE : EMPTY).initiatives.title, (lanesCut ? EMPTY_INCOMPLETE : EMPTY).initiatives.hint];
     body = nodes.length === 0
       ? <EmptyState icon={data.state === "error" ? "warning" : "inbox"} title={title}>{hint}</EmptyState>
-      : <InitiativeTree nodes={nodes} selected={route.open} compact={compact} now={now} onOpen={open} onFilter={ref => go({ tab: "initiatives", filter: ref, open: null })} missionControlHref={missionControlHref} />;
+      : <InitiativeTree nodes={nodes} selected={route.open} compact={compact} now={now} onOpen={open} onFilter={ref => go({ tab: "initiatives", filter: ref, open: null, uid: null })} missionControlHref={missionControlHref} />;
   } else if (route.tab === "decisions") {
     body = data.state === "error" || !data.decisions
       ? <EmptyState icon="warning" title="Decisions are unavailable">Kata could not be read, so the decision cards are not known.</EmptyState>
@@ -292,13 +302,13 @@ function TaskViewContent({ subPath }: PluginNavPanelProps) {
   }
 
   return <div className="@container/page flex h-full min-h-0 flex-col">
-    <TabStrip idBase={idBase} active={route.tab} counts={counts} tabs={tabs} onSelect={tab => go({ tab, filter: null, open: null })} />
+    <TabStrip idBase={idBase} active={route.tab} counts={counts} tabs={tabs} onSelect={tab => go({ tab, filter: null, open: null, uid: null })} />
     <div className="flex min-h-0 flex-1">
       <div ref={listRef} role="tabpanel" id={panelId(idBase)} aria-labelledby={tabId(idBase, route.tab)} className={cx("@container/list flex min-w-0 flex-col", route.open ? SPLIT.list : "flex-1")}>
         {!setup ? <Toolbar tab={route.tab} prefs={prefs} setPrefs={setPrefs} features={data?.features ?? null} /> : null}
         {route.tab === "initiatives" && route.filter ? <div className="flex items-center gap-2 border-b border-border bg-surface-recessed/40 px-4 py-1.5 text-xs text-muted-foreground">
           <Glyph name="tree" className="size-3.5" />Showing <span className="truncate font-medium text-foreground">{filterTitle}</span>
-          <button type="button" onClick={() => go({ tab: "initiatives", filter: null, open: null })} className="ml-auto rounded px-1.5 py-0.5 hover:bg-surface-raised hover:text-foreground">Show all</button>
+          <button type="button" onClick={() => go({ tab: "initiatives", filter: null, open: null, uid: null })} className="ml-auto rounded px-1.5 py-0.5 hover:bg-surface-raised hover:text-foreground">Show all</button>
         </div> : null}
         <div ref={keys.ref} onKeyDown={keys.onKeyDown} className="min-h-0 flex-1 overflow-y-auto">
           {data && !setup ? <Banners view={data} now={now} /> : null}
@@ -313,7 +323,8 @@ function TaskViewContent({ subPath }: PluginNavPanelProps) {
         </div>
       </div>
       {route.open ? <aside ref={detailRef} tabIndex={-1} aria-label="Item detail" className={cx("flex min-h-0 flex-col outline-none border-border bg-card", SPLIT.detail)}>
-        <DetailPart key={route.open} itemRef={route.open} onClose={close} onOpen={open} now={now} />
+        {isQualifiedRef(route.open) ? <DetailPart key={`${route.open}/${route.uid ?? ""}`} itemRef={route.open} uid={route.uid} onClose={close} onOpen={open} now={now} />
+          : <UnqualifiedRef itemRef={route.open} onClose={close} />}
       </aside> : null}
     </div>
   </div>;

@@ -93,7 +93,7 @@ const links: DecisionLink[] = [
   { kind: "file", label: "Plan", path: "/srv/plan.html", hostId: "host_a" },
   { kind: "thread-storage", label: "Second report", threadId: "thr_two", path: "reports/report.md" },
 ];
-const card = (ref: string, cardLinks: DecisionLink[] = links): CardForNotes => ({ ref, title: ref, scope: "scope-a", target: { round: 1, question: "Ship?" }, links: cardLinks });
+const card = (ref: string, cardLinks: DecisionLink[] = links): CardForNotes => ({ ref, title: ref, scope: "scope-a", target: { uid: null, question: "Ship?" }, links: cardLinks });
 /** A note on a document, made as the viewer makes it. */
 function docNote(id: string, doc: NoteDoc, excerpt: string, at: NoteSource["at"], note: string, lines = { start: 0, end: 0 }, on: DecisionLink[] = links): Annotation {
   const source = sourceFor(card("plans#x", on), doc, excerpt, at);
@@ -158,7 +158,7 @@ test("a document's notes go only to the card an Annotate opened its tab from, or
   openedFrom("mission-control", card("plans#c4"), target);
   assert.deepEqual([cardFor(tasks, null)?.ref, cardFor(board, null)?.ref], ["plans#c1", "plans#c4"]);
   // A pick for the tab's open counts; a later Annotate into that tab wins over it.
-  const open = (globalThis as Record<symbol, { opened: Map<string, { open: number }> }>)[Symbol.for("bb-kata-decision-card/doc-notes@1")]!.opened.get(tasks)!.open;
+  const open = (globalThis as Record<symbol, { opened: Map<string, { open: number }> }>)[Symbol.for("bb-kata-decision-card/doc-notes@2")]!.opened.get(tasks)!.open;
   assert.equal(cardFor(tasks, { ref: "plans#c2", open })?.ref, "plans#c2");
   openedFrom("kata-task-view", card("plans#c3"), target);
   assert.equal(cardFor(tasks, { ref: "plans#c2", open })?.ref, "plans#c3");
@@ -183,7 +183,7 @@ test("a host file's identity includes its host, and a malformed source is a plai
   assert.equal(odd.every(onDescription), true);
   assert.equal(composeReply("", odd, null, links), "> Old quote\n\nOdd.\n\n> Q\n\nNull.");
   // A binding of another shape in the registry is skipped, not thrown on.
-  (globalThis as Record<symbol, { opened: Map<string, unknown> }>)[Symbol.for("bb-kata-decision-card/doc-notes@1")]!.opened.set("odd", { ref: "plans#c9" });
+  (globalThis as Record<symbol, { opened: Map<string, unknown> }>)[Symbol.for("bb-kata-decision-card/doc-notes@2")]!.opened.set("odd", { ref: "plans#c9" });
   withdrawCard("plans#c9", "done");
   assert.equal(cardFor("odd", null), null);
 });

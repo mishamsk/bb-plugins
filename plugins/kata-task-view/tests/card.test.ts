@@ -7,10 +7,12 @@ import { currentWriteResult } from "../ui/current.ts";
 import { localClock, outcomeMessage } from "bb-kata-decision-card/outcome.ts";
 import { SPLIT } from "../ui/layout.ts";
 
-test("the card fixture Mission control reads is exactly a detail this server sends", () => {
-  // The same file is parsed by Mission control's card schema (its tests), so the two stay in step.
-  const fixture = JSON.parse(readFileSync(new URL("../node_modules/bb-kata-decision-card/fixtures/detail.json", import.meta.url), "utf8"));
-  assert.equal(detailSchema.safeParse(fixture).success, true);
+test("the shared card fixture is exactly a detail this server sends", () => {
+  // `card.json` is the detail as it is now; `detail.json` is the older shape Mission control's
+  // retiring card modal still reads in its tests, and this server no longer sends.
+  const fixture = (name: string) => JSON.parse(readFileSync(new URL(`../node_modules/bb-kata-decision-card/fixtures/${name}`, import.meta.url), "utf8"));
+  assert.equal(detailSchema.safeParse(fixture("card.json")).success, true);
+  assert.equal(detailSchema.safeParse(fixture("detail.json")).success, false);
 });
 
 test("an open item takes the wide side: the list is a fixed column beside it from 900px, the detail the rest", () => {
@@ -24,11 +26,11 @@ test("an open item takes the wide side: the list is a fixed column beside it fro
 test("a queued Reply notice reads as done here, and as its message to check on a page from before `queued`", () => {
   const queuedUntil = new Date(2026, 0, 9, 14, 32).getTime();
   const queued: WriteResult = { status: "ok", step: null, posted: "yes", notified: "queued", queuedUntil, queuedFor: "claude-code",
-    message: "Replied; the decision thread will be told when the claude-code limit resets.", fresh: null };
+    message: "Answer posted, recorded, and the flag cleared. Answer queued to thr_example1.", fresh: null };
   assert.equal(writeResultSchema.safeParse(queued).success, true);
   assert.deepEqual(currentWriteResult(queued), queued);
   // The card puts the send time in, in the page's own clock (the date too when it is another day).
-  assert.equal(outcomeMessage(queued, at => localClock(at, new Date(2026, 0, 9, 9, 0).getTime())), "Replied; the decision thread will be told at 14:32 (queued until claude-code limit resets).");
+  assert.equal(outcomeMessage(queued, at => localClock(at, new Date(2026, 0, 9, 9, 0).getTime())), `${queued.message} Creator scheduled for 14:32.`);
   assert.equal(localClock(queuedUntil, new Date(2026, 0, 8, 9, 0).getTime()), "Jan 9 14:32");
   // A page still running 0.5.0 has no `queued` (and its schema is strict, so no `queuedUntil`): it
   // takes the answer as one in a shape it does not know, which keeps the message and asks for a reload.
