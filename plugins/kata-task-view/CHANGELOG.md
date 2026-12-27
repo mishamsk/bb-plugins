@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.0
+
+- New `threadKataAuthor` setting, off by default: Claude Code and Codex agent sessions get `KATA_AUTHOR` set to their bb thread ID, so plain `kata` calls are recorded as that thread. It is a default actor, not an authenticated identity, and applies to sessions started after you turn it on. A `KATA_AUTHOR` in bb's environment variables is kept; one set only in a machine's shell is replaced. See Thread Kata author in the README.
+
 ## 0.10.0
 
 - **Upgrade note:** change these settings after installing.

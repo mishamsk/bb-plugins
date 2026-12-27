@@ -432,6 +432,7 @@ settings are set.
 | `decisionLabel` | `decision` | Label that marks decision tickets, in any project. Empty hides Decisions. Set Mission control's `decisionLabel` to the same label. |
 | `decisionFileHost` | | bb host id where `file` links on decision cards open (`bb machine list`); a host named on the card is ignored. Empty shows such paths as text with Copy. |
 | `writeActor` | | Kata actor that writes run as (`--as`). Empty keeps the page read-only. When the Kata token carries an identity, it must be this actor, or writes stay off. |
+| `threadKataAuthor` | off | Sets `KATA_AUTHOR` to the bb thread ID in Claude Code and Codex agent sessions. See [Thread Kata author](#thread-kata-author). |
 
 ```sh
 P=kata-task-view
@@ -456,6 +457,30 @@ bb plugin config $P set decisionFileHost <host-id>
 
 The Kata connection settings are this plugin's own: set them again even when
 Mission control already has them.
+
+### Thread Kata author
+
+With `threadKataAuthor` on, each Claude Code and Codex thread, in any project
+and on any machine, gets `KATA_AUTHOR` set to its own bb thread ID, so `kata`
+calls without `--as` are recorded as that thread:
+
+```sh
+bb plugin config kata-task-view set threadKataAuthor true
+```
+
+- It is a default, not an authenticated identity: `--as` wins, and a Kata token
+  that carries an identity records that identity.
+- Count on a change only in sessions started after it; running sessions can keep
+  the environment they started with.
+- A `KATA_AUTHOR` in bb's own environment variables, global or for the project
+  (`bb machine env list`), is kept. So is one in the bb server's environment,
+  for threads on the server machine only, unless it is a bb thread ID.
+- bb puts plugin variables over a machine's shell environment, which the plugin
+  cannot read. A `KATA_AUTHOR` set only there, such as in a shell profile, is
+  replaced; save it with `bb machine env set KATA_AUTHOR` to keep it.
+- When bb's environment variables cannot be read, nothing is set.
+- Nothing else is set: `KATA_TEAMMATE` and the plugin's own Kata calls stay as
+  they are.
 
 ### Kata connection
 

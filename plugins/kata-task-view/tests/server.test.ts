@@ -763,3 +763,39 @@ test("decision cards: states from fields, one Reply recorded by answer_id and se
   assert.ok(writes().every(args => args.includes("--as=tester")));
   await harness.lifecycle.dispose();
 });
+
+test("agent sessions get their thread ID as KATA_AUTHOR only when the setting is on and no explicit one is saved in bb", async t => {
+  const inherited = process.env.KATA_AUTHOR;
+  t.after(() => { if (inherited === undefined) delete process.env.KATA_AUTHOR; else process.env.KATA_AUTHOR = inherited; });
+  delete process.env.KATA_AUTHOR;
+  const row = (name: string) => ({ name, value: null, secret: true as const, note: null });
+  const builtInGit = { status: "disabled" as const, statusMessage: "" };
+  const saved = { variables: [row("OTHER")], inheritedVariables: [] as ReturnType<typeof row>[] };
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "kata-task-view",
+    sdk: {
+      projects: { machineEnvironment: async () => ({ builtInGit, ...saved }) },
+      system: { config: async () => ({ primaryHostId: "host_main" }) as never },
+    },
+  });
+  await plugin(bb);
+  const authors = async (threadId: string | null = "thr_example1", hostId = "host_main") => await Promise.all(["claude-code", "codex"].map(async provider =>
+    (await harness.behavior.resolveProviderEnv(provider, { threadId, projectId: threadId && "proj_example", hostId })).map(({ name, value }) => [name, value])));
+  const set = (id: string) => [[["KATA_AUTHOR", id]], [["KATA_AUTHOR", id]]];
+
+  assert.deepEqual(await authors(), [[], []]);
+  await harness.behavior.setSettings({ threadKataAuthor: true });
+  assert.deepEqual(await authors(), set("thr_example1"));
+  assert.deepEqual(await authors("thr_example2", "host_other"), set("thr_example2"));
+  assert.deepEqual(await authors(null), [[], []]);
+
+  // An explicit KATA_AUTHOR in bb's global variables, or in the server's environment for its own host, stays.
+  saved.inheritedVariables = [row("KATA_AUTHOR")];
+  assert.deepEqual(await authors(), [[], []]);
+  saved.inheritedVariables = [];
+  process.env.KATA_AUTHOR = "ana";
+  assert.deepEqual([await authors(), await authors("thr_example1", "host_other")], [[[], []], set("thr_example1")]);
+  process.env.KATA_AUTHOR = "thr_starter";
+  assert.deepEqual(await authors(), set("thr_example1"));
+  await harness.lifecycle.dispose();
+});

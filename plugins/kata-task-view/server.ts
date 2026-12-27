@@ -5,7 +5,7 @@ import { deliverAnswer, deliveryView, dropPending, PENDING_MAX_AGE_MS, readDeliv
 import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
 import { inheritedKataEnv, WriteScopes } from "./scope.ts";
 import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, MAX_BODY, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
-import { answerIdOf, buildInitiatives, classifyThread, decisionGroups, detailLinks, initiativeThreads, isDecision, issueActivity, ItemBuilder, parseDecision, showIssue, tabCounts, tabItems, type ThreadRow, type ViewData } from "./model.ts";
+import { answerIdOf, buildInitiatives, classifyThread, decisionGroups, detailLinks, initiativeThreads, isDecision, issueActivity, ItemBuilder, parseDecision, showIssue, tabCounts, tabItems, THREAD_ID, type ThreadRow, type ViewData } from "./model.ts";
 import { missingDecisionSettings, missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
 
 export { timing } from "./delivery.ts";
@@ -130,6 +130,20 @@ function cachedLoader<T>(options: {
       return start(force, run, ttl, joinable?.promise);
     },
   };
+}
+
+/**
+ * Whether KATA_AUTHOR is already set where the plugin can see it: BB's global and project environment
+ * variables (names only), and the server's own environment, which speaks only for the primary host. A
+ * thread id there leaked from the agent session that started BB, so it is not a choice to keep.
+ */
+async function hasExplicitKataAuthor(bb: BbPluginApi, projectId: string | null, hostId: string): Promise<boolean> {
+  const inherited = process.env.KATA_AUTHOR;
+  if (inherited && !THREAD_ID.test(inherited) && (await bb.sdk.system.config()).primaryHostId === hostId) return true;
+  const { variables, inheritedVariables } = projectId
+    ? await bb.sdk.projects.machineEnvironment({ projectId })
+    : { ...await bb.sdk.system.machineEnvironment(), inheritedVariables: [] };
+  return [...variables, ...inheritedVariables].some(({ name }) => name === "KATA_AUTHOR");
 }
 
 export default async function plugin(bb: BbPluginApi) {
@@ -1045,6 +1059,14 @@ export default async function plugin(bb: BbPluginApi) {
     try { scopes.scopeFor(writeSettings(await readConfig())); } catch { /* the next read sees it */ }
     bb.rpc.experimental_invalidateAll();
   });
+
+  // BB calls these on every thread command and puts the result over the host's own environment.
+  for (const providerId of ["claude-code", "codex"]) {
+    bb.providers.experimental_contributeEnv(providerId, async ({ threadId, projectId, hostId }) => {
+      if (!threadId || !(await readConfig()).threadKataAuthor || await hasExplicitKataAuthor(bb, projectId, hostId)) return [];
+      return [{ name: "KATA_AUTHOR", value: threadId, reason: "Default Kata actor: this bb thread" }];
+    });
+  }
 
   bb.onDispose(() => {
     lifetime.abort();

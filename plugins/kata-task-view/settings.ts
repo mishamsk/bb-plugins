@@ -46,6 +46,7 @@ export const settingsDescriptors = {
   decisionLabel: { type: "string", label: "Decision label", description: "Label that marks decision tickets, in any Kata project. The Decisions tab lists them even when their project is excluded. Empty turns Decisions off.", default: DEFAULT_LABELS.decision },
   decisionFileHost: text("Decision file host", "bb host id that file links on decision cards open on when a link names none. Empty shows such paths as text to copy."),
   writeActor: { ...text("Write actor", "Kata actor that comments and resolves are posted as (--as). Empty keeps the page read-only. When the Kata token carries an identity, it must be this actor, or writes stay off."), experimental_schema: actorSchema },
+  threadKataAuthor: { type: "boolean", label: "Thread Kata author", description: "Sets KATA_AUTHOR to the bb thread ID in Claude Code and Codex agent sessions started after you turn this on. It is a default actor for kata calls, not an authenticated identity: --as still wins, and a KATA_AUTHOR set in bb's environment variables is kept.", default: false },
 } as const;
 
 export type RawSettings = { [Key in keyof typeof settingsDescriptors]?: string | number | boolean | undefined };
@@ -68,6 +69,7 @@ export type Config = KataSettings & {
   recentDays: number;
   decisionLabel: string;
   decisionFileHost: string;
+  threadKataAuthor: boolean;
 };
 
 const str = (value: unknown, fallback = "") => typeof value === "string" ? value.trim() : fallback;
@@ -107,6 +109,7 @@ export function parseConfig(raw: RawSettings): Config {
     decisionLabel: str(raw.decisionLabel, DEFAULT_LABELS.decision),
     decisionFileHost: str(raw.decisionFileHost),
     writeActor: isValidActor(actor) ? actor : "",
+    threadKataAuthor: raw.threadKataAuthor === true,
   };
 }
 
