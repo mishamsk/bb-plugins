@@ -84,8 +84,8 @@ export function ItemRow({ item, tab, selected, compact, now, onOpen, depth = 0, 
         compact ? "py-1.5" : "py-2.5", depth === 0 ? "px-4" : depth === 1 ? "pl-9 pr-4" : "pl-14 pr-4",
         item.status === "closed" && "opacity-75")}>
       <span className="pt-px"><PriorityMark priority={item.priority} /></span>
-      <span className="flex min-w-0 items-baseline justify-between gap-2 pt-px @min-[560px]/list:contents">
-        <CopyRef refText={item.ref} className="justify-self-start font-mono text-[11px] text-muted-foreground group-hover/row:text-foreground @min-[560px]/list:pt-px"><span className="block truncate" title={item.ref}>{item.ref}</span></CopyRef>
+      <span className="flex min-w-0 items-baseline justify-between gap-4 pt-px @min-[560px]/list:contents">
+        <CopyRef refText={item.ref} className="min-w-0 justify-self-start font-mono text-[11px] text-muted-foreground group-hover/row:text-foreground @min-[560px]/list:pt-px"><span className="block truncate" title={item.ref}>{item.ref}</span></CopyRef>
         <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/80 @min-[560px]/list:hidden">{ago(item.updatedAt, now)}</span>
       </span>
       <span className="col-span-2 min-w-0 @min-[560px]/list:col-span-1">
@@ -153,11 +153,12 @@ export function groupItems(items: Item[], grouping: Grouping): Group[] {
 export function GroupHeader({ label, refText, hint, count }: { label: string; refText?: string | null; hint?: string | null; count: number }) {
   return <div className="sticky top-0 z-[1] flex items-baseline gap-2 border-b border-border bg-card/95 px-4 py-1.5 backdrop-blur-sm">
     {/* On a narrow screen the hint gives way first (it takes only spare room), then the label is
-        cut; the count always stays inside the panel. */}
+        cut; the count always stays inside the panel. The stage gives way before the ref, and the
+        padding keeps the ref's copy button off the count. */}
     <h3 className="min-w-0 truncate text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground" title={label}>{label}</h3>
-    <span className="flex min-w-0 flex-1 basis-0 gap-[1ch] font-mono text-[10.5px] text-muted-foreground/60">
-      {refText ? <CopyRef refText={refText} className="shrink-0"><span className="block truncate">{refText}</span></CopyRef> : null}
-      {hint ? <span className="min-w-0 truncate">{refText ? "· " : ""}{hint}</span> : null}
+    <span className={cx("flex min-w-0 flex-1 basis-0 gap-[1ch] font-mono text-[10.5px] text-muted-foreground/60", refText && "pr-2")}>
+      {refText ? <CopyRef refText={refText} className="min-w-0"><span className="block truncate" title={refText}>{refText}</span></CopyRef> : null}
+      {hint ? <span className="min-w-0 shrink-[999] truncate">{refText ? "· " : ""}{hint}</span> : null}
     </span>
     <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">{count}</span>
   </div>;
