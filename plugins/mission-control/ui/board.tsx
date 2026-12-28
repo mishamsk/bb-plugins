@@ -174,6 +174,8 @@ export function InitiativeRow({ item, now, tasksHref, readyHref, itemHref }: {
       {item.parent && <span>Within {item.parent}</span>}
       <span>{ago(item.updatedAt, now)}</span>
       {tasks && <a href={tasks} className="hover:text-foreground hover:underline">Tasks →</a>}
+      {item.site && <UrlLink href={item.site} title="Opens this initiative's site in your browser" className="inline-flex items-center gap-0.5 hover:text-foreground hover:underline">
+        Site<Glyph name="external" className="size-2.5" /></UrlLink>}
       <span className="flex min-w-0 items-center gap-1">Lead {item.coordinator ? <CoordinatorChip coordinator={item.coordinator} /> : <ThreadLink id={item.lead} />}</span>
       <span>Assignee · {item.assignee ?? "Unassigned"}</span>
     </div>

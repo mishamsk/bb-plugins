@@ -35,8 +35,8 @@ The result has `items` (rows with `ref`, `title`, `priority` where 0 is the
 highest, `owner`, `labels`, `attention`, `attentionMessage`, `blockedBy`,
 `parent`, `initiative`, `someday`, `decision` on decision tickets, and `close`
 on recent rows) or, for `initiatives`, `initiatives` (each with `item`,
-`lane`, `stage`, `lead`, `target`, `parent`, `totals`, `deliveries`, `members`
-and `nested`), or, for `decisions`, `decisions` (`needsYou`, `answered`,
+`lane`, `stage`, `lead`, `target`, `site`, `parent`, `totals`, `deliveries`,
+`members` and `nested`), or, for `decisions`, `decisions` (`needsYou`, `answered`,
 `open` and `closed` rows). `state` is `ok`, `setup` (settings missing, listed in
 `missingSettings`), `stale` (Kata was unreachable; data from `fetchedAt`) or
 `error`. `unavailable` lists parts that could not be read; an empty list then
@@ -51,6 +51,11 @@ deliveries except decisions, reviews (`reviewLabel`), fixes (`fixLabel`) and
 nested initiatives; each delivery has a `state`, `owner` (its thread),
 `target` (`targetKey`) and its `members`. `partial: true` means some work could
 not be read; never read it as zero. Refs are always `project#short`.
+
+An initiative's `site` (a status page or roadmap, say) comes from the root's
+`plan.site` key and shows as a Site link on its group. Only an absolute http or
+https URL counts; anything else reads as null. Set it with
+`kata meta set <ref> plan.site <url>` (for example `https://example.com/roadmap`).
 
 One item, with body, comments, links and recent activity. The ref must be
 project-qualified; add `"uid"` to get that exact issue or a `missing` result,

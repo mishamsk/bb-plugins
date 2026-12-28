@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.0
+
+- By initiative shows a **Site** link on an initiative's header when its root's `plan.site` key holds an absolute http or https URL, such as a status page or roadmap. Any other value shows no link. Set it with `kata meta set <ref> plan.site <url>`. The `initiatives` result has the matching `site` field.
+
 ## 0.11.0
 
 - New `threadKataAuthor` setting, off by default: Claude Code and Codex agent sessions get `KATA_AUTHOR` set to their bb thread ID, so plain `kata` calls are recorded as that thread. It is a default actor, not an authenticated identity, and applies to sessions started after you turn it on. A `KATA_AUTHOR` in bb's environment variables is kept; one set only in a machine's shell is replaced. See Thread Kata author in the README.

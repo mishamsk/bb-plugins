@@ -24,8 +24,8 @@ test("ranked roots, partial totals, unplaced requests and stalls use only visibl
   const parent = { qualified_id: "acme#one" };
   const request = issue("tools#ask", { uid: "ask", labels: [], parent: { qualified_id: "lost#parent" }, metadata: { attention: "needs-human" } });
   const issues = [
-    root("acme#two", { rank: "12 invalid", attention: "on-hold" }),
-    issue("acme#one", { metadata: { lane: "now", rank: 1 }, child_counts: { open: 3, total: 3 } }),
+    root("acme#two", { rank: "12 invalid", attention: "on-hold", "plan.site": "https://example.com/roadmap" }),
+    issue("acme#one", { metadata: { lane: "now", rank: 1, "plan.site": "example.com/roadmap" }, child_counts: { open: 3, total: 3 } }),
     issue("tools#kid", { labels: [], parent, metadata: { attention: "help-wanted" } }),
     issue("tools#excluded", { labels: ["scratch"], parent, metadata: { attention: "needs-human" } }),
     issue("tools#deep", { labels: [], parent: { qualified_id: "tools#excluded" }, metadata: { attention: "needs-human" } }),
@@ -34,6 +34,8 @@ test("ranked roots, partial totals, unplaced requests and stalls use only visibl
   const board = buildBoard({ config, fetchedAt: 1, index: initiativeIndex(config, list(issues)), threads: new Map() });
   assert.deepEqual(board.now.map(item => [item.ref, item.blocked, item.totals.partial]), [["acme#one", false, true], ["acme#two", true, false]]);
   assert.equal(board.now[0].totals.stalled, 1);
+  // Only an absolute http or https plan.site becomes the card's site link.
+  assert.deepEqual(board.now.map(item => item.site), [null, "https://example.com/roadmap"]);
   assert.deepEqual(board.requests.map(row => row.itemRef), ["tools#ask"]);
   assert.deepEqual(board.standalone.map(row => [row.ref, row.missingParent]), [["tools#ask", "lost#parent"], ["tools#other", null]]);
   assert.deepEqual(board.other.map(row => row.itemRef), ["tools#other"]);

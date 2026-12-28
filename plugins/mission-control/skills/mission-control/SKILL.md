@@ -23,6 +23,10 @@ refresh, pass a file containing `{"refresh":true}` with `--input-file`.
   The root carries `initiativeLabel` (default `initiative`). Use
   `plan.lane`, `plan.rank` and `plan.stage` according to the configured
   lane, rank and stage keys. Always use project-qualified references.
+- `site` comes from the root's `plan.site` key and shows as a Site link on
+  the card. Only an absolute http or https URL counts; anything else reads as
+  null. Set it with `kata meta set <ref> plan.site <url>` (for example
+  `https://example.com/roadmap`).
 - `lead` comes from the root's `bb.thread` and each delivery's `thread`
   from its own `bb.thread` (setting `threadKey`). `assignee` is the Kata
   assignee. Read the delivery's Kata `project` and its `target` repository

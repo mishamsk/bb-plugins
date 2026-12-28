@@ -339,7 +339,7 @@ export function buildBoard(input: BoardInput) {
       return ticket(task);
     });
     (lane === "now" ? now : next).push({
-      ...ticket(issue), rank: root.rank, stage: root.stage, appetite: meta(issue, config.appetiteKey), hill: hillOf(issue, config),
+      ...ticket(issue), rank: root.rank, stage: root.stage, site: root.site, appetite: meta(issue, config.appetiteKey), hill: hillOf(issue, config),
       parent: root.parent, assignee: root.owner, lead: root.lead, coordinator, updatedAt: issue.updated_at,
       totals: root.totals, members: root.members.map(work),
       deliveries: root.deliveries.map(delivery => {

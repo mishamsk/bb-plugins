@@ -165,6 +165,7 @@ export function buildInitiatives(config: Config, data: ViewData, closed = false)
     stage: initiative.stage,
     lead: thread(initiative.lead),
     target: initiative.target,
+    site: initiative.site,
     parent: initiative.parent ? peer(initiative.parent) : null,
     totals: initiative.totals,
     deliveries: initiative.deliveries.flatMap(delivery => issues([delivery.ref]).map(issue => ({ delivery, members: rows(delivery.members), issue })))

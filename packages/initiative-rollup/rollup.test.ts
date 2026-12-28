@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ANSWER_KEY, rollup, type IssueRecord } from "./index.ts";
+import { ANSWER_KEY, rollup, SITE_KEY, type IssueRecord } from "./index.ts";
 import { expected, records, root, rules } from "./fixtures/four-deliveries.ts";
 
 const edit = (ref: string, change: (record: IssueRecord) => IssueRecord) =>
@@ -86,4 +86,11 @@ test("unreadable work marks totals partial instead of counting it as zero", () =
   // Work whose parent cannot be read stays visible, unplaced.
   const orphan = rollup([...records, { ...records[6]!, project: "gamma", shortId: "x1", uid: "UID-GAMMA-X1", parent: { ref: "delta#p9", uid: "UID-DELTA-P9" } }], rules);
   assert.deepEqual([orphan.unplaced, orphan.partial, only(orphan).totals], [[{ ref: "gamma#x1", parent: "delta#p9" }], true, expected]);
+});
+
+test("a root's site is plan.site when it is an absolute http or https URL", () => {
+  const site = (value?: string) => only(rollup(edit(root, record => ({ ...record, metadata: { ...record.metadata, ...value === undefined ? {} : { [SITE_KEY]: value } } })), rules)).site;
+  assert.equal(site(" https://example.com/roadmap "), "https://example.com/roadmap");
+  assert.equal(site("http://example.com"), "http://example.com");
+  assert.deepEqual([undefined, "", "/roadmap", "example.com/roadmap", "ftp://example.com", "javascript:alert(1)", "https://exa mple.com", "https://"].map(site), Array(8).fill(null));
 });

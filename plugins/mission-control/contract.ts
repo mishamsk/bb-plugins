@@ -56,6 +56,8 @@ export const initiativeSchema = ticketSchema.extend({
   rank: z.number().nullable(),
   stage: z.string().nullable(),
   appetite: z.string().nullable(),
+  /** The site from `plan.site`: an absolute http or https URL. */
+  site: z.string().nullable(),
   hill: hillSchema.nullable(),
   totals: z.object({
     deliveries: z.number(), done: z.number(), inProgress: z.number(), waiting: z.number(), ready: z.number(),

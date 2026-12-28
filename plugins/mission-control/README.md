@@ -60,6 +60,10 @@ two plugins' labels, excluded labels, lane values and metadata keys.
 - Label the root `initiative` in its owning Kata project. Set `plan.lane`
   to `now` or `next`, `plan.rank` for order (ascending, unranked last) and
   `plan.stage` for stage. Appetite and hill position are optional.
+- Set `plan.site` on the root to an absolute http or https URL, such as a
+  status page or roadmap, to show a **Site** link on its card that opens it in
+  your browser: `kata meta set <ref> plan.site <url>`. Any other value shows
+  no link.
 - The root's `bb.thread` identifies its lead. A delivery's `bb.thread`
   identifies its owner. The Kata assignee is separate. Each delivery shows
   its Kata project and `bb.project` target repository even when unassigned.

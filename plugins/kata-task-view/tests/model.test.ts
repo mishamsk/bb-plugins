@@ -56,6 +56,10 @@ test("the four-delivery example shows 1 of 4 done, 1 in progress, 1 waiting, 1 r
   const { nodes: [node] } = buildInitiatives(exampleConfig, { work });
   assert.deepEqual([node!.item.ref, node!.lane, node!.stage, node!.target, node!.lead?.threadId, node!.item.owner, node!.totals],
     [root, "now", "build", "widgets", "thr_lead0001", "lead-agent", expected]);
+  // plan.site becomes the group's site link only as an absolute http or https URL.
+  const site = (value: string) => buildInitiatives(exampleConfig, { work: { issues: asKata(records.map(record =>
+    record.shortId === "r100" ? { ...record, metadata: { ...record.metadata, "plan.site": value } } : record)), gaps: {} } }).nodes[0]!.site;
+  assert.deepEqual([node!.site, site("https://example.com/roadmap"), site("mailto:lead@example.com")], [null, "https://example.com/roadmap", null]);
   // Open rows only by default: the completed review and the done delivery leave the rows, never the totals.
   assert.deepEqual(node!.deliveries.map(delivery => [delivery.item.ref, delivery.state, delivery.target, delivery.owner?.threadId ?? null, delivery.members.map(item => item.ref)]), [
     ["home#d102", "in-progress", "widgets", "thr_owner002", ["home#f104"]],

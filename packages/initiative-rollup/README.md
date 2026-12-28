@@ -25,8 +25,9 @@ it.
 
 - **Roots.** An issue with the initiative label, in any project. Lane, stage
   and rank come from their keys. The thread key names the lead; the Kata
-  assignee is reported apart. A root nested under another root is its own
-  initiative.
+  assignee is reported apart. The fixed `plan.site` key (`SITE_KEY`) is the
+  root's site; any value that is not an absolute http or https URL reads as
+  unset. A root nested under another root is its own initiative.
 - **Membership.** Parent links lead to the nearest root. Its direct children
   are deliveries, except decisions, reviews, fixes and nested roots. Work under
   a delivery (reviews, fixes, subtasks) belongs to that delivery. Nothing is

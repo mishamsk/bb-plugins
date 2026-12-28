@@ -1,4 +1,4 @@
-import { useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { Coordinator, DeliveryState, InitiativeNode, Totals } from "../contract.ts";
 import { cx } from "./format.ts";
 import { Glyph } from "./icons.tsx";
@@ -65,6 +65,8 @@ export function InitiativeTree({ nodes, selected, compact, now, onOpen, onFilter
           <TotalsLine totals={node.totals} />
           {node.lead ? <CoordinatorCard coordinator={node.lead} /> : null}
           <span className={cx("text-xs", node.item.owner ? "text-muted-foreground" : "text-muted-foreground/50")} title="Kata assignee">{node.item.owner ? `assigned ${node.item.owner}` : "unassigned"}</span>
+          {node.site ? <UrlLink href={node.site} title="Opens this initiative's site in your browser" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline">
+            Site<Glyph name="external" className="size-3" /></UrlLink> : null}
           {missionControlHref ? <a href={missionControlHref()} className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline">
             Mission control<Glyph name="chevron" className="size-3" /></a> : null}
         </span>

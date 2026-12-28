@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.0
+
+- Initiative cards show a **Site** link when the root's `plan.site` key holds an absolute http or https URL, such as a status page or roadmap. Any other value shows no link. Set it with `kata meta set <ref> plan.site <url>`. Initiatives in `missionSnapshot` have the matching `site` field.
+
 ## 0.14.0
 
 **Upgrade note**

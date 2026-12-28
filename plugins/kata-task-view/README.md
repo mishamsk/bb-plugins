@@ -15,8 +15,8 @@ projects:
   the reason and the blocking items.
 - **By initiative**: each initiative in your chosen lanes, from any Kata
   project, with its deliveries (reviews and fixes under them), its decisions,
-  the totals Mission control shares, its lead thread, assignee, stage and
-  target repository. See [By initiative](#by-initiative).
+  the totals Mission control shares, its lead thread, assignee, stage,
+  target repository and site link. See [By initiative](#by-initiative).
 - **Recent**: items closed in the last few days, with the close reason,
   message, evidence kinds and who closed them.
 
@@ -85,6 +85,10 @@ so Mission control shows the same totals:
 - **Header**: lane, title and project-qualified ref, stage (`stageKey`), target
   repository (`targetKey`), the lead (the root's `threadKey` thread) and the
   Kata assignee shown apart. An initiative nested in another names it.
+- **Site**: when the root's `plan.site` key holds an absolute http or https
+  URL, such as a status page or roadmap, the header shows a **Site** link that
+  opens it in your browser. Any other value shows no link. Set it with
+  `kata meta set <ref> plan.site <url>`.
 - **Deliveries**: the root's direct children, except tickets labelled
   `decisionLabel`, `reviewLabel` (`review-round`) or `fixLabel`
   (`review-fix`) and nested initiatives. Each counts once, by UID, as **done**

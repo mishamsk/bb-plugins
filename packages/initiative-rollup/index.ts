@@ -51,6 +51,8 @@ export type Rules = {
 export const HUMAN_ATTENTION = "needs-human";
 /** Set when a human answers a decision: the ID of the saved reply comment. */
 export const ANSWER_KEY = "decision.answer_id";
+/** An initiative root's site, such as a status page or roadmap: an absolute http or https URL. */
+export const SITE_KEY = "plan.site";
 export const DEFAULT_LABELS = { initiative: "initiative", decision: "decision", review: "review-round", fix: "review-fix" } as const;
 
 /** What could not be read. Work can live in any project, so either gap makes every initiative's totals partial. */
@@ -119,6 +121,8 @@ export type Initiative = {
   /** The Kata assignee, shown apart from the lead. */
   owner: string | null;
   target: string | null;
+  /** The root's site from `plan.site`; null when unset or not an absolute http or https URL. */
+  site: string | null;
   /** The initiative this one is nested in. */
   parent: string | null;
   deliveries: Delivery[];
@@ -158,6 +162,10 @@ export const refOf = (record: Pick<IssueRecord, "project" | "shortId">) => `${re
 
 const value = (record: IssueRecord, key: string | undefined) => key ? record.metadata[key]?.trim() || null : null;
 const isOpen = (record: IssueRecord) => record.status !== "closed";
+const siteOf = (record: IssueRecord) => {
+  const site = value(record, SITE_KEY);
+  return site && /^https?:\/\/\S+$/i.test(site) && URL.canParse(site) ? site : null;
+};
 
 /** The attention value when it is one that counts, else null. */
 export const attentionOf = (record: IssueRecord, rules: Rules) => {
@@ -245,7 +253,7 @@ export function rollup(records: readonly IssueRecord[], rules: Rules, gaps: Gaps
     initiatives.set(root, {
       ref: refOf(root), uid: root.uid, project: root.project, open: isOpen(root),
       lane: value(root, rules.laneKey), stage: value(root, rules.stageKey), rank: rankOf(value(root, rules.rankKey)),
-      lead: value(root, rules.threadKey), owner: root.owner, target: value(root, rules.targetKey),
+      lead: value(root, rules.threadKey), owner: root.owner, target: value(root, rules.targetKey), site: siteOf(root),
       parent: null, deliveries: [], members: [], nested: [], needsYou: [],
       totals: { deliveries: 0, done: 0, inProgress: 0, waiting: 0, ready: 0, dropped: 0, needsYou: 0, stalled: 0, partial: false },
       scope: [root],

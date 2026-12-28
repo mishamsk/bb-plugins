@@ -86,6 +86,8 @@ export const initiativeNodeSchema = z.object({
   lead: coordinatorSchema.nullable(),
   /** The target repository (bb project). */
   target: z.string().nullable(),
+  /** The site from `plan.site`: an absolute http or https URL. */
+  site: z.string().nullable(),
   /** The initiative this one is nested in. */
   parent: peerSchema.nullable(),
   totals: totalsSchema,
