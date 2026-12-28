@@ -30,7 +30,7 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 
 /** Everything that changes what the board shows. Hashed, as it includes the token. */
 // Leave widget-only settings out to preserve the scope of the stored board.
-const kataScope = ({ usageMachines: _usage, prs: _prs, ...config }: Config) => hash({ boardVersion: 4, ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, disk: null });
+const kataScope = ({ usageMachines: _usage, prs: _prs, ...config }: Config) => hash({ boardVersion: 5, ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, disk: null });
 /** Everything that changes how disks are collected, apart from the machines themselves. */
 const diskScope = (config: Config) => hash([config.disk.rexExecutable, config.disk.rexEnv, config.disk.dyskCommand]);
 /** Disk results are keyed by everything that identifies a machine's data, not just its label. */
