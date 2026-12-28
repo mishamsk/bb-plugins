@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import type { TaskDetail, TaskView, WriteResult } from "../contract.ts";
+import type { TaskDetail, TaskView, ThreadInitiative, WriteResult } from "../contract.ts";
 import { outcomeMessage } from "bb-kata-decision-card/outcome.ts";
 import { answerInputOf, replyMode } from "bb-kata-decision-card/store.ts";
 import plugin, { timing } from "../server.ts";
@@ -486,6 +486,36 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   const calls = logLines(kataLog).map(entry => entry.args);
   assert.ok(calls.every(args => allowed.has(args[0]!) || allowed.has(args.slice(0, 2).join(" "))));
   assert.ok(calls.filter(isWrite).every(args => /--as=(tester|bob|Alice Smith|-alice) /.test(args.join(" "))));
+  await harness.lifecycle.dispose();
+});
+
+test("the thread Info row lists the sites of the initiatives a thread leads or holds a ticket under, or its nearest ancestor's", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kata-task-view-info-"));
+  const parents: Record<string, string | null> = { thr_child: "thr_helper", thr_helper: "thr_dev", thr_dev: "thr_one", thr_billing: "thr_one", thr_alone: null };
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "kata-task-view",
+    settings: {
+      kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", kataEnv: `FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}`,
+      threadKey: "thread", laneKey: "lane", initiativeLaneValues: "now,next",
+    },
+    sdk: { threads: { get: async ({ threadId }) => ({ id: threadId, parentThreadId: parents[threadId] ?? null }) } },
+  });
+  await plugin(bb);
+  const rows = async (threadId: string) => (await harness.behavior.callRpc("threadInitiatives", { threadId }) as { initiatives: ThreadInitiative[] }).initiatives;
+  const onboarding = { ref: "plans#one", uid: "uid-one", title: "Faster onboarding", site: "https://example.com/onboarding" };
+
+  // A lead of two initiatives gets both; the holder of a ticket below a delivery gets the root's.
+  assert.deepEqual((await rows("thr_one")).sort((a, b) => a.ref.localeCompare(b.ref)),
+    [onboarding, { ref: "tools#i1", uid: "uid-i1", title: "Ship the plugin", site: "https://example.com/plugin" }]);
+  assert.deepEqual(await rows("thr_dev"), [onboarding]);
+  // Without a ticket, the nearest ancestor that has one (thr_dev, two up) decides, not thr_one above it.
+  assert.deepEqual(await rows("thr_child"), [onboarding]);
+  // An initiative without a site shows nothing, and is still the thread's own: no fallback to its parent.
+  assert.deepEqual([await rows("thr_billing"), await rows("thr_alone")], [[], []]);
+  // Kata failing shows nothing, even with an older copy at hand.
+  writeFileSync(join(dir, "kata-down"), "");
+  await harness.behavior.callRpc("view", { tab: "initiatives", refresh: true });
+  assert.deepEqual(await rows("thr_one"), []);
   await harness.lifecycle.dispose();
 });
 

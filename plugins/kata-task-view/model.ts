@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ANSWER_KEY, decisionState, rollup, type Gaps, type IssueLink, type IssueRecord, type Rollup } from "bb-initiative-rollup/index.ts";
+import { ANSWER_KEY, decisionState, rollup, type Gaps, type Initiative, type IssueLink, type IssueRecord, type Rollup } from "bb-initiative-rollup/index.ts";
 import type { Coordinator, CoordinatorStatus, Decision, DecisionGroups, DecisionLink, InitiativeNode, Item, Tab, TaskDetail, TaskView } from "./contract.ts";
 import { projectOf, type KataCloseRow, type KataDigest, type KataIssue, type KataPeer, type KataShow } from "./kata.ts";
 import { rulesOf, type Config } from "./settings.ts";
@@ -184,6 +184,22 @@ export function buildInitiatives(config: Config, data: ViewData, closed = false)
 /** The bb threads an initiative view names: leads and delivery owners. */
 export const initiativeThreads = (nodes: InitiativeNode[]) => [...new Set(nodes.flatMap(node =>
   [node.lead?.threadId, ...node.deliveries.map(delivery => delivery.owner?.threadId)]).filter((id): id is string => Boolean(id)))];
+
+/**
+ * The initiatives each bb thread works on, by thread id: the ones it leads, and the nearest one
+ * above each ticket whose `threadKey` names it. A ticket under no initiative adds nothing.
+ */
+export function initiativesByThread(config: Config, issues: KataIssue[]): Map<string, Set<Initiative>> {
+  const { rolled } = new ItemBuilder(config, issues);
+  const byRef = new Map(rolled.initiatives.map(initiative => [initiative.ref, initiative]));
+  const found = new Map<string, Set<Initiative>>();
+  for (const issue of issues) {
+    const threadId = meta(issue, config.threadKey);
+    const initiative = byRef.get(issue.qualified_id) ?? byRef.get(rolled.placement.get(issue.qualified_id)?.initiative ?? "");
+    if (threadId && initiative) found.set(threadId, (found.get(threadId) ?? new Set()).add(initiative));
+  }
+  return found;
+}
 
 /** Row counts per tab from the data at hand; null for a tab whose data was not read. */
 export function tabCounts(config: Config, data: ViewData): TaskView["counts"] {

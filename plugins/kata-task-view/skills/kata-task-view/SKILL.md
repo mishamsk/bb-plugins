@@ -57,6 +57,17 @@ An initiative's `site` (a status page or roadmap, say) comes from the root's
 https URL counts; anything else reads as null. Set it with
 `kata meta set <ref> plan.site <url>` (for example `https://example.com/roadmap`).
 
+The site also shows on the Info tab of the bb threads working on the
+initiative, as **Initiative: <title> · Site ↗**: its lead, and any thread named
+by `values.threadKey` on a ticket under it. Threads with neither show their
+nearest ancestor thread's initiatives. No row means no match, no site or a
+failed Kata read. Read the same rows with:
+
+```sh
+printf '{"threadId":"<thread-id>"}' > "$TMPDIR/thread.json"
+bb plugin rpc call kata-task-view threadInitiatives --input-file "$TMPDIR/thread.json" --json
+```
+
 One item, with body, comments, links and recent activity. The ref must be
 project-qualified; add `"uid"` to get that exact issue or a `missing` result,
 never another one:

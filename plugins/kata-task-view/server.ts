@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { HUMAN_ATTENTION } from "bb-initiative-rollup/index.ts";
 import { deliverAnswer, deliveryView, dropPending, PENDING_MAX_AGE_MS, readDelivery, readPending, saveDelivery, savePending, type DeliveryContext, type PendingAnswer } from "./delivery.ts";
-import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type UnavailablePart, type WriteResult } from "./contract.ts";
+import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type ThreadInitiative, type UnavailablePart, type WriteResult } from "./contract.ts";
 import { inheritedKataEnv, WriteScopes } from "./scope.ts";
 import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, MAX_BODY, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
-import { answerIdOf, buildInitiatives, classifyThread, decisionGroups, detailLinks, initiativeThreads, isDecision, issueActivity, ItemBuilder, parseDecision, showIssue, tabCounts, tabItems, THREAD_ID, type ThreadRow, type ViewData } from "./model.ts";
+import { answerIdOf, buildInitiatives, classifyThread, decisionGroups, detailLinks, initiativesByThread, initiativeThreads, isDecision, issueActivity, ItemBuilder, parseDecision, showIssue, tabCounts, tabItems, THREAD_ID, type ThreadRow, type ViewData } from "./model.ts";
 import { missingDecisionSettings, missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
 
 export { timing } from "./delivery.ts";
@@ -399,6 +399,41 @@ export default async function plugin(bb: BbPluginApi) {
       bb.log.warn(`Reading coordinator threads failed: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     }
+  }
+
+  /**
+   * The thread Info row: the initiatives with a site of the thread, or else of its nearest ancestor
+   * with any initiative. Reads the copy By initiative caches. The row is extra, so any failure or
+   * older copy gives none.
+   */
+  async function threadInitiatives(threadId: string): Promise<ThreadInitiative[]> {
+    return withRun(async run => {
+      const { config } = run;
+      if (missingSettings(config).length > 0 || !config.initiativeLabel || !config.threadKey) return [];
+      const { value, state } = await work.get(run, false);
+      ensureCurrent(run);
+      if (!value || state !== "ok" || value.failed.length > 0 || value.projects.error) return [];
+      const byThread = initiativesByThread(config, value.issues);
+      if (byThread.size === 0) return [];
+      const seen = new Set<string>();
+      for (let id: string | null = threadId; id && !seen.has(id);) {
+        const found = byThread.get(id);
+        if (found) {
+          const titles = new Map(value.issues.map(issue => [issue.qualified_id, issue.title]));
+          return [...found].flatMap(({ ref, uid, site }) => site ? [{ ref, uid, title: titles.get(ref) ?? ref, site }] : []);
+        }
+        seen.add(id);
+        try {
+          id = (await bb.sdk.threads.get({ threadId: id, signal: run.signal })).parentThreadId;
+        } catch (error) {
+          ensureCurrent(run);
+          bb.log.warn(`Reading a thread's parent failed: ${error instanceof Error ? error.message : String(error)}`);
+          return [];
+        }
+        ensureCurrent(run);
+      }
+      return [];
+    });
   }
 
   const empty = (tab: Tab, config: Config | null, extra: Partial<TaskView> = {}): TaskView => ({
@@ -1077,6 +1112,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.rpc.register(rpcContract, {
     view: ({ tab, refresh, closed }) => view(tab, refresh, closed),
     detail: ({ ref, uid, refresh }) => detail(ref, uid, refresh),
+    threadInitiatives: async ({ threadId }) => ({ initiatives: await threadInitiatives(threadId) }),
     links: async () => {
       const methods = await bb.sdk.plugins.experimental_discoverRpc({ pluginId: "mission-control" }).catch(() => []);
       return { missionControl: methods.some(method => method.pluginId === "mission-control") };

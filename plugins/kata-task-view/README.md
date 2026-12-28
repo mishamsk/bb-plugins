@@ -68,6 +68,7 @@ in.
 | Recent | Per shown project, every closed item (`kata list --status closed`, page by page with Kata's cursor, up to 2,000 per project) joined with `kata audit closes` for the reason, message, evidence kinds and actor. Kata cannot filter or sort by close time, so the whole list is read. An item is in the `recentDays` window by its close time, or else its latest close event, never by its last update; an item with neither, or with one that does not parse, is left out and counted in a warning. An item listed twice (a reimport can move it between pages) shows once. An item with a close event in the window that no page listed, because it closed while the pages were read, is read with `kata show`, with its parent from the links, and shown when it is still closed. Recent says so when such an item cannot be read (one Kata no longer finds was deleted, and is left out). Without a project's close log, Recent says it may be incomplete. A project with more than 2,000 closed items counts as cut off. The project list is read again once it is a cache period old, and on a refresh. Kata reports evidence kinds (commit, pr, test), not their values. |
 | Exclusions | `excludedProjects` and `excludedLabels` filter what the lists show; they are not access control. A direct link to an excluded item still opens its detail, as do links from rows to their parents and initiatives. Writes stay limited to items flagged for attention. |
 | Decisions | Open items in any project labelled `decisionLabel` (`kata list --all --label <l> --status open`), and closed ones whose close time is in the `recentDays` window (`--status closed`), up to 2,000 each, read apart: when the closed read fails, the open tickets still show and only the closed section says it could not be read. They are listed even when their project is in `excludedProjects`; that is the one exception. A ticket with any of `excludedLabels` stays hidden, and someday never hides one. |
+| Thread Info tab | By initiative's read, from the same cache, and the parent of each bb thread up to a match (see [Thread Info tab](#thread-info-tab)). |
 | Detail | `kata show <ref>`, plus `kata digest --project-id <id> --since <recentDays>d` filtered to the item for Activity. The kata CLI cannot list one item's events, so Activity covers only the recent window. |
 
 Each tab reads only what it needs when you open it. When part of a tab cannot
@@ -112,6 +113,24 @@ so Mission control shows the same totals:
 
 Rows show open work; **Closed in last N days** adds work closed in the
 `recentDays` window. Totals always count everything read.
+
+### Thread Info tab
+
+A bb thread's Info tab shows **Initiative: <title> · Site ↗** for each
+initiative the thread works on whose root has a valid `plan.site`. **Site**
+opens that URL and the title opens the initiative in Tasks.
+
+- The thread leads the initiative (the root's `threadKey`), or its ID is the
+  `threadKey` of a ticket at any depth under it. The nearest initiative above
+  the ticket counts. Open and closed tickets and initiatives count, in any
+  lane and project; `excludedLabels` still applies.
+- A thread with no such ticket shows the initiatives of its nearest ancestor
+  thread that has one. A thread whose own initiative has no site shows nothing.
+- It needs `kataServer`, `initiativeLabel` and `threadKey`. Nothing shows while
+  it loads, without a match, or when Kata, any one project or the parent
+  threads cannot be read. An older copy is never used.
+- The row reads when the Info tab opens and does not poll; open the tab again
+  to pick up a new site or ticket, within the `cacheSeconds` cache.
 
 ## Decisions
 

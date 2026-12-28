@@ -324,6 +324,10 @@ const guardedInput = z.object({
   revision: z.number().int().nonnegative(), attention: z.string().min(1), message: z.string().nullable(),
 }).strict();
 
+/** An initiative a bb thread works on, with its site. */
+export const threadInitiativeSchema = z.object({ ref: z.string(), uid: z.string().nullable(), title: z.string(), site: z.string() }).strict();
+export type ThreadInitiative = z.infer<typeof threadInitiativeSchema>;
+
 export const rpcContract = defineRpcContract({
   view: {
     experimental_description: "One tab of the task view: ready, in-progress, blocked, initiatives or recent, from cached Kata reads.",
@@ -336,6 +340,12 @@ export const rpcContract = defineRpcContract({
     input: z.object({ ref: refInput, uid: uidInput.optional(), refresh: z.boolean().default(false) }).strict(),
     output: detailSchema,
     tags: input => [tags.detail, detailTag(input.ref)],
+  },
+  // Untagged on purpose: an open Info tab reads once, instead of reading Kata again whenever the cache expires.
+  threadInitiatives: {
+    experimental_description: "The initiatives with a site that a bb thread leads or holds a ticket under, or else those of its nearest ancestor thread that has any. Empty when there are none or Kata cannot be read.",
+    input: z.object({ threadId: z.string().min(1).max(200) }).strict(),
+    output: z.object({ initiatives: z.array(threadInitiativeSchema) }).strict(),
   },
   links: {
     experimental_description: "Which sibling plugins are installed, for links between their pages.",

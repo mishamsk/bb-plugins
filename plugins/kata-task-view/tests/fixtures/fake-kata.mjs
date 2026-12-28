@@ -100,9 +100,9 @@ const saveFor = (ref, state) => isCard(ref) ? writeDecision(state) : writeState(
 // Initiatives in two projects. tools#i1 shares plans#one's lead, ranks first in Now, and has a
 // child Kata counts but no read returns.
 const initiatives = [
-  issue("plans#one", { title: "Faster onboarding", labels: ["initiative"], priority: 1, metadata: { lane: "now", thread: "thr_one", stage: "build", target: "app" }, child_counts: { open: 4, total: 6 } }),
+  issue("plans#one", { title: "Faster onboarding", labels: ["initiative"], priority: 1, metadata: { lane: "now", thread: "thr_one", stage: "build", target: "app", "plan.site": "https://example.com/onboarding" }, child_counts: { open: 4, total: 6 } }),
   issue("plans#two", { title: "Billing cleanup", labels: ["initiative"], metadata: { lane: "next" }, child_counts: { open: 1, total: 1 } }),
-  issue("tools#i1", { title: "Ship the plugin", labels: ["initiative"], metadata: { lane: "now", rank: "0", thread: "thr_one" }, child_counts: { open: 0, total: 1 } }),
+  issue("tools#i1", { title: "Ship the plugin", labels: ["initiative"], metadata: { lane: "now", rank: "0", thread: "thr_one", "plan.site": "https://example.com/plugin" }, child_counts: { open: 0, total: 1 } }),
 ];
 const decisionCards = () => {
   const card = readDecision();
@@ -110,7 +110,7 @@ const decisionCards = () => {
     // The creator Kata recorded: the requesting thread by default, a legacy actor once the state is replaced.
     issue("plans#d1", { uid: card.uid ?? "uid-d1", author: card.author ?? "cos", title: "Decide: lean plan?", owner: "cos", labels: ["decision"], parent: { qualified_id: "plans#one", status: "open" }, metadata: card.metadata, revision: card.revision, priority: 1 }),
     // Answered: the reply is recorded, the flag cleared, and the creator has yet to handle it.
-    issue("plans#d2", { title: "Decide: billing provider", owner: "cos", labels: ["decision"], parent: { qualified_id: "plans#two", status: "open" }, metadata: { someday: "true", "decision.round": "2", "decision.answer_id": "c:fix001" } }),
+    issue("plans#d2", { title: "Decide: billing provider", owner: "cos", labels: ["decision"], parent: { qualified_id: "plans#two", status: "open" }, metadata: { someday: "true", thread: "thr_billing", "decision.round": "2", "decision.answer_id": "c:fix001" } }),
     issue("plans#d3", { title: "Decide: region", owner: "cos", labels: ["decision"], parent: { qualified_id: "plans#one", status: "open" }, metadata: { attention: "stuck", attention_msg: "Which region?", "decision.options": "[not json", "decision.round": "x" } }),
     // A card hidden by an excluded label, and a plain plans item that is no card.
     issue("plans#d9", { title: "Scratch card", labels: ["decision", "scratch"], metadata: { attention: "needs-human" } }),
@@ -124,7 +124,7 @@ const open = () => {
     ...decisionCards(),
     ...initiatives,
     issue("acme#a1", { title: "Choose the rollout date", owner: "ana", priority: 1, labels: ["backend", "ops", "q3"], parent: { qualified_id: "plans#one", status: "open" }, metadata: state.metadata, revision: state.revision, child_counts: { open: 1, total: 1 } }),
-    issue("acme#a2", { title: "Write the migration", priority: 2, parent: { qualified_id: "acme#a1", status: "open" }, blocked_by: [{ qualified_id: "tools#t1", status: "open" }], updated_at: daysAgo(2) }),
+    issue("acme#a2", { title: "Write the migration", priority: 2, parent: { qualified_id: "acme#a1", status: "open" }, blocked_by: [{ qualified_id: "tools#t1", status: "open" }], metadata: { thread: "thr_dev" }, updated_at: daysAgo(2) }),
     issue("acme#a3", { title: "Someday idea", metadata: { someday: true } }),
     issue("acme#a4", { title: "Tidy the docs", priority: 3, blocked_by: [{ qualified_id: "acme#a9", status: "closed" }], updated_at: daysAgo(3) }),
     issue("tools#t1", { title: "Ship the CLI flag", owner: "bo", priority: 0, parent: { qualified_id: "plans#one", status: "open" } }),

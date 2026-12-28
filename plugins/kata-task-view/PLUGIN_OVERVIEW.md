@@ -13,6 +13,8 @@ The page reads task-level Kata items across your projects. Your Kata conventions
 - **By initiative**: initiatives from any project, with their deliveries, reviews and fixes, the totals Mission control shares (done, in progress, waiting, ready, requests for you, stalls), the lead thread and target repositories. Totals say when some work could not be read.
 - **Recent**: what closed in the last days, with reason, message and evidence kinds.
 
+A thread’s Info tab links the site of each initiative the thread works on, or that its nearest ancestor thread works on.
+
 Selecting an item opens its body, comments, links and recent activity.
 Mission control’s **Review in Tasks** opens the same detail for decisions
 and ordinary requests using the project-qualified reference and ticket UID.

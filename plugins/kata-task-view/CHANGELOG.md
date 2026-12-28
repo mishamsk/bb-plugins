@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.0
+
+- A thread's Info tab shows **Initiative: <title> · Site ↗** for each initiative the thread works on whose root has a `plan.site`. The thread leads the initiative or holds a ticket under it (`threadKey`); a thread with neither shows its nearest ancestor thread's initiatives. The title opens the initiative in Tasks. Nothing shows without a match, without a site, or when Kata cannot be read.
+
 ## 0.13.0
 
 - Hover a Kata ticket ID, or tab to it, for a button that copies the qualified ID (`project#ref`). It is on list rows, their blockers on Blocked, initiative headers, the group headers when rows group by initiative, and the detail's header, parent, initiative, blockers and links.
