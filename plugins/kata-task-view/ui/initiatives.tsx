@@ -2,7 +2,7 @@ import { UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { Coordinator, DeliveryState, InitiativeNode, Totals } from "../contract.ts";
 import { cx } from "./format.ts";
 import { Glyph } from "./icons.tsx";
-import { StatusMark, statusLabel } from "./primitives.tsx";
+import { CopyRef, StatusMark, statusLabel } from "./primitives.tsx";
 import { Chip, ItemRow } from "./rows.tsx";
 
 /** A bb thread (an initiative's lead): a click opens it. */
@@ -55,7 +55,7 @@ export function InitiativeTree({ nodes, selected, compact, now, onOpen, onFilter
         <button type="button" onClick={() => onFilter(node.item.ref)} className="min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <span className="block truncate text-sm font-semibold text-foreground hover:underline">{node.item.title}</span>
         </button>
-        <button type="button" onClick={() => onOpen(node.item.ref, node.item.uid)} className="font-mono text-[11px] text-muted-foreground hover:text-foreground hover:underline">{node.item.ref}</button>
+        <CopyRef refText={node.item.ref} className="font-mono text-[11px] text-muted-foreground"><button type="button" onClick={() => onOpen(node.item.ref, node.item.uid)} className="hover:text-foreground hover:underline">{node.item.ref}</button></CopyRef>
         {node.stage ? <Chip title="Stage">{node.stage}</Chip> : null}
         {node.target ? <Chip title="Target repository" mono>→ {node.target}</Chip> : null}
         {node.parent ? <button type="button" onClick={() => onFilter(node.parent!.ref)} className="text-[11px] text-muted-foreground hover:text-foreground hover:underline">in {node.parent.title ?? node.parent.ref}</button> : null}

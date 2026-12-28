@@ -3,7 +3,7 @@ import type { DecisionEntry } from "../contract.ts";
 import { AttentionCard } from "./blocked.tsx";
 import { cx, type RequestEntry, type tasksLinks } from "./format.ts";
 import { Glyph } from "./icons.tsx";
-import { Panel } from "./primitives.tsx";
+import { CopyRef, Panel } from "./primitives.tsx";
 
 type Review = ReturnType<typeof tasksLinks>["review"];
 type Group = { key: string; title: string; lane: DecisionEntry["lane"]; entries: RequestEntry[] };
@@ -41,7 +41,7 @@ function DecisionCard({ entry, review }: { entry: DecisionEntry; review: Review 
   return <li className="px-4 py-3">
     <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
       <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider text-foreground">Decision</span>
-      <span className="font-mono text-[11px] text-muted-foreground wrap-anywhere">{entry.ref}</span>
+      <CopyRef refText={entry.ref} className="font-mono text-[11px] text-muted-foreground wrap-anywhere" />
     </div>
     <p className="text-[15px] font-medium leading-snug text-foreground wrap-anywhere"><WebText text={entry.question ?? entry.title} /></p>
     {entry.question ? <p className="mt-0.5 text-xs text-muted-foreground wrap-anywhere"><WebText text={entry.title} /></p> : null}

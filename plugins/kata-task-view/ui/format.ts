@@ -46,3 +46,11 @@ export function bytes(value: number): [string, string] {
 }
 
 export const cx = (...classes: (string | false | null | undefined)[]) => classes.filter(Boolean).join(" ");
+
+/** Copy a qualified ref, without setting off the link or row around the button. */
+export async function copyRef(event: Pick<Event, "preventDefault" | "stopPropagation">, ref: string,
+  write: (content: { text: string }) => Promise<boolean>): Promise<"copied" | "failed"> {
+  event.preventDefault();
+  event.stopPropagation();
+  return await write({ text: ref }) ? "copied" : "failed";
+}

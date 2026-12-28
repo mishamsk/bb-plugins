@@ -5,6 +5,7 @@ import { z } from "zod";
 import { detailSchema, writeResultSchema, type WriteResult } from "../contract.ts";
 import { currentWriteResult } from "../ui/current.ts";
 import { localClock, outcomeMessage } from "bb-kata-decision-card/outcome.ts";
+import { copyRef } from "../ui/format.ts";
 import { SPLIT } from "../ui/layout.ts";
 
 test("the card fixture is exactly a detail this server sends", () => {
@@ -35,4 +36,13 @@ test("a queued Reply notice reads as done here, and as its message to check on a
   assert.equal(older.safeParse(queued).success, false);
   const unknownShape = currentWriteResult({ ...queued, notified: "later" });
   assert.deepEqual([unknownShape.status, unknownShape.posted, unknownShape.message], ["unknown", "unknown", `${queued.message} Reload to check what was written.`]);
+});
+
+test("the copy button copies the qualified ref without setting off the link or row around it", async () => {
+  const calls: string[] = [];
+  const event = { preventDefault: () => { calls.push("prevent"); }, stopPropagation: () => { calls.push("stop"); } };
+  const write = (ok: boolean) => async ({ text }: { text: string }) => { calls.push(text); return ok; };
+  assert.equal(await copyRef(event, "acme#ab12", write(true)), "copied");
+  assert.deepEqual(calls, ["prevent", "stop", "acme#ab12"]);
+  assert.equal(await copyRef(event, "acme#ab12", write(false)), "failed");
 });

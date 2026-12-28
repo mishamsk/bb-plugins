@@ -5,7 +5,7 @@ import { buildBoard, classifyThread, initiativeIndex, type ThreadRow } from "../
 import { parseConfig } from "../settings.ts";
 import { parseDysk } from "../disk/dysk.ts";
 import { webLinks } from "bb-kata-decision-card/web.ts";
-import { readState, tasksLinks } from "../ui/format.ts";
+import { copyRef, readState, tasksLinks } from "../ui/format.ts";
 
 const config = parseConfig({
   initiativeLabel: "initiative", excludedLabels: "scratch",
@@ -213,4 +213,13 @@ test("Ready ranks tasks by priority across projects under the nearest initiative
   assert.deepEqual(board.now[0].ready?.map(item => item.ref), ["lib#high", "acme#another"]);
   assert.equal(board.next[0].parent, "acme#now");
   assert.deepEqual([board.now[0].totals.needsYou, board.summary.needsYou], [1, 1]);
+});
+
+test("the copy button copies the qualified ref without setting off the link or row around it", async () => {
+  const calls: string[] = [];
+  const event = { preventDefault: () => { calls.push("prevent"); }, stopPropagation: () => { calls.push("stop"); } };
+  const write = (ok: boolean) => async ({ text }: { text: string }) => { calls.push(text); return ok; };
+  assert.equal(await copyRef(event, "acme#ab12", write(true)), "copied");
+  assert.deepEqual(calls, ["prevent", "stop", "acme#ab12"]);
+  assert.equal(await copyRef(event, "acme#ab12", write(false)), "failed");
 });

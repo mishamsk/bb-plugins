@@ -4,7 +4,7 @@ import { UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { BlockedEntry, UnavailablePart } from "../contract.ts";
 import { Glyph } from "./icons.tsx";
 import { cx, type RefLink } from "./format.ts";
-import { EmptyState, Panel } from "./primitives.tsx";
+import { CopyRef, EmptyState, Panel } from "./primitives.tsx";
 
 export function AttentionCard({ entry, itemHref, children, request = false }: { entry: BlockedEntry; itemHref?: RefLink; request?: boolean; children?: ReactNode }) {
   const navigate = useBbNavigate();
@@ -13,7 +13,7 @@ export function AttentionCard({ entry, itemHref, children, request = false }: { 
       <span className={cx("rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider", request ? "bg-primary/15 text-foreground" : "bg-surface-destructive text-destructive-text")}>
         {entry.source === "kata" ? "Kata" : "bb"} · {entry.signal}
       </span>
-      {request && entry.itemRef ? <span className="font-mono text-[11px] text-muted-foreground wrap-anywhere">{entry.itemRef}</span> : null}
+      {request && entry.itemRef ? <CopyRef refText={entry.itemRef} className="font-mono text-[11px] text-muted-foreground wrap-anywhere" /> : null}
       {!request && entry.lane === "next" ? <span className="rounded border border-border px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-muted-foreground">Next</span> : null}
     </div>
     <p className="text-[15px] font-medium leading-snug text-foreground wrap-anywhere"><WebText text={entry.reason} /></p>
@@ -37,15 +37,15 @@ export function AttentionCard({ entry, itemHref, children, request = false }: { 
 function ItemLink({ refText, url, href }: { refText: string; url: string | null; href: string | null }) {
   if (href) {
     return <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
-      <a href={href} title="Open this item in the Kata task view" className="inline-flex items-center gap-1 font-mono text-foreground underline decoration-muted-foreground/40 underline-offset-2 hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Tasks · {refText}</a>
+      <CopyRef refText={refText}><a href={href} title="Open this item in the Kata task view" className="inline-flex items-center gap-1 font-mono text-foreground underline decoration-muted-foreground/40 underline-offset-2 hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Tasks · {refText}</a></CopyRef>
       {url ? <UrlLink href={url} title="Opens this item in Kata's own web UI, in your browser" className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:underline">
         Kata web UI<Glyph name="external" className="size-2.5" />
       </UrlLink> : null}
     </span>;
   }
-  return url
-    ? <UrlLink href={url} className="inline-flex items-center gap-1 font-mono hover:text-foreground hover:underline">{refText}<Glyph name="external" className="size-3" /></UrlLink>
-    : <span className="font-mono">{refText}</span>;
+  return <CopyRef refText={refText} className="font-mono">
+    {url ? <UrlLink href={url} className="inline-flex items-center gap-1 hover:text-foreground hover:underline">{refText}<Glyph name="external" className="size-3" /></UrlLink> : refText}
+  </CopyRef>;
 }
 
 const PART_LABEL: Record<UnavailablePart, string> = { coordinators: "owner threads", work: "all Kata tickets", ready: "Ready tasks" };

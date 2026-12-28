@@ -1,7 +1,7 @@
 import { UrlLink } from "@get-bb/plugin-sdk/app";
 import type { PrRow, PrStatus } from "../contract.ts";
 import { ago, countdown, cx, type RefLink } from "./format.ts";
-import { Panel, SectionLabel, SkeletonRows } from "./primitives.tsx";
+import { CopyRef, Panel, SectionLabel, SkeletonRows } from "./primitives.tsx";
 
 const checks: Record<string, string> = {
   SUCCESS: "Checks passed", FAILURE: "Checks failed", ERROR: "Checks errored", PENDING: "Checks pending", EXPECTED: "Checks expected",
@@ -42,7 +42,7 @@ function Row({ row, now, tasks, item }: { row: PrRow; now: number; tasks: RefLin
     </div>
     {row.issues.map(link => <div key={link.item.ref}>
       {link.initiative ? <KataLink item={link.initiative} href={tasks} title /> : "Other"}
-      {" · "}<KataLink item={link.item} href={item} />
+      {" · "}<CopyRef refText={link.item.ref}><KataLink item={link.item} href={item} /></CopyRef>
     </div>)}
   </li>;
 }

@@ -6,7 +6,7 @@ import { rpcContract } from "../contract.ts";
 import { currentDetail, currentWriteResult } from "./current.ts";
 import { ago, cx } from "./format.ts";
 import { Glyph } from "./icons.tsx";
-import { ErrorBanner, IconButton, SkeletonRows } from "./primitives.tsx";
+import { CopyButton, CopyRef, ErrorBanner, IconButton, SkeletonRows } from "./primitives.tsx";
 import { Composer } from "bb-kata-decision-card/composer.tsx";
 import { WebText } from "bb-kata-decision-card/web-text.tsx";
 import { unavailableReply } from "./draft.ts";
@@ -43,7 +43,7 @@ export function DetailPane({ itemRef, uid, onClose, onOpen, now }: {
       </button>
       <div className="min-w-0 flex-1">
         <p className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
-          {itemRef}{item ? <span>· {item.status}</span> : null}
+          <CopyRef refText={itemRef} />{item ? <span>· {item.status}</span> : null}
           {detail?.state === "stale" ? <span className="text-warning-text">· stale</span> : null}
         </p>
         <h2 className="mt-0.5 text-base font-semibold leading-snug text-foreground wrap-anywhere"><WebText text={item?.title ?? (query.isLoading ? "Loading…" : itemRef)} /></h2>
@@ -117,8 +117,8 @@ function linkLabel(type: string, direction: "out" | "in") {
 }
 
 function RefButton({ refText, title, onOpen, closed }: { refText: string; title: string | null; onOpen: (ref: string) => void; closed?: boolean }) {
-  return <button type="button" onClick={() => onOpen(refText)} className="inline-flex min-w-0 max-w-full items-baseline gap-1.5 text-left text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+  return <span className="group/copy relative inline-flex min-w-0 max-w-full text-[11px]"><button type="button" onClick={() => onOpen(refText)} className="inline-flex min-w-0 max-w-full items-baseline gap-4 text-left text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
     <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{refText}</span>
     {title ? <span className={cx("truncate text-foreground", closed && "line-through opacity-70")}>{title}</span> : closed ? <span className="text-muted-foreground">(closed)</span> : null}
-  </button>;
+  </button><CopyButton refText={refText} afterRef /></span>;
 }

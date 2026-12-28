@@ -1,8 +1,9 @@
 // Copied from mission-control@c265041 (ui/primitives.tsx); keep the look in sync.
-import type { ReactNode } from "react";
+import { experimental_copyToClipboard as copyToClipboard } from "@get-bb/plugin-sdk/app";
+import { useEffect, useState, type ReactNode } from "react";
 import type { CoordinatorStatus } from "../contract.ts";
 import { Glyph, type GlyphName } from "./icons.tsx";
-import { cx } from "./format.ts";
+import { copyRef, cx } from "./format.ts";
 
 export function SectionLabel({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
   return <div className="flex items-baseline justify-between gap-3 px-1 pb-2">
@@ -65,6 +66,36 @@ export function IconButton({ icon, label, onClick, spinning, disabled }: {
     className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
     <Glyph name={icon} className={cx("size-3.5", spinning && "motion-safe:animate-spin")} />
   </button>;
+}
+
+const COPY = { idle: { glyph: "copy", label: "Copy" }, copied: { glyph: "check", label: "Copied" }, failed: { glyph: "warning", label: "Could not copy" } } as const;
+
+/**
+ * Copies a qualified ref. It shows on hover of its `group/copy` ancestor or on keyboard focus, laid
+ * over what follows the ref so nothing moves. `afterRef` is for a link that goes on after its
+ * monospace ref: the button sits past the ref's characters, in a gap the link leaves.
+ */
+export function CopyButton({ refText, afterRef }: { refText: string; afterRef?: boolean }) {
+  const [state, setState] = useState<keyof typeof COPY>("idle");
+  useEffect(() => {
+    if (state === "idle") return;
+    const timer = setTimeout(() => setState("idle"), 1500);
+    return () => clearTimeout(timer);
+  }, [state]);
+  const { glyph, label } = COPY[state];
+  return <button type="button" aria-label={`${label} ${refText}`} title={label} style={afterRef ? { left: `${refText.length}ch` } : undefined}
+    onClick={event => { void copyRef(event, refText, copyToClipboard).then(setState); }}
+    className={cx("absolute z-[1] inline-flex size-4 items-center justify-center rounded bg-card font-mono hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+      afterRef ? "top-0" : "left-full top-1/2 -translate-y-1/2",
+      state === "failed" ? "text-warning-text" : state === "copied" ? "text-success" : "text-muted-foreground",
+      state === "idle" && "pointer-events-none opacity-0 group-hover/copy:pointer-events-auto group-hover/copy:opacity-100")}>
+    <Glyph name={glyph} className="size-3" />
+  </button>;
+}
+
+/** A ref, or the link or button that shows it, with its copy button beside it. */
+export function CopyRef({ refText, children, className }: { refText: string; children?: ReactNode; className?: string }) {
+  return <span className={cx("group/copy relative inline-block max-w-full", className)}>{children ?? refText}<CopyButton refText={refText} /></span>;
 }
 
 const MARKS: Record<CoordinatorStatus | "unstaffed", { glyph: string; className: string; label: string }> = {

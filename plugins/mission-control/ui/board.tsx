@@ -3,7 +3,7 @@ import type { Coordinator, Initiative, MissionSnapshot, Work } from "../contract
 import { ago, cx, type RefLink } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { NeedsYouTag } from "./decisions.tsx";
-import { Panel, SectionLabel, StatusMark, statusLabel } from "./primitives.tsx";
+import { CopyButton, CopyRef, Panel, SectionLabel, StatusMark, statusLabel } from "./primitives.tsx";
 
 /** An arc with a dot on the uphill (figuring it out) or downhill (making it happen) side. */
 export function HillGlyph({ hill }: { hill: Initiative["hill"] }) {
@@ -60,7 +60,9 @@ export function CoordinatorChip({ coordinator }: { coordinator: Coordinator }) {
 
 function Ref({ refText, url }: { refText: string; url: string | null }) {
   const className = "font-mono text-[11px] text-muted-foreground";
-  return url ? <UrlLink href={url} className={cx(className, "hover:text-foreground hover:underline")}>{refText}</UrlLink> : <span className={className}>{refText}</span>;
+  return <CopyRef refText={refText} className={className}>
+    {url ? <UrlLink href={url} className="hover:text-foreground hover:underline">{refText}</UrlLink> : refText}
+  </CopyRef>;
 }
 
 /** A visible "Blocked" label, so blocked rows never rely on colour alone. */
@@ -98,12 +100,15 @@ function ThreadLink({ id }: { id: string | null }) {
 }
 
 function TicketLink({ item, href }: { item: Pick<Work, "ref" | "uid" | "title" | "url">; href: RefLink }) {
-  const label = <><span className="font-mono text-muted-foreground">{item.ref}</span> {item.title}</>;
+  const label = <><span className="mr-3 font-mono text-muted-foreground">{item.ref}</span> {item.title}</>;
   const style = "text-foreground hover:underline wrap-anywhere";
   const link = href?.(item.ref, item.uid);
-  if (link) return <a className={style} href={link}>{label}</a>;
-  if (href) return <span className="wrap-anywhere">{label}</span>;
-  return item.url ? <UrlLink className={style} href={item.url}>{label}</UrlLink> : <span className={style}>{label}</span>;
+  return <span className="group/copy relative">
+    {link ? <a className={style} href={link}>{label}</a>
+      : href ? <span className="wrap-anywhere">{label}</span>
+        : item.url ? <UrlLink className={style} href={item.url}>{label}</UrlLink> : <span className={style}>{label}</span>}
+    <CopyButton refText={item.ref} afterRef />
+  </span>;
 }
 
 export function WorkList({ items, href }: { items: Work[]; href: RefLink }) {
@@ -112,7 +117,7 @@ export function WorkList({ items, href }: { items: Work[]; href: RefLink }) {
     <li key={item.ref} className="wrap-anywhere">
       <span className="capitalize">{item.kind}</span> · {item.status === "answered" ? "awaiting creator" : item.status.replace("-", " ")} · <TicketLink item={item} href={href} />
       {item.target && <> · {item.target}</>}{item.thread && <> · <ThreadLink id={item.thread} /></>}
-      {item.missingParent && <span className="text-warning-text"> · Parent unavailable ({item.missingParent})</span>}
+      {item.missingParent && <span className="text-warning-text"> · Parent unavailable (<CopyRef refText={item.missingParent} />)</span>}
     </li>)}</ul>;
 }
 
@@ -147,7 +152,7 @@ function Deliveries({ item, href }: { item: Initiative; href: RefLink }) {
           <span className="flex min-w-0 items-center gap-1">Owner {delivery.activity ? <CoordinatorChip coordinator={delivery.activity} /> : <ThreadLink id={delivery.thread} />}</span>
           <span>Assignee · {delivery.assignee ?? "Unassigned"}</span>
         </div>
-        {delivery.waitingOn.length > 0 && delivery.state === "waiting" && <p>Waiting on {delivery.waitingOn.join(", ")}</p>}
+        {delivery.waitingOn.length > 0 && delivery.state === "waiting" && <p>Waiting on {delivery.waitingOn.map((ref, index) => <span key={ref}>{index > 0 && ", "}<CopyRef refText={ref} /></span>)}</p>}
         {delivery.prs.map(pr => <UrlLink key={pr.url} href={pr.url} className="mr-3 font-mono underline">{pr.label}</UrlLink>)}
         {delivery.members.length > 0 && <div className="border-l border-border pl-3"><WorkList items={delivery.members} href={href} /></div>}
       </li>)}</ul>
@@ -171,7 +176,7 @@ export function InitiativeRow({ item, now, tasksHref, readyHref, itemHref }: {
     </div>
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground wrap-anywhere">
       <Ref refText={item.ref} url={item.url} />
-      {item.parent && <span>Within {item.parent}</span>}
+      {item.parent && <span>Within <CopyRef refText={item.parent} /></span>}
       <span>{ago(item.updatedAt, now)}</span>
       {tasks && <a href={tasks} className="hover:text-foreground hover:underline">Tasks →</a>}
       {item.site && <UrlLink href={item.site} title="Opens this initiative's site in your browser" className="inline-flex items-center gap-0.5 hover:text-foreground hover:underline">

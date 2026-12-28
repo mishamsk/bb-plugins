@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.0
+
+- Hover a Kata ticket ID, or tab to it, for a button that copies the qualified ID (`project#ref`). It is on list rows, their blockers on Blocked, initiative headers, and the detail's header, parent, initiative, blockers and links.
+
 ## 0.12.0
 
 - By initiative shows a **Site** link on an initiative's header when its root's `plan.site` key holds an absolute http or https URL, such as a status page or roadmap. Any other value shows no link. Set it with `kata meta set <ref> plan.site <url>`. The `initiatives` result has the matching `site` field.

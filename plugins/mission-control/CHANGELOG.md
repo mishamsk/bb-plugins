@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.0
+
+- Hover a Kata ticket ID, or tab to it, for a button that copies the qualified ID (`project#ref`). It is on initiative, delivery and work rows, Needs you and Blocked cards, and pull requests.
+
 ## 0.15.0
 
 - Initiative cards show a **Site** link when the root's `plan.site` key holds an absolute http or https URL, such as a status page or roadmap. Any other value shows no link. Set it with `kata meta set <ref> plan.site <url>`. Initiatives in `missionSnapshot` have the matching `site` field.

@@ -36,7 +36,8 @@ detail's header has **Kata web UI ↗**, which opens the item in Kata's own web
 UI in your browser. Rows group by project or by
 initiative, someday items stay hidden unless you show them, and the page keeps
 your grouping, toggles and density per browser. `j`/`k` or the arrow keys move
-between rows, Enter opens one, and Esc closes the detail.
+between rows, Enter opens one, and Esc closes the detail. Hover a ticket ID, or
+tab to it, for a button that copies the qualified ID (`project#ref`).
 
 In the detail pane, web URLs in titles and attention messages open directly.
 Selecting a list row still opens the item. **Review in Tasks** in Mission
