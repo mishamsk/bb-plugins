@@ -1,6 +1,6 @@
 ---
 name: kata-task-view
-description: Read the Kata task view (decisions, ready, in progress, blocked, by initiative, recent) from the CLI, flag a task so it shows as needing the user, and know what the Tasks page writes to Kata, including Reply on decision cards.
+description: Read the Kata task view (decisions, in progress, recent, by initiative, plus ready and blocked) from the CLI, flag a task so it shows as needing the user, and know what the Tasks page writes to Kata, including Reply on decision cards.
 ---
 
 The Tasks page in bb (the `kata-task-view` plugin) shows task-level Kata work
@@ -26,7 +26,8 @@ printf '{"tab":"blocked"}' > "$TMPDIR/tab.json"
 bb plugin rpc call kata-task-view view --input-file "$TMPDIR/tab.json" --json
 ```
 
-`tab` is `decisions`, `ready`, `in-progress`, `blocked`, `initiatives` or `recent`. Add
+`tab` is `decisions`, `in-progress`, `recent`, `initiatives`, `ready` or `blocked`. The page
+shows only the first four as tabs; `ready` and `blocked` are CLI-only. Add
 `"refresh":true` to read Kata again instead of the short cache, and
 `"closed":true` with `initiatives` to also list work closed recently (totals
 always count it).
@@ -37,7 +38,10 @@ highest, `owner`, `labels`, `attention`, `attentionMessage`, `blockedBy`,
 on recent rows) or, for `initiatives`, `initiatives` (each with `item`,
 `lane`, `stage`, `lead`, `target`, `site`, `parent`, `totals`, `deliveries`,
 `members` and `nested`), or, for `decisions`, `decisions` (`needsYou`, `answered`,
-`open` and `closed` rows). `state` is `ok`, `setup` (settings missing, listed in
+`open` and `closed` rows). `threadNames` maps the bb thread IDs the result
+names (owners, closers, leads) to their bb names; an ID missing from it is a
+thread bb does not know, or not a thread. `detail` has the same map for its
+owner, closer, comment authors and activity. `state` is `ok`, `setup` (settings missing, listed in
 `missingSettings`), `stale` (Kata was unreachable; data from `fetchedAt`) or
 `error`. `unavailable` lists parts that could not be read; an empty list then
 does not mean there is nothing. `incomplete` and `warnings` name what may be
@@ -87,15 +91,16 @@ project, with or without an initiative (`#` percent-encoded as `%23`):
 /plugins/kata-task-view/tasks/initiatives/<initiative%23ref|all>/<project%23short>[/<uid>]
 ```
 
-Use `decisions` as `<tab>` for a decision card, and add the issue UID whenever
-you have it. A bare short ID never opens. A ref that is missing from its
+Use `decisions` as `<tab>` for a decision card (`in-progress` or `recent` for
+other work), and add the issue UID whenever you have it. Older `ready` and
+`blocked` links still open the item, on Decisions. A bare short ID never opens. A ref that is missing from its
 project, or now names another UID, shows a fallback and never another card.
 
 ## Flag that you need the user
 
 Set the item's `attentionKey` to `needs-human` and its `attentionMessageKey` to
-one short sentence saying what you need. The item then shows under Blocked and
-counts toward its initiative's requests for the user, who can answer it. Any
+one short sentence saying what you need. The item then reads as blocked (the
+`blocked` view), shows its flag wherever it is listed, and counts toward its initiative's requests for the user, who can answer it. Any
 other value in `attentionValues` (such as `stuck`) marks a stall, not a
 request. Clear both keys yourself once it is resolved another way.
 
@@ -115,8 +120,7 @@ stays open. A changed question is a new decision ticket linked to the old one,
 which closes as superseded.
 
 Mission control's **Review in Tasks** opens the same item by qualified ref
-and UID. Decisions open on Decisions and ordinary `needs-human` requests
-open on Blocked. Use browser Back to return to the board. Comment and
+and UID. Decisions and ordinary `needs-human` requests open on Decisions. Use browser Back to return to the board. Comment and
 Resolve leave the task open and send no notification.
 
 ## What the page writes

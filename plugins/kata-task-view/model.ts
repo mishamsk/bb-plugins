@@ -275,6 +275,31 @@ export function classifyThread(threadId: string, row: ThreadRow | undefined): Co
   return as("idle");
 }
 
+/** The distinct values shaped like bb thread ids: the ones worth asking bb to name. */
+export const threadIdsIn = (values: Iterable<string | null | undefined>) =>
+  [...new Set([...values].filter((value): value is string => typeof value === "string" && THREAD_ID.test(value)))];
+
+/** The people an item names: its owner and who closed it. */
+const itemPeople = (item: Item) => [item.owner, item.close?.actor];
+
+/** The bb threads a view names: row owners and closers, initiative and delivery threads, decision cards. */
+export function viewThreadIds(view: Pick<TaskView, "items" | "initiatives" | "decisions">): string[] {
+  const items = [...view.items, ...Object.values(view.decisions ?? {}).flat(),
+    ...view.initiatives.flatMap(node => [node.item, ...node.members, ...node.deliveries.flatMap(delivery => [delivery.item, ...delivery.members])])];
+  const coordinators = view.initiatives.flatMap(node => [node.lead?.threadId, ...node.deliveries.map(delivery => delivery.owner?.threadId)]);
+  return threadIdsIn([...items.flatMap(itemPeople), ...coordinators]);
+}
+
+/** The bb threads a detail names: owner, closer, comment authors, activity and the recorded answer's author. */
+export const detailThreadIds = (detail: Pick<TaskDetail, "item" | "comments" | "activity" | "decision">) => threadIdsIn([
+  ...detail.item ? itemPeople(detail.item) : [], ...detail.comments.map(comment => comment.author),
+  ...detail.activity.map(entry => entry.actor), detail.decision?.answer?.author,
+]);
+
+/** Thread names by id from what bb returned: only threads with a name. */
+export const namesOf = (threads: Iterable<Coordinator>) =>
+  Object.fromEntries([...threads].flatMap(thread => thread.title ? [[thread.threadId, thread.title]] : []));
+
 /** A decision ticket: labelled `decisionLabel`, in any project. Without the label there are none. */
 export const isDecision = (issue: Pick<KataIssue, "labels">, config: Config) =>
   Boolean(config.decisionLabel) && issue.labels.includes(config.decisionLabel);

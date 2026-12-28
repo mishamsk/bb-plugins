@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { HUMAN_ATTENTION } from "bb-initiative-rollup/index.ts";
 import { deliverAnswer, deliveryView, dropPending, PENDING_MAX_AGE_MS, readDelivery, readPending, saveDelivery, savePending, type DeliveryContext, type PendingAnswer } from "./delivery.ts";
-import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type ThreadInitiative, type UnavailablePart, type WriteResult } from "./contract.ts";
+import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type ThreadInitiative, type ThreadNames, type UnavailablePart, type WriteResult } from "./contract.ts";
 import { inheritedKataEnv, WriteScopes } from "./scope.ts";
 import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, MAX_BODY, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
-import { answerIdOf, buildInitiatives, classifyThread, decisionGroups, detailLinks, initiativesByThread, initiativeThreads, isDecision, issueActivity, ItemBuilder, parseDecision, showIssue, tabCounts, tabItems, THREAD_ID, type ThreadRow, type ViewData } from "./model.ts";
+import { answerIdOf, buildInitiatives, classifyThread, decisionGroups, detailLinks, detailThreadIds, initiativesByThread, initiativeThreads, isDecision, issueActivity, ItemBuilder, namesOf, parseDecision, showIssue, tabCounts, tabItems, THREAD_ID, viewThreadIds, type ThreadRow, type ViewData } from "./model.ts";
 import { missingDecisionSettings, missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
 
 export { timing } from "./delivery.ts";
@@ -402,6 +402,17 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   /**
+   * Names of the bb threads `ids`, reusing threads already read. A thread bb does not know, or
+   * could not be read, is left out: the page shows its id instead, so names never fail a read.
+   */
+  async function threadNames(run: Run, ids: string[], known?: Map<string, Coordinator>): Promise<ThreadNames> {
+    const unread = ids.filter(id => !known?.has(id));
+    const read = unread.length > 0 ? await readThreads(unread, run.signal) : null;
+    ensureCurrent(run);
+    return namesOf(ids.flatMap(id => known?.get(id) ?? read?.get(id) ?? []));
+  }
+
+  /**
    * The thread Info row: the initiatives with a site of the thread, or else of its nearest ancestor
    * with any initiative. Reads the copy By initiative caches. The row is extra, so any failure,
    * older copy or incomplete read gives none: a ticket it missed could name another initiative.
@@ -448,7 +459,7 @@ export default async function plugin(bb: BbPluginApi) {
       attentionMessageKey: config?.attentionMessageKey || null,
       recentDays: config?.recentDays ?? 7,
     },
-    items: [], initiatives: [], decisions: null,
+    items: [], initiatives: [], decisions: null, threadNames: {},
     counts: { decisions: null, ready: null, "in-progress": null, blocked: null, initiatives: null, recent: null },
     ...extra,
   });
@@ -543,9 +554,10 @@ export default async function plugin(bb: BbPluginApi) {
         complete: !incomplete.includes(needs[0]!.part),
         counts: tabCounts(config, cachedData(config)),
       });
-      if (tab === "initiatives") return { ...base, initiatives: initiatives?.nodes ?? [] };
-      if (tab === "decisions") return { ...base, decisions: decisionGroups(config, data) };
-      return { ...base, items: tabItems(tab, config, data) ?? [] };
+      const shown: TaskView = tab === "initiatives" ? { ...base, initiatives: initiatives?.nodes ?? [] }
+        : tab === "decisions" ? { ...base, decisions: decisionGroups(config, data) }
+        : { ...base, items: tabItems(tab, config, data) ?? [] };
+      return { ...shown, threadNames: await threadNames(run, viewThreadIds(shown), data.threads) };
     });
   }
 
@@ -686,18 +698,23 @@ export default async function plugin(bb: BbPluginApi) {
    */
   async function detail(ref: string, uid: string | undefined, refresh: boolean): Promise<TaskDetail> {
     return withRun(async run => {
-      if (missingSettings(run.config).length > 0) return { ...emptyDetail(run.config), state: "setup" };
-      const result = await detailLoader(ref).get(run, run.config.cacheMs, refresh);
-      if (refresh) invalidate([detailTag(ref)]);
-      if (uid && result.item && result.item.uid !== uid) {
-        return missingDetail(run.config, ref, uid, `${ref} now names another issue than the one linked here.`);
-      }
-      if (result.missing && uid) return { ...result, missing: { movedTo: movedTo(run.config, uid, ref) } };
-      // The writer is worked out as the detail is served, so it is always the live one; only an
-      // item that needs attention, or an open decision card, can be answered.
-      if (!result.item || result.item.status === "closed" || (!result.item.attention && !result.decision)) return result;
-      return { ...result, ...await writerState(run.config, run.kata, ref, refresh, deadline(run)) };
+      const result = await detailOf(run, ref, uid, refresh);
+      return result.item ? { ...result, threadNames: await threadNames(run, detailThreadIds(result)) } : result;
     });
+  }
+
+  async function detailOf(run: Run, ref: string, uid: string | undefined, refresh: boolean): Promise<TaskDetail> {
+    if (missingSettings(run.config).length > 0) return { ...emptyDetail(run.config), state: "setup" };
+    const result = await detailLoader(ref).get(run, run.config.cacheMs, refresh);
+    if (refresh) invalidate([detailTag(ref)]);
+    if (uid && result.item && result.item.uid !== uid) {
+      return missingDetail(run.config, ref, uid, `${ref} now names another issue than the one linked here.`);
+    }
+    if (result.missing && uid) return { ...result, missing: { movedTo: movedTo(run.config, uid, ref) } };
+    // The writer is worked out as the detail is served, so it is always the live one; only an
+    // item that needs attention, or an open decision card, can be answered.
+    if (!result.item || result.item.status === "closed" || (!result.item.attention && !result.decision)) return result;
+    return { ...result, ...await writerState(run.config, run.kata, ref, refresh, deadline(run)) };
   }
 
   // Writes: a comment; Resolve (the comment, then clearing the attention value and message with

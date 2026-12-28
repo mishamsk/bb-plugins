@@ -1,9 +1,11 @@
-import { useId, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { useId, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import type { Item, Tab } from "../contract.ts";
 import { ago, cx } from "./format.ts";
+import type { GroupTarget } from "./groups.ts";
 import { Glyph } from "./icons.tsx";
+import { ThreadName } from "./names.tsx";
 import { CopyRef } from "./primitives.tsx";
-import type { Grouping } from "./state.ts";
 
 /** Priority as text plus four bars; 0 is the highest and fills all four. */
 export function PriorityMark({ priority }: { priority: number | null }) {
@@ -35,7 +37,7 @@ function Labels({ labels }: { labels: string[] }) {
     {labels.length > 2 ? <Chip title={labels.slice(2).join(", ")}>+{labels.length - 2}</Chip> : null}</>;
 }
 
-/** What makes the row matter on this tab: the reason it is blocked, or how it closed. */
+/** What makes the row matter: why it needs attention, or how it closed. */
 function Context({ item, tab }: { item: Item; tab: Tab }) {
   if (item.close && (tab === "recent" || item.status === "closed")) {
     const { close } = item;
@@ -43,26 +45,23 @@ function Context({ item, tab }: { item: Item; tab: Tab }) {
       <span className="font-mono text-[10.5px] uppercase tracking-wider text-foreground/80">{close.reason ?? "closed"}</span>
       {close.evidence.length > 0 ? <span className="font-mono text-[10.5px]">[{close.evidence.join(" · ")}]</span> : null}
       {close.message ? <span className="min-w-0 basis-full truncate @min-[560px]/list:basis-auto" title={close.message}>{close.message}</span> : null}
-      {close.actor ? <span>by {close.actor}</span> : null}
+      {close.actor ? <span className="min-w-0 truncate">by <ThreadName id={close.actor} /></span> : null}
     </p>;
   }
-  if (tab === "blocked" || item.attention || item.blockedBy.length > 0) {
-    const parts: ReactNode[] = [];
-    // A decision card's question is the point of its row: shown whole, wrapped, never cut.
-    if (item.attention && item.attentionMessage) parts.push(<span key="msg" className={cx("min-w-0 text-foreground/90", tab === "decisions" ? "wrap-anywhere" : "truncate")} title={item.attentionMessage}>{item.attentionMessage}</span>);
-    if (item.blockedBy.length > 0 && tab === "blocked") {
-      parts.push(<span key="by" className="min-w-0 truncate">Blocked by {item.blockedBy.map((peer, index) =>
-        <span key={peer.ref}>{index > 0 ? ", " : ""}<CopyRef refText={peer.ref} className="font-mono text-[11px] text-foreground/80" />{peer.title ? ` ${peer.title}` : ""}</span>)}</span>);
-    }
-    if (parts.length === 0) return null;
-    return <p className="mt-1 flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground">{parts}</p>;
-  }
-  return null;
+  if (!item.attention || !item.attentionMessage) return null;
+  // A decision card's question is the point of its row: shown whole, wrapped, never cut.
+  return <p className="mt-1 flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground">
+    <span className={cx("min-w-0 text-foreground/90", tab === "decisions" ? "wrap-anywhere" : "truncate")} title={item.attentionMessage}>{item.attentionMessage}</span>
+  </p>;
 }
+
+/** A click on a link inside a row or group header, which must not also open the row or fold the group. */
+const only = (action: () => void) => (event: MouseEvent) => { event.stopPropagation(); action(); };
 
 /**
  * One item: priority, ref, title with its signals, owner and age. A click anywhere opens the detail.
- * The row's button lies under the content, so the copy buttons beside the refs are not nested in it.
+ * The row's button lies under the content, so the copy buttons beside the refs, the owner's thread
+ * link and the parent link are not nested in it.
  */
 export function ItemRow({ item, tab, selected, compact, now, onOpen, depth = 0, extra }: {
   item: Item; tab: Tab; selected: boolean; compact: boolean; now: number; onOpen: (ref: string, uid?: string | null) => void; depth?: number;
@@ -98,13 +97,15 @@ export function ItemRow({ item, tab, selected, compact, now, onOpen, depth = 0, 
           {item.blockedBy.length > 0 ? <Chip title={`Blocked by ${item.blockedBy.map(peer => peer.ref).join(", ")}`}><Glyph name="lock" className="size-2.5" />{item.blockedBy.length}</Chip> : null}
           {item.someday && tab !== "decisions" ? <Chip>someday</Chip> : null}
           {compact ? null : <Labels labels={item.labels} />}
-          <span className={cx("text-xs text-muted-foreground @min-[800px]/list:hidden", !item.owner && "text-muted-foreground/50")}>{item.owner ? `· ${item.owner}` : "· unowned"}</span>
-          {!compact && item.parent && depth === 0 ? <Chip mono={!item.parent.title} title={`Parent: ${item.parent.ref}`}>↑ {item.parent.title ?? item.parent.ref}</Chip> : null}
+          <span className={cx("min-w-0 text-xs text-muted-foreground @min-[800px]/list:hidden", !item.owner && "text-muted-foreground/50")}>{item.owner ? <>· <ThreadName id={item.owner} /></> : "· unowned"}</span>
+          {!compact && item.parent && depth === 0 ? <button type="button" onClick={only(() => onOpen(item.parent!.ref))} title={`Open the parent, ${item.parent.ref}`}
+            className="max-w-40 shrink-0 rounded-full hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&>span]:hover:border-foreground/40 [&>span]:hover:text-foreground">
+            <Chip mono={!item.parent.title}>↑ {item.parent.title ?? item.parent.ref}</Chip></button> : null}
         </span>
         {compact ? null : <Context item={item} tab={tab} />}
       </span>
       <span className="hidden truncate pt-0.5 text-xs text-muted-foreground @min-[800px]/list:block">
-        {item.owner ? <span title={`Owner: ${item.owner}`}>{item.owner}</span> : <span className="text-muted-foreground/50">unowned</span>}
+        {item.owner ? <ThreadName id={item.owner} /> : <span className="text-muted-foreground/50">unowned</span>}
       </span>
       <span className="hidden pt-0.5 text-right text-[11px] tabular-nums text-muted-foreground/80 @min-[560px]/list:block" title={item.updatedAt ?? undefined}>
         {ago(item.status === "closed" ? item.close?.at ?? item.updatedAt : item.updatedAt, now)}
@@ -133,31 +134,35 @@ export function useRowKeys() {
   return { ref, onKeyDown };
 }
 
-export type Group = { key: string; label: string; refText: string | null; hint: string | null; items: Item[] };
-
-/** Group rows, keeping their order inside each group; groups by size, the catch-all last. */
-export function groupItems(items: Item[], grouping: Grouping): Group[] {
-  const groups = new Map<string, Group>();
-  for (const item of items) {
-    const [key, label, refText, hint] = grouping === "owner" ? [item.owner ?? "", item.owner ?? "Unowned", null, null]
-      : grouping === "initiative" ? [item.initiative?.ref ?? "", item.initiative?.title ?? item.initiative?.ref ?? "No initiative",
-        item.initiative?.ref ?? null, item.initiative?.stage ?? null]
-      : [item.project, item.project, null, null];
-    const group = groups.get(key) ?? { key, label, refText, hint, items: [] };
-    group.items.push(item);
-    groups.set(key, group);
-  }
-  return [...groups.values()].sort((a, b) => (a.key === "" ? 1 : 0) - (b.key === "" ? 1 : 0) || b.items.length - a.items.length || a.label.localeCompare(b.label));
-}
-
-export function GroupHeader({ label, refText, hint, count }: { label: string; refText?: string | null; hint?: string | null; count: number }) {
-  return <div className="sticky top-0 z-[1] flex items-baseline gap-2 border-b border-border bg-card/95 px-4 py-1.5 backdrop-blur-sm">
+/**
+ * A group's header: its name, which opens the owner's thread or the initiative's detail, the
+ * initiative's ref and stage, and the count. With `onToggle` the group folds: from the chevron, or
+ * a click anywhere else on the header.
+ */
+export function GroupHeader({ label, refText, hint, count, target, onOpen, collapsed, onToggle }: {
+  label: string; refText?: string | null; hint?: string | null; count: number;
+  target?: GroupTarget | null; onOpen?: (ref: string) => void;
+  collapsed?: boolean; onToggle?: () => void;
+}) {
+  const navigate = useBbNavigate();
+  const open = target?.kind === "thread" ? () => navigate.toThread(target.threadId)
+    : target?.kind === "item" && onOpen ? () => onOpen(target.ref) : null;
+  const link = "rounded hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  return <div onClick={onToggle} className={cx("sticky top-0 z-[1] flex items-baseline gap-2 border-b border-border bg-card/95 px-4 py-1.5 backdrop-blur-sm", onToggle && "cursor-pointer select-none")}>
+    {onToggle ? <button type="button" aria-expanded={!collapsed} aria-label={`${collapsed ? "Expand" : "Collapse"} ${label}`} title={collapsed ? "Expand" : "Collapse"} onClick={only(onToggle)}
+      className="-ml-1.5 inline-flex size-4 shrink-0 items-center justify-center self-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <Glyph name="chevron" className={cx("size-3 transition-transform motion-reduce:transition-none", !collapsed && "rotate-90")} />
+    </button> : null}
     {/* On a narrow screen the hint gives way first (it takes only spare room), then the label is
         cut; the count always stays inside the panel. The stage gives way before the ref, and the
         padding keeps the ref's copy button off the count. */}
-    <h3 className="min-w-0 truncate text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground" title={label}>{label}</h3>
+    <h3 className="min-w-0 truncate text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground" title={label}>
+      {open ? <button type="button" onClick={only(open)} title={target?.kind === "thread" ? `Open thread ${label}` : `Open ${label}`} className={cx("max-w-full truncate uppercase tracking-[0.14em]", link)}>{label}</button> : label}
+    </h3>
     <span className={cx("flex min-w-0 flex-1 basis-0 gap-[1ch] font-mono text-[10.5px] text-muted-foreground/60", refText && "pr-2")}>
-      {refText ? <CopyRef refText={refText} className="min-w-0"><span className="block truncate" title={refText}>{refText}</span></CopyRef> : null}
+      {refText ? <CopyRef refText={refText} className="min-w-0">{onOpen
+        ? <button type="button" onClick={only(() => onOpen(refText))} title={`Open ${refText}`} className={cx("block max-w-full truncate", link)}>{refText}</button>
+        : <span className="block truncate" title={refText}>{refText}</span>}</CopyRef> : null}
       {hint ? <span className="min-w-0 shrink-[999] truncate">{refText ? "· " : ""}{hint}</span> : null}
     </span>
     <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">{count}</span>

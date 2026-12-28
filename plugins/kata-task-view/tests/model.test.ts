@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { ANSWER_KEY, refOf } from "bb-initiative-rollup/index.ts";
 import { expected, records, root } from "bb-initiative-rollup/fixtures/four-deliveries.ts";
 import { issueSchema, type KataIssue } from "../kata.ts";
-import { buildInitiatives, decisionGroups, isDecision, parseDecision, tabCounts, tabItems } from "../model.ts";
-import { parseRoute, routePath } from "../ui/state.ts";
+import { buildInitiatives, decisionGroups, detailThreadIds, isDecision, namesOf, parseDecision, tabCounts, tabItems, viewThreadIds } from "../model.ts";
+import { groupItems, threadLink, threadName } from "../ui/groups.ts";
+import { groupScope, isCollapsed, namesTab, parseRoute, routePath, withAll, withGroup } from "../ui/state.ts";
 import { parseConfig } from "../settings.ts";
 
 const config = parseConfig({
@@ -133,5 +134,52 @@ test("a link opens one exact item: a project-qualified ref, and its UID when the
   assert.deepEqual(parseRoute("decisions/plans%23d1/uid-d1"), { tab: "decisions", filter: null, open: "plans#d1", uid: "uid-d1" });
   assert.deepEqual(parseRoute("decisions/plans%23d1"), { tab: "decisions", filter: null, open: "plans#d1", uid: null });
   assert.deepEqual(parseRoute("initiatives/all/tools%23d8/uid-d8"), { tab: "initiatives", filter: null, open: "tools#d8", uid: "uid-d8" });
-  for (const route of ["decisions/plans#d1/uid-d1", "initiatives/plans#one/acme#a1", "ready"]) assert.equal(routePath(parseRoute(route)), route);
+  for (const route of ["decisions/plans#d1/uid-d1", "initiatives/plans#one/acme#a1", "in-progress"]) assert.equal(routePath(parseRoute(route)), route);
+  // No tab, or a retired one Mission control still links to, opens the default tab with the item it names.
+  assert.deepEqual(parseRoute(""), { tab: "decisions", filter: null, open: null, uid: null });
+  assert.deepEqual(parseRoute("blocked/acme%23a2/uid-a2"), { tab: "decisions", filter: null, open: "acme#a2", uid: "uid-a2" });
+  assert.deepEqual(parseRoute("ready/acme%23a4"), { tab: "decisions", filter: null, open: "acme#a4", uid: null });
+  assert.deepEqual(["", "ready/acme%23a4", "recent", "initiatives/plans%23one"].map(namesTab), [false, false, true, true]);
+});
+
+test("threads show by their bb name, by id when bb does not name them, and names link to the thread or the initiative", () => {
+  const open = [
+    issue("acme#a1", { owner: "thr_named", parent: { qualified_id: "plans#one" } }),
+    issue("acme#a2", { owner: "thr_gone" }),
+    issue("acme#a3", { owner: "thr_named" }),
+    issue("acme#a4", { owner: "ana" }),
+    issue("plans#one", { labels: ["initiative"], title: "Faster onboarding", metadata: { lane: "now" } }),
+  ];
+  const items = tabItems("in-progress", config, { open })!;
+  // The server asks bb only about values shaped like thread ids, and names only the threads bb returns with a name.
+  assert.deepEqual(viewThreadIds({ items, initiatives: [], decisions: null }).sort(), ["thr_gone", "thr_named"]);
+  const names = namesOf([{ threadId: "thr_named", title: "Onboarding lead", status: "idle" }, { threadId: "thr_gone", title: null, status: "missing" }]);
+  assert.deepEqual(names, { thr_named: "Onboarding lead" });
+  assert.deepEqual([threadName(names, "thr_named"), threadName(names, "thr_gone"), threadName(names, "ana")], ["Onboarding lead", "thr_gone", "ana"]);
+  assert.deepEqual([threadLink(names, "thr_named"), threadLink(names, "thr_gone"), threadLink(undefined, "thr_named")], ["thr_named", null, null]);
+  assert.deepEqual(groupItems(items, "owner", names).map(group => [group.key, group.label, group.target, group.items.length]), [
+    ["thr_named", "Onboarding lead", { kind: "thread", threadId: "thr_named" }, 2],
+    ["ana", "ana", null, 1],
+    ["thr_gone", "thr_gone", null, 1],
+  ]);
+  // An initiative group's name opens the initiative's detail; work under none opens nothing.
+  assert.deepEqual(groupItems(items, "initiative", names).map(group => [group.label, group.refText, group.target]), [
+    ["Faster onboarding", "plans#one", { kind: "item", ref: "plans#one" }],
+    ["No initiative", null, null],
+  ]);
+  // A detail names its owner, closer, comment authors, activity and the answer's author.
+  assert.deepEqual(detailThreadIds({
+    item: items[0]!, comments: [{ id: null, author: "thr_asker", body: "?", at: null }, { id: null, author: "ana", body: "!", at: null }],
+    activity: [{ actor: "thr_worker", actions: ["edit"] }], decision: null,
+  }), ["thr_named", "thr_asker", "thr_worker"]);
+});
+
+test("each list keeps which of its groups are collapsed, per grouping, and Expand all or Collapse all covers the groups shown", () => {
+  const scope = groupScope("in-progress", "owner");
+  let collapsed = withGroup({}, scope, "thr_named", true);
+  assert.deepEqual([isCollapsed(collapsed, scope, "thr_named"), isCollapsed(collapsed, scope, "ana"), isCollapsed(collapsed, groupScope("in-progress", "project"), "thr_named")], [true, false, false]);
+  collapsed = withAll(collapsed, scope, ["ana", ""], true);
+  assert.deepEqual(collapsed, { [scope]: { ana: true, "": true } });
+  collapsed = withAll(collapsed, scope, ["ana", ""], false);
+  assert.deepEqual([isCollapsed(collapsed, scope, "ana"), isCollapsed({}, scope, "ana", true)], [false, true]);
 });

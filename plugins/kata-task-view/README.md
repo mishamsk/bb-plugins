@@ -8,17 +8,18 @@ projects:
 - **Decisions**: decision tickets from every Kata project, the questions only
   you can answer, split into **Needs you**, **Answered, awaiting the creator**
   and **Open, not asking you**, plus the ones closed recently. See
-  [Decisions](#decisions).
-- **Ready**: what `kata ready` offers, minus hidden projects and labels.
-- **In progress**: open items with an owner, grouped by owner.
-- **Blocked**: items flagged for attention and items with an open blocker, with
-  the reason and the blocking items.
+  [Decisions](#decisions). The page opens here.
+- **In progress**: open items with an owner, grouped by owner. Every group
+  folds, and **Expand all** / **Collapse all** fold the whole list.
+- **Recent**: items closed in the last few days, with the close reason,
+  message, evidence kinds and who closed them.
 - **By initiative**: each initiative in your chosen lanes, from any Kata
   project, with its deliveries (reviews and fixes under them), its decisions,
   the totals Mission control shares, its lead thread, assignee, stage,
   target repository and site link. See [By initiative](#by-initiative).
-- **Recent**: items closed in the last few days, with the close reason,
-  message, evidence kinds and who closed them.
+
+The Ready and Blocked tabs are gone from the page; agents can still read
+those views (see [Agents](#agents)), and links to them open Decisions.
 
 Each initiative header links back to Mission control when that plugin is
 installed, and Mission control links each initiative to its tasks here
@@ -26,7 +27,11 @@ installed, and Mission control links each initiative to its tasks here
 card in any project included, opens from a link; see [Links](#links).
 
 Every row shows priority, ref, title, owner, labels, the attention flag,
-open blockers, the parent and when it last changed. Selecting a row opens its
+open blockers, the parent and when it last changed. bb threads show by their
+name everywhere (owners, assignees, leads, delivery owners, closers, comment
+authors and activity); a thread bb does not know shows its ID. A thread name
+opens that thread in bb, an initiative name opens the initiative's detail, the
+parent opens its detail, and a ref or title opens its item. Selecting a row opens its
 detail: body, comments, links and recent activity. On every tab, a page 900px
 wide or more gives the detail the room: the list becomes a column of 22rem
 (24rem from 1200px) on the left, where rows switch to their stacked layout,
@@ -34,8 +39,9 @@ and the detail takes the rest, its text kept to a readable width. On a
 narrower page the detail replaces the list as a full sheet with Back. The
 detail's header has **Kata web UI ↗**, which opens the item in Kata's own web
 UI in your browser. Rows group by project or by
-initiative, someday items stay hidden unless you show them, and the page keeps
-your grouping, toggles and density per browser. `j`/`k` or the arrow keys move
+initiative (In progress also by owner), someday items stay hidden unless you
+show them, and the page keeps your grouping, folded groups, toggles and density
+per browser. `j`/`k` or the arrow keys move
 between rows, Enter opens one, and Esc closes the detail. Hover a ticket ID, or
 tab to it, for a button that copies the qualified ID (`project#ref`).
 
@@ -60,9 +66,10 @@ in.
 | Projects shown | Every active project except `excludedProjects`. Items there are never rows, but still count toward initiatives and name a row's parent or initiative. |
 | Hidden items | Items with any of `excludedLabels`. Items whose `somedayKey` is set (to anything but `false`) are hidden until you turn on Someday. |
 | Sorting | Priority ascending (0 first, unset last), then most recently updated. |
-| Ready | `kata ready --all`. Kata already leaves someday items out. |
+| Ready (agents only) | `kata ready --all`. Kata already leaves someday items out. |
 | In progress | Open items (`kata list --all --status open`) with an owner. |
-| Blocked | Open items whose `attentionKey` is one of `attentionValues`, with the reason from `attentionMessageKey`, plus open items with a blocker Kata does not report closed. |
+| Thread names | `bb.sdk.threads`, for owners, closers, comment authors and activity actors shaped like bb thread IDs (`thr_…`), read with each view and detail. Kata is never asked for names. A thread bb does not return, or a read that fails, shows the ID; names never fail a read. |
+| Blocked (agents only) | Open items whose `attentionKey` is one of `attentionValues`, with the reason from `attentionMessageKey`, plus open items with a blocker Kata does not report closed. |
 | By initiative | Every issue, open and closed, of every active project (`kata list --project <p> --status all`, up to 2,000 per project). Open issues labelled `initiativeLabel` whose `laneKey` is one of `initiativeLaneValues` are listed, in that order, then by `rankKey`. Totals follow the rules shared with Mission control (see [By initiative](#by-initiative)); a project that cannot be read or is cut off makes every total partial and is named in a warning. |
 | Initiative of an item | Its nearest ancestor labelled `initiativeLabel`, in any project, following parent links by UID, with its stage (shown when rows group by initiative, and in the detail). Other tabs place rows with the open list, and with By initiative's read when it is cached. |
 | Recent | Per shown project, every closed item (`kata list --status closed`, page by page with Kata's cursor, up to 2,000 per project) joined with `kata audit closes` for the reason, message, evidence kinds and actor. Kata cannot filter or sort by close time, so the whole list is read. An item is in the `recentDays` window by its close time, or else its latest close event, never by its last update; an item with neither, or with one that does not parse, is left out and counted in a warning. An item listed twice (a reimport can move it between pages) shows once. An item with a close event in the window that no page listed, because it closed while the pages were read, is read with `kata show`, with its parent from the links, and shown when it is still closed. Recent says so when such an item cannot be read (one Kata no longer finds was deleted, and is left out). Without a project's close log, Recent says it may be incomplete. A project with more than 2,000 closed items counts as cut off. The project list is read again once it is a cache period old, and on a refresh. Kata reports evidence kinds (commit, pr, test), not their values. |
@@ -563,8 +570,10 @@ exact item with the page's panel route, as a link or with
 /plugins/kata-task-view/tasks/initiatives/<initiative%23ref|all>/<project%23short>[/<uid>]
 ```
 
-- `<tab>` is `decisions`, `ready`, `in-progress`, `blocked` or `recent`; it
-  picks the list beside the card. Decision cards open from `decisions`.
+- `<tab>` is `decisions`, `in-progress` or `recent`; it picks the list
+  beside the card. Decision cards open from `decisions`. A path with no tab,
+  or the retired `ready` or `blocked`, opens Decisions with the same item
+  (In progress while Decisions is not set up).
 - The item is always a project-qualified ref, percent-encoded (`#` is `%23`).
   A bare short ID is never looked up: it could name a card in another project.
 - `<uid>` is the issue's Kata UID. With it, the page shows that issue only:

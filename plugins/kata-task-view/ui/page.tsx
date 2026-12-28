@@ -1,6 +1,6 @@
 import { experimental_useRpcQuery as useRpcQuery, useBbNavigate, useRpc, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { rpcContract, TABS, type Item, type Tab, type TaskView } from "../contract.ts";
+import { rpcContract, type Tab, type TaskView } from "../contract.ts";
 import { PartBoundary } from "./boundary.tsx";
 import { currentView } from "./current.ts";
 import { DecisionList } from "./decisions.tsx";
@@ -9,10 +9,12 @@ import { ago, cx, useNow } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { InitiativeTree } from "./initiatives.tsx";
 import { EmptyState, ErrorBanner, IconButton, Panel, SetupCard, SkeletonRows } from "./primitives.tsx";
-import { GroupHeader, groupItems, ItemRow, useRowKeys } from "./rows.tsx";
+import { groupItems, type Group } from "./groups.ts";
+import { NamesProvider } from "./names.tsx";
+import { GroupHeader, ItemRow, useRowKeys } from "./rows.tsx";
 import { MISSION_CONTROL, pluginPanelHref } from "./links.ts";
 import { SPLIT } from "./layout.ts";
-import { detailInput, groupingFor, isQualifiedRef, parseRoute, routePath, TAB_LABEL, usePrefs, type Grouping, type Prefs, type Route } from "./state.ts";
+import { detailInput, groupingFor, groupScope, isCollapsed, isQualifiedRef, namesTab, PAGE_TABS, parseRoute, routePath, TAB_LABEL, usePrefs, withAll, withGroup, type Grouping, type PageTab, type Prefs, type Route } from "./state.ts";
 
 export const PANEL_PATH = "tasks";
 
@@ -48,10 +50,10 @@ export function HeaderActions({ subPath }: PluginNavPanelProps) {
 }
 
 /** Ids that tie each tab to the panel it controls. */
-const tabId = (base: string, tab: Tab) => `${base}-tab-${tab}`;
+const tabId = (base: string, tab: PageTab) => `${base}-tab-${tab}`;
 const panelId = (base: string) => `${base}-panel`;
 
-function TabStrip({ idBase, active, counts, tabs, onSelect }: { idBase: string; active: Tab; counts: Partial<Record<Tab, number | null>>; tabs: readonly Tab[]; onSelect: (tab: Tab) => void }) {
+function TabStrip({ idBase, active, counts, tabs, onSelect }: { idBase: string; active: PageTab; counts: Partial<Record<PageTab, number | null>>; tabs: readonly PageTab[]; onSelect: (tab: PageTab) => void }) {
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const onKeyDown = (event: KeyboardEvent, index: number) => {
     const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
@@ -70,7 +72,7 @@ function TabStrip({ idBase, active, counts, tabs, onSelect }: { idBase: string; 
         className={cx("relative flex shrink-0 items-baseline gap-1.5 px-2.5 pb-2.5 pt-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           selected ? "font-medium text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full after:bg-foreground" : "text-muted-foreground hover:text-foreground")}>
         {TAB_LABEL[tab]}
-        {count !== null && count !== undefined ? <span className={cx("font-mono text-[11px] tabular-nums", (tab === "blocked" || tab === "decisions") && count > 0 ? "text-destructive-text" : "text-muted-foreground")}>{count}</span> : null}
+        {count !== null && count !== undefined ? <span className={cx("font-mono text-[11px] tabular-nums", tab === "decisions" && count > 0 ? "text-destructive-text" : "text-muted-foreground")}>{count}</span> : null}
       </button>;
     })}
   </div>;
@@ -94,7 +96,11 @@ function Toggle({ label, checked, onChange }: { label: ReactNode; checked: boole
   </button>;
 }
 
-function Toolbar({ tab, prefs, setPrefs, features }: { tab: Tab; prefs: Prefs; setPrefs: (change: Partial<Prefs>) => void; features: TaskView["features"] | null }) {
+function Toolbar({ tab, prefs, setPrefs, features, groups }: {
+  tab: PageTab; prefs: Prefs; setPrefs: (change: Partial<Prefs>) => void; features: TaskView["features"] | null;
+  /** The list's groups, for Expand all and Collapse all; null on tabs whose groups do not fold. */
+  groups: Group[] | null;
+}) {
   const grouping = groupingFor(prefs, tab);
   const options: { value: Grouping; label: string }[] = [{ value: "project", label: "Project" }, { value: "initiative", label: "Initiative" }];
   if (tab === "in-progress") options.unshift({ value: "owner", label: "Owner" });
@@ -102,10 +108,23 @@ function Toolbar({ tab, prefs, setPrefs, features }: { tab: Tab; prefs: Prefs; s
     {tab !== "initiatives" && tab !== "decisions" ? <span className="flex items-center gap-2 text-xs text-muted-foreground">Group
       <Segmented label="Group by" value={grouping} options={options} onChange={value => setPrefs({ grouping: { ...prefs.grouping, [tab]: value } })} />
     </span> : null}
-    {features?.someday && tab !== "ready" && tab !== "decisions" ? <Toggle label="Someday" checked={prefs.someday} onChange={someday => setPrefs({ someday })} /> : null}
+    {groups && groups.length > 0 ? <FoldAll tab={tab} grouping={grouping} groups={groups} prefs={prefs} setPrefs={setPrefs} /> : null}
+    {features?.someday && tab !== "decisions" ? <Toggle label="Someday" checked={prefs.someday} onChange={someday => setPrefs({ someday })} /> : null}
     {tab === "initiatives" ? <Toggle label={`Closed in last ${features?.recentDays ?? 7} days`} checked={prefs.closed} onChange={closed => setPrefs({ closed })} /> : null}
     <span className="ml-auto"><Segmented label="Density" value={prefs.density} options={[{ value: "comfortable", label: "Comfortable" }, { value: "compact", label: "Compact" }]} onChange={density => setPrefs({ density })} /></span>
   </div>;
+}
+
+/** Expand all and Collapse all, over the groups the list shows now. */
+function FoldAll({ tab, grouping, groups, prefs, setPrefs }: { tab: Tab; grouping: Grouping; groups: Group[]; prefs: Prefs; setPrefs: (change: Partial<Prefs>) => void }) {
+  const scope = groupScope(tab, grouping);
+  const keys = groups.map(group => group.key);
+  const folded = keys.filter(key => isCollapsed(prefs.collapsed, scope, key)).length;
+  const button = "rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:hover:text-muted-foreground";
+  return <span className="flex items-center">
+    <button type="button" disabled={folded === 0} onClick={() => setPrefs({ collapsed: withAll(prefs.collapsed, scope, keys, false) })} className={button}>Expand all</button>
+    <button type="button" disabled={folded === keys.length} onClick={() => setPrefs({ collapsed: withAll(prefs.collapsed, scope, keys, true) })} className={button}>Collapse all</button>
+  </span>;
 }
 
 const PART_LABEL: Record<string, string> = {
@@ -125,34 +144,36 @@ function Banners({ view, now }: { view: TaskView; now: number }) {
   </div>;
 }
 
-const EMPTY: Record<Tab, { title: string; hint: string }> = {
+const EMPTY: Record<PageTab, { title: string; hint: string }> = {
   decisions: { title: "No decision cards", hint: "Nothing needs you and nothing closed recently." },
-  ready: { title: "Nothing is ready", hint: "No open, unblocked, unowned work in the shown projects." },
   "in-progress": { title: "Nobody has claimed anything", hint: "No open items with an owner." },
-  blocked: { title: "Nothing is blocked", hint: "No attention flags and no open blockers." },
   initiatives: { title: "No initiatives in these lanes", hint: "Check initiativeLabel, laneKey and initiativeLaneValues." },
   recent: { title: "Nothing closed recently", hint: "No items closed in the recent window." },
 };
 
 /** Empty, but the reads could not establish the whole list: say only what they found. */
-const EMPTY_INCOMPLETE: Record<Tab, { title: string; hint: string }> = {
+const EMPTY_INCOMPLETE: Record<PageTab, { title: string; hint: string }> = {
   decisions: { title: "No decision cards found", hint: "This list was cut off or is an older copy, so some may be missing; see above." },
-  ready: { title: "No ready work found", hint: "This list was cut off or is an older copy, so some may be missing; see above." },
   "in-progress": { title: "No claimed work found", hint: "This list was cut off or is an older copy, so some may be missing; see above." },
-  blocked: { title: "No blocked work found", hint: "This list was cut off or is an older copy, so some may be missing; see above." },
   initiatives: { title: "No initiatives found", hint: "Some projects could not be read, were cut off or are an older copy, so some may be missing." },
   recent: { title: "No dated closes found", hint: "Some closed items could not be dated, or the list was cut off or is an older copy, so this may not be complete; see above." },
 };
 
-function ItemList({ items, tab, grouping, selected, compact, now, onOpen }: {
-  items: Item[]; tab: Tab; grouping: Grouping; selected: string | null; compact: boolean; now: number; onOpen: (ref: string, uid?: string | null) => void;
+/** Grouped rows; each group folds, and stays as it was left (see `Prefs.collapsed`). */
+function ItemList({ groups, tab, grouping, prefs, setPrefs, selected, compact, now, onOpen }: {
+  groups: Group[]; tab: Tab; grouping: Grouping; prefs: Prefs; setPrefs: (change: Partial<Prefs>) => void;
+  selected: string | null; compact: boolean; now: number; onOpen: (ref: string, uid?: string | null) => void;
 }) {
-  const groups = useMemo(() => groupItems(items, grouping), [items, grouping]);
-  return <>{groups.map(group => <section key={group.key} aria-label={group.label}>
-    <GroupHeader label={group.label} refText={group.refText} hint={group.hint} count={group.items.length} />
-    <ul className="divide-y divide-border/60">{group.items.map(item =>
-      <ItemRow key={item.ref} item={item} tab={tab} selected={selected === item.ref} compact={compact} now={now} onOpen={onOpen} />)}</ul>
-  </section>)}</>;
+  const scope = groupScope(tab, grouping);
+  return <>{groups.map(group => {
+    const collapsed = isCollapsed(prefs.collapsed, scope, group.key);
+    return <section key={group.key} aria-label={group.label}>
+      <GroupHeader label={group.label} refText={group.refText} hint={group.hint} count={group.items.length} target={group.target} onOpen={onOpen}
+        collapsed={collapsed} onToggle={() => setPrefs({ collapsed: withGroup(prefs.collapsed, scope, group.key, !collapsed) })} />
+      {collapsed ? null : <ul className="divide-y divide-border/60">{group.items.map(item =>
+        <ItemRow key={item.ref} item={item} tab={tab} selected={selected === item.ref} compact={compact} now={now} onOpen={onOpen} />)}</ul>}
+    </section>;
+  })}</>;
 }
 
 /** The detail inside its boundary, whose Retry reads the item again (the read the pane shares). */
@@ -188,10 +209,12 @@ export function TaskViewPage(props: PluginNavPanelProps) {
   const navigate = useBbNavigate();
   const [prefs] = usePrefs();
   const view = useView(route.tab, prefs);
-  // Any move, Back and Forward between items included, shows the page again; Back to Ready always leads out.
-  const toReady = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ tab: "ready", filter: null, open: null, uid: null }) });
+  // Any move, Back and Forward between items included, shows the page again. The way out is In
+  // progress, which needs no settings, or Decisions from In progress itself.
+  const exit: PageTab = route.tab === "in-progress" ? "decisions" : "in-progress";
+  const leave = () => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ tab: exit, filter: null, open: null, uid: null }) });
   return <PartBoundary title={`${TAB_LABEL[route.tab]} could not be shown`} resetKey={`${route.tab}/${route.filter ?? ""}/${route.open ?? ""}`}
-    onRetry={view.refetch} onClose={toReady} closeLabel="Back to Ready">
+    onRetry={view.refetch} onClose={leave} closeLabel={`Back to ${TAB_LABEL[exit]}`}>
     <TaskViewContent {...props} />
   </PartBoundary>;
 }
@@ -253,19 +276,27 @@ function TaskViewContent({ subPath }: PluginNavPanelProps) {
     }));
   }, [data, route.filter, hideSomeday]);
   const counts = useMemo(() => {
-    const out: Partial<Record<Tab, number | null>> = {};
-    for (const tab of TABS) {
+    const out: Partial<Record<PageTab, number | null>> = {};
+    for (const tab of PAGE_TABS) {
       const count = data?.counts[tab];
-      out[tab] = count ? count.total - (hideSomeday && tab !== "ready" ? count.someday : 0) : null;
+      out[tab] = count ? count.total - (hideSomeday ? count.someday : 0) : null;
     }
     if (data && route.tab !== "initiatives" && route.tab !== "decisions") out[route.tab] = items.length;
     return out;
   }, [data, items, hideSomeday, route.tab]);
+  const listed = route.tab === "in-progress" || route.tab === "recent";
+  const grouping = groupingFor(prefs, route.tab);
+  const groups = useMemo(() => listed ? groupItems(items, grouping, data?.threadNames) : null, [listed, items, grouping, data]);
+  // The default tab when the path names none (or a retired one): Decisions, or In progress while
+  // Decisions is not set up, keeping the item the link opens.
+  const implicit = !namesTab(subPath);
+  const decisionsUnset = route.tab === "decisions" && data?.state === "setup" && data.missingSettings[0] !== "kataServer";
+  useEffect(() => { if (implicit && decisionsUnset) go({ ...route, tab: "in-progress" }, true); }, [implicit, decisionsUnset]);
   const filterTitle = route.filter ? data?.initiatives.find(node => node.item.ref === route.filter)?.item.title ?? route.filter : null;
   const compact = prefs.density === "compact";
   const setup = data?.state === "setup";
   // Decisions shows once a view says it can work (decisionLabel and attentionKey set), or while it is open.
-  const tabs = useMemo(() => TABS.filter(tab => tab !== "decisions" || route.tab === "decisions" || Boolean(data?.features.decisionLabel)), [route.tab, data]);
+  const tabs = useMemo(() => PAGE_TABS.filter(tab => tab !== "decisions" || route.tab === "decisions" || Boolean(data?.features.decisionLabel)), [route.tab, data]);
 
   let body: ReactNode;
   if (view.error && !data) body = <div className="p-4"><ErrorBanner title="The tasks could not be loaded">{view.error.message}</ErrorBanner></div>;
@@ -288,24 +319,24 @@ function TaskViewContent({ subPath }: PluginNavPanelProps) {
       : [(lanesCut ? EMPTY_INCOMPLETE : EMPTY).initiatives.title, (lanesCut ? EMPTY_INCOMPLETE : EMPTY).initiatives.hint];
     body = nodes.length === 0
       ? <EmptyState icon={data.state === "error" ? "warning" : "inbox"} title={title}>{hint}</EmptyState>
-      : <InitiativeTree nodes={nodes} selected={route.open} compact={compact} now={now} onOpen={open} onFilter={ref => go({ tab: "initiatives", filter: ref, open: null, uid: null })} missionControlHref={missionControlHref} />;
+      : <InitiativeTree nodes={nodes} selected={route.open} compact={compact} now={now} onOpen={open} onFilter={(ref, uid) => go({ tab: "initiatives", filter: ref, open: ref, uid: uid ?? null })} missionControlHref={missionControlHref} />;
   } else if (route.tab === "decisions") {
     body = data.state === "error" || !data.decisions
       ? <EmptyState icon="warning" title="Decisions are unavailable">Kata could not be read, so the decision cards are not known.</EmptyState>
       : <DecisionList groups={data.decisions} selected={route.open} compact={compact} now={now} onOpen={open} recentDays={data.features.recentDays} complete={data.complete} closedUnavailable={data.unavailable.includes("decisions-closed")} />;
   } else {
     body = items.length === 0
-      ? <EmptyState icon={data.state === "error" ? "warning" : route.tab === "blocked" && data.complete ? "shield" : "inbox"} title={data.state === "error" ? "Unavailable" : (data.complete ? EMPTY : EMPTY_INCOMPLETE)[route.tab].title}>
+      ? <EmptyState icon={data.state === "error" ? "warning" : "inbox"} title={data.state === "error" ? "Unavailable" : (data.complete ? EMPTY : EMPTY_INCOMPLETE)[route.tab].title}>
         {data.state === "error" ? "Kata could not be read, so this list is not known." : hideSomeday && (data.items.length > 0) ? "Only someday items match; turn on Someday to see them." : (data.complete ? EMPTY : EMPTY_INCOMPLETE)[route.tab].hint}
       </EmptyState>
-      : <ItemList items={items} tab={route.tab} grouping={groupingFor(prefs, route.tab)} selected={route.open} compact={compact} now={now} onOpen={open} />;
+      : <ItemList groups={groups ?? []} tab={route.tab} grouping={grouping} prefs={prefs} setPrefs={setPrefs} selected={route.open} compact={compact} now={now} onOpen={open} />;
   }
 
-  return <div className="@container/page flex h-full min-h-0 flex-col">
+  return <NamesProvider names={data?.threadNames}><div className="@container/page flex h-full min-h-0 flex-col">
     <TabStrip idBase={idBase} active={route.tab} counts={counts} tabs={tabs} onSelect={tab => go({ tab, filter: null, open: null, uid: null })} />
     <div className="flex min-h-0 flex-1">
       <div ref={listRef} role="tabpanel" id={panelId(idBase)} aria-labelledby={tabId(idBase, route.tab)} className={cx("@container/list flex min-w-0 flex-col", route.open ? SPLIT.list : "flex-1")}>
-        {!setup ? <Toolbar tab={route.tab} prefs={prefs} setPrefs={setPrefs} features={data?.features ?? null} /> : null}
+        {!setup ? <Toolbar tab={route.tab} prefs={prefs} setPrefs={setPrefs} features={data?.features ?? null} groups={groups} /> : null}
         {route.tab === "initiatives" && route.filter ? <div className="flex items-center gap-2 border-b border-border bg-surface-recessed/40 px-4 py-1.5 text-xs text-muted-foreground">
           <Glyph name="tree" className="size-3.5" />Showing <span className="truncate font-medium text-foreground">{filterTitle}</span>
           <button type="button" onClick={() => go({ tab: "initiatives", filter: null, open: null, uid: null })} className="ml-auto rounded px-1.5 py-0.5 hover:bg-surface-raised hover:text-foreground">Show all</button>
@@ -327,5 +358,5 @@ function TaskViewContent({ subPath }: PluginNavPanelProps) {
           : <UnqualifiedRef itemRef={route.open} onClose={close} />}
       </aside> : null}
     </div>
-  </div>;
+  </div></NamesProvider>;
 }

@@ -10,6 +10,7 @@ import { CopyButton, CopyRef, ErrorBanner, IconButton, SkeletonRows } from "./pr
 import { Composer } from "bb-kata-decision-card/composer.tsx";
 import { WebText } from "bb-kata-decision-card/web-text.tsx";
 import { unavailableReply } from "./draft.ts";
+import { NamesProvider, ThreadName } from "./names.tsx";
 import { AttentionBadge, PriorityMark } from "./rows.tsx";
 import { detailInput } from "./state.ts";
 
@@ -36,7 +37,8 @@ export function DetailPane({ itemRef, uid, onClose, onOpen, now }: {
   const item = detail?.item ?? null;
   const reply = useReplyCall();
   const rpc = useRpc<typeof rpcContract>();
-  return <article className="flex h-full min-h-0 flex-col" aria-label={`Item ${itemRef}`}>
+  const person = (id: string) => <ThreadName id={id} />;
+  return <NamesProvider names={detail?.threadNames}><article className="flex h-full min-h-0 flex-col" aria-label={`Item ${itemRef}`}>
     <header className="flex items-start gap-2 border-b border-border px-5 py-3">
       <button type="button" onClick={onClose} className="-ml-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-surface-raised hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring @min-[900px]/page:hidden">
         <Glyph name="back" className="size-3.5" />Back
@@ -69,17 +71,17 @@ export function DetailPane({ itemRef, uid, onClose, onOpen, now }: {
       {item ? <>
         <dl className="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-5 py-4 text-xs">
           <dt className="text-muted-foreground">Priority</dt><dd><PriorityMark priority={item.priority} /></dd>
-          <dt className="text-muted-foreground">Owner</dt><dd className="text-foreground">{item.owner ?? "—"}</dd>
+          <dt className="text-muted-foreground">Owner</dt><dd className="min-w-0 text-foreground">{item.owner ? <ThreadName id={item.owner} /> : "—"}</dd>
           <dt className="text-muted-foreground">Project</dt><dd className="font-mono text-foreground">{item.project}</dd>
           {item.parent ? <><dt className="text-muted-foreground">Parent</dt><dd><RefButton refText={item.parent.ref} title={item.parent.title} onOpen={onOpen} /></dd></> : null}
           {item.initiative && item.initiative.ref !== item.parent?.ref ? <><dt className="text-muted-foreground">Initiative</dt><dd><RefButton refText={item.initiative.ref} title={item.initiative.title} onOpen={onOpen} />{item.initiative.stage ? <span className="ml-1.5 text-muted-foreground">· {item.initiative.stage}</span> : null}</dd></> : null}
           {item.labels.length > 0 ? <><dt className="text-muted-foreground">Labels</dt><dd className="flex flex-wrap gap-1">{item.labels.map(label => <span key={label} className="rounded-full border border-border px-1.5 text-[10.5px] text-muted-foreground">{label}</span>)}</dd></> : null}
           <dt className="text-muted-foreground">Updated</dt><dd className="text-foreground" title={item.updatedAt ?? undefined}>{ago(item.updatedAt, now)}</dd>
-          {item.close ? <><dt className="text-muted-foreground">Closed</dt><dd className="text-foreground">{item.close.reason ?? "closed"}{item.close.actor ? ` by ${item.close.actor}` : ""}{item.close.evidence.length ? ` · ${item.close.evidence.join(", ")}` : ""}{item.close.message ? <span className="mt-0.5 block text-muted-foreground">{item.close.message}</span> : null}</dd></> : null}
+          {item.close ? <><dt className="text-muted-foreground">Closed</dt><dd className="text-foreground">{item.close.reason ?? "closed"}{item.close.actor ? <> by <ThreadName id={item.close.actor} /></> : null}{item.close.evidence.length ? ` · ${item.close.evidence.join(", ")}` : ""}{item.close.message ? <span className="mt-0.5 block text-muted-foreground">{item.close.message}</span> : null}</dd></> : null}
         </dl>
         <WriteOutcome itemRef={item.ref} />
         {detail?.state === "stale" ? <div className="mx-5 mb-4"><ErrorBanner tone="warning" title="An older copy of this card">Kata could not be read just now, so this may be out of date; writes check the card again first.</ErrorBanner></div> : null}
-        {detail?.decision ? <DecisionPanel item={item} decision={detail.decision} writer={item.status !== "closed" ? detail.writer : null} writesOff={detail.writesOff} reply={reply} description={detail.body} ago={at => ago(at, now)} />
+        {detail?.decision ? <DecisionPanel item={item} decision={detail.decision} writer={item.status !== "closed" ? detail.writer : null} writesOff={detail.writesOff} reply={reply} description={detail.body} ago={at => ago(at, now)} author={person} />
           : item.attention ? <section className="mx-5 mb-4 rounded-xl border border-destructive/40 bg-surface-destructive/60 p-4">
           <div className="flex flex-wrap items-center gap-2"><AttentionBadge value={item.attention} /><span className="text-[11px] text-muted-foreground">revision {item.revision ?? "?"}</span></div>
           <p className="mt-2 text-sm font-medium leading-snug text-foreground wrap-anywhere"><WebText text={item.attentionMessage ?? "Flagged without a message."} /></p>
@@ -91,7 +93,7 @@ export function DetailPane({ itemRef, uid, onClose, onOpen, now }: {
           <ul className="space-y-1">{item.blockedBy.map(peer => <li key={peer.ref}><RefButton refText={peer.ref} title={peer.title} onOpen={onOpen} /></li>)}</ul>
         </Section> : null}
         <CardText body={detail?.body ?? null} comments={detail?.comments ?? []} commentsTruncated={detail?.commentsTruncated ?? false} ago={at => ago(at, now)}
-          annotate={detail ? annotateTarget(item, detail.decision, item.status !== "closed" ? detail.writer : null) : null} answerId={detail?.decision?.answer?.id ?? null} />
+          annotate={detail ? annotateTarget(item, detail.decision, item.status !== "closed" ? detail.writer : null) : null} answerId={detail?.decision?.answer?.id ?? null} author={person} />
         {detail && detail.links.length > 0 ? <Section title="Links">
           <ul className="space-y-1">{detail.links.map(link => <li key={`${link.type}:${link.direction}:${link.ref}`} className="flex items-baseline gap-2 text-xs">
             <span className="w-20 shrink-0 text-muted-foreground">{linkLabel(link.type, link.direction)}</span>
@@ -101,13 +103,13 @@ export function DetailPane({ itemRef, uid, onClose, onOpen, now }: {
         <Section title={`Activity · last ${detail?.activityDays ?? 7} days`}>
           {detail?.activityError ? <p className="text-xs text-warning-text">Activity could not be read: {detail.activityError}</p>
             : detail && detail.activity.length > 0 ? <ul className="space-y-1.5">{detail.activity.map(entry => <li key={entry.actor} className="text-xs">
-              <span className="font-medium text-foreground">{entry.actor}</span>{" "}
+              <ThreadName id={entry.actor} className="font-medium text-foreground" />{" "}
               <span className="font-mono text-[11px] text-muted-foreground">{entry.actions.join(" · ")}</span>
             </li>)}</ul> : <p className="text-xs text-muted-foreground">No activity in this window.</p>}
         </Section>
       </> : null}
     </div></div>
-  </article>;
+  </article></NamesProvider>;
 }
 
 function linkLabel(type: string, direction: "out" | "in") {

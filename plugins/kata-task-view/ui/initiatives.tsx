@@ -2,6 +2,7 @@ import { UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { Coordinator, DeliveryState, InitiativeNode, Totals } from "../contract.ts";
 import { cx } from "./format.ts";
 import { Glyph } from "./icons.tsx";
+import { ThreadName } from "./names.tsx";
 import { CopyRef, StatusMark, statusLabel } from "./primitives.tsx";
 import { Chip, ItemRow } from "./rows.tsx";
 
@@ -17,6 +18,18 @@ export function CoordinatorCard({ coordinator }: { coordinator: Coordinator }) {
     <StatusMark status={coordinator.status} />
     <span className="truncate">{title}</span>
     <span className="sr-only">({statusLabel(coordinator.status)})</span>
+  </button>;
+}
+
+/** A delivery's owner thread as a chip in its row: a click opens the thread, not the row. */
+function DeliveryOwner({ owner }: { owner: Coordinator }) {
+  const navigate = useBbNavigate();
+  const name = owner.title ?? owner.threadId;
+  const label = `Delivery owner · ${statusLabel(owner.status)}`;
+  if (owner.status === "missing") return <Chip title={label}>{name}</Chip>;
+  return <button type="button" title={`${label} · open the thread`} onClick={event => { event.stopPropagation(); navigate.toThread(owner.threadId); }}
+    className="max-w-40 shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&>span]:hover:border-foreground/40 [&>span]:hover:text-foreground">
+    <Chip>{name}</Chip>
   </button>;
 }
 
@@ -39,12 +52,12 @@ function TotalsLine({ totals }: { totals: Totals }) {
   </span>;
 }
 
-const threadName = (thread: Coordinator) => thread.title ?? thread.threadId;
-
 /** Each initiative with its deliveries (and the reviews and fixes under them), its other work and nested initiatives, in lane order. */
 export function InitiativeTree({ nodes, selected, compact, now, onOpen, onFilter, missionControlHref }: {
   nodes: InitiativeNode[]; selected: string | null; compact: boolean; now: number;
-  onOpen: (ref: string, uid?: string | null) => void; onFilter: (ref: string) => void;
+  onOpen: (ref: string, uid?: string | null) => void;
+  /** Shows only this initiative, with its detail open. */
+  onFilter: (ref: string, uid?: string | null) => void;
   /** Builds the link back to Mission control; null when it is not installed. */
   missionControlHref: (() => string) | null;
 }) {
@@ -52,7 +65,7 @@ export function InitiativeTree({ nodes, selected, compact, now, onOpen, onFilter
     {nodes.map(node => <section key={node.item.ref} aria-label={node.item.title}>
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5 bg-surface-recessed/40 px-4 py-3">
         <span className="rounded border border-border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">{node.lane}</span>
-        <button type="button" onClick={() => onFilter(node.item.ref)} className="min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <button type="button" onClick={() => onFilter(node.item.ref, node.item.uid)} className="min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <span className="block truncate text-sm font-semibold text-foreground hover:underline">{node.item.title}</span>
         </button>
         <CopyRef refText={node.item.ref} className="font-mono text-[11px] text-muted-foreground"><button type="button" onClick={() => onOpen(node.item.ref, node.item.uid)} className="hover:text-foreground hover:underline">{node.item.ref}</button></CopyRef>
@@ -64,7 +77,7 @@ export function InitiativeTree({ nodes, selected, compact, now, onOpen, onFilter
         <span className="ml-auto flex flex-wrap items-center gap-3">
           <TotalsLine totals={node.totals} />
           {node.lead ? <CoordinatorCard coordinator={node.lead} /> : null}
-          <span className={cx("text-xs", node.item.owner ? "text-muted-foreground" : "text-muted-foreground/50")} title="Kata assignee">{node.item.owner ? `assigned ${node.item.owner}` : "unassigned"}</span>
+          <span className={cx("text-xs", node.item.owner ? "text-muted-foreground" : "text-muted-foreground/50")} title="Kata assignee">{node.item.owner ? <>assigned <ThreadName id={node.item.owner} /></> : "unassigned"}</span>
           {node.site ? <UrlLink href={node.site} title="Opens this initiative's site in your browser" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline">
             Site<Glyph name="external" className="size-3" /></UrlLink> : null}
           {missionControlHref ? <a href={missionControlHref()} className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline">
@@ -81,7 +94,7 @@ export function InitiativeTree({ nodes, selected, compact, now, onOpen, onFilter
                 <Chip title="Delivery state">{STATE_LABEL[delivery.state]}</Chip>
                 {delivery.stalled ? <Chip title="Flagged as stalled">stalled</Chip> : null}
                 {delivery.target ? <Chip title="Target repository" mono>→ {delivery.target}</Chip> : null}
-                {delivery.owner ? <Chip title={`Delivery owner · ${statusLabel(delivery.owner.status)}`}>{threadName(delivery.owner)}</Chip> : null}
+                {delivery.owner ? <DeliveryOwner owner={delivery.owner} /> : null}
               </>} />,
             ...delivery.members.map(member => <ItemRow key={`${delivery.item.ref}/${member.ref}`} item={member} tab="initiatives" selected={selected === member.ref} compact={compact} now={now} onOpen={onOpen} depth={2} />),
           ]),

@@ -183,6 +183,10 @@ export type DecisionDelivery = z.infer<typeof decisionDeliverySchema>;
 export const unavailablePartSchema = z.enum(["open", "ready", "initiatives", "recent", "close-details", "coordinators", "decisions", "decisions-closed"]);
 export type UnavailablePart = z.infer<typeof unavailablePartSchema>;
 
+/** bb thread names by thread id. */
+export const threadNamesSchema = z.record(z.string(), z.string());
+export type ThreadNames = z.infer<typeof threadNamesSchema>;
+
 const countSchema = z.object({ total: z.number(), someday: z.number() }).strict().nullable();
 
 export const viewSchema = z.object({
@@ -217,6 +221,8 @@ export const viewSchema = z.object({
   initiatives: z.array(initiativeNodeSchema),
   /** Decisions only: the open cards split by state, and the cards closed in the recent window. */
   decisions: decisionGroupsSchema.nullable(),
+  /** Names of the bb threads the view names (owners, closers), by thread id; a thread bb does not know is left out. */
+  threadNames: threadNamesSchema,
   /** Row counts of the tabs whose data is cached; someday counts the parked rows within. Decisions counts the cards that need you. */
   counts: z.object({ decisions: countSchema, ready: countSchema, "in-progress": countSchema, blocked: countSchema, initiatives: countSchema, recent: countSchema }).strict(),
 }).strict();
@@ -264,6 +270,8 @@ export const detailSchema = z.object({
    * with another UID. `movedTo` is the ref of the requested UID when a read found it elsewhere.
    */
   missing: z.object({ movedTo: z.string().nullable() }).strict().nullable(),
+  /** Names of the bb threads the detail names (owner, closer, comment authors, activity), by thread id. */
+  threadNames: threadNamesSchema.optional(),
 }).strict();
 export type TaskDetail = z.infer<typeof detailSchema>;
 

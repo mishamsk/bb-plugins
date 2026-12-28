@@ -1,24 +1,35 @@
 import { useCallback, useSyncExternalStore } from "react";
-import { TABS, type Tab } from "../contract.ts";
+import type { Tab } from "../contract.ts";
+
+/** The page's tabs, in order. The server's Ready and Blocked views stay readable from the CLI. */
+export const PAGE_TABS = ["decisions", "in-progress", "recent", "initiatives"] as const satisfies readonly Tab[];
+export type PageTab = typeof PAGE_TABS[number];
+export const DEFAULT_TAB: PageTab = "decisions";
+const isPageTab = (value: string | undefined): value is PageTab => (PAGE_TABS as readonly string[]).includes(value ?? "");
 
 /**
  * The page's location inside the panel, the route other plugins link to:
  * `<tab>[/<project#short>[/<uid>]]`, and for By initiative
  * `initiatives[/<initiative>|all[/<project#short>[/<uid>]]]`. Segments are percent-encoded (`#` as
  * `%23`). The item is always a project-qualified ref; with a UID, the page shows that issue only.
+ * Any other first segment, such as the retired `ready` and `blocked` tabs Mission control still
+ * links to, opens the default tab with the item it names.
  */
-export type Route = { tab: Tab; filter: string | null; open: string | null; uid: string | null };
+export type Route = { tab: PageTab; filter: string | null; open: string | null; uid: string | null };
 
 const decode = (segment: string) => { try { return decodeURIComponent(segment); } catch { return segment; } };
 
 export function parseRoute(subPath: string): Route {
   const [first, second, third, fourth] = subPath.split("/").filter(Boolean).map(decode);
-  const tab = (TABS as readonly string[]).includes(first ?? "") ? first as Tab : "ready";
+  const tab = isPageTab(first) ? first : DEFAULT_TAB;
   if (tab === "initiatives") {
     return { tab, filter: second && second !== "all" ? second : null, open: third ?? null, uid: third ? fourth ?? null : null };
   }
   return { tab, filter: null, open: second ?? null, uid: second ? third ?? null : null };
 }
+
+/** Whether the path names one of the page's tabs, rather than falling back to the default one. */
+export const namesTab = (subPath: string) => isPageTab(decode(subPath.split("/").filter(Boolean)[0] ?? ""));
 
 /** Unencoded segments for `toPluginPanel`, which encodes them. */
 export function routePath(route: Route): string {
@@ -44,10 +55,12 @@ export type Prefs = {
   /** By initiative: also show children closed in the recent window. */
   closed: boolean;
   grouping: Partial<Record<Tab, Grouping>>;
+  /** Collapsed groups: per list and grouping (see `groupScope`), each group's key and whether it is collapsed. */
+  collapsed: Record<string, Record<string, boolean>>;
 };
 
 const KEY = "kata-task-view:prefs";
-const DEFAULTS: Prefs = { density: "comfortable", someday: false, closed: false, grouping: {} };
+const DEFAULTS: Prefs = { density: "comfortable", someday: false, closed: false, grouping: {}, collapsed: {} };
 const listeners = new Set<() => void>();
 let cache: { raw: string | null; value: Prefs } | null = null;
 
@@ -63,10 +76,20 @@ function read(): Prefs {
       someday: parsed.someday === true,
       closed: parsed.closed === true,
       grouping: typeof parsed.grouping === "object" && parsed.grouping ? parsed.grouping : {},
+      collapsed: collapsedOf(parsed.collapsed),
     };
   } catch { value = DEFAULTS; }
   cache = { raw, value };
   return value;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Stored collapse state, keeping only well-formed entries. */
+function collapsedOf(value: unknown): Prefs["collapsed"] {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, Record<string, unknown>] => isRecord(entry[1]))
+    .map(([scope, groups]) => [scope, Object.fromEntries(Object.entries(groups).filter((group): group is [string, boolean] => typeof group[1] === "boolean"))]));
 }
 
 function subscribe(listener: () => void) {
@@ -91,6 +114,20 @@ export function usePrefs(): [Prefs, (change: Partial<Prefs>) => void] {
 /** A grouping each tab starts with: owner for In progress, project elsewhere. */
 export const groupingFor = (prefs: Prefs, tab: Tab): Grouping => prefs.grouping[tab] ?? (tab === "in-progress" ? "owner" : "project");
 
-export const TAB_LABEL: Record<Tab, string> = {
-  decisions: "Decisions", ready: "Ready", "in-progress": "In progress", blocked: "Blocked", initiatives: "By initiative", recent: "Recent",
+export const TAB_LABEL: Record<PageTab, string> = {
+  decisions: "Decisions", "in-progress": "In progress", recent: "Recent", initiatives: "By initiative",
 };
+
+/** Where a list's collapse state is kept: its tab and grouping, as each grouping has its own groups. */
+export const groupScope = (tab: Tab, grouping: Grouping) => `${tab}/${grouping}`;
+
+/** Whether a group is collapsed; groups start open unless `fallback` says otherwise. */
+export const isCollapsed = (collapsed: Prefs["collapsed"], scope: string, key: string, fallback = false) => collapsed[scope]?.[key] ?? fallback;
+
+/** One group collapsed or opened, the rest of the list as it was. */
+export const withGroup = (collapsed: Prefs["collapsed"], scope: string, key: string, value: boolean): Prefs["collapsed"] =>
+  ({ ...collapsed, [scope]: { ...collapsed[scope], [key]: value } });
+
+/** Expand all or Collapse all: every group the list shows now, forgetting groups it no longer has. */
+export const withAll = (collapsed: Prefs["collapsed"], scope: string, keys: readonly string[], value: boolean): Prefs["collapsed"] =>
+  ({ ...collapsed, [scope]: Object.fromEntries(keys.map(key => [key, value])) });

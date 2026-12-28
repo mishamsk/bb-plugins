@@ -26,7 +26,7 @@ function StateBadge({ state }: { state: Decision["state"] }) {
  * Reply while it needs you, Finish while an answer is left part way. On these cards Reply
  * replaces Comment and Resolve.
  */
-export function DecisionPanel({ item, decision, writer, writesOff, reply, description = null, ago }: {
+export function DecisionPanel({ item, decision, writer, writesOff, reply, description = null, ago, author }: {
   item: CardItem; decision: Decision; writer: Writer | null; writesOff: string | null;
   /** Sends a reply, or with no text a Finish: the task view's own `reply` RPC. */
   reply: ReplyCall;
@@ -34,6 +34,8 @@ export function DecisionPanel({ item, decision, writer, writesOff, reply, descri
   description?: string | null;
   /** Formats a comment's time ("4m ago"). */
   ago?: ((at: string | null) => string) | undefined;
+  /** Shows the answer's author, such as a bb thread by name; plain text without it. */
+  author?: ((author: string) => ReactNode) | undefined;
 }) {
   const { draft, busy } = useWriteEntry(item.ref);
   const mode = replyMode(item, decision, writer);
@@ -89,7 +91,7 @@ export function DecisionPanel({ item, decision, writer, writesOff, reply, descri
     </div> : null}
     {linked.length > 0 ? <LinkedNotes itemRef={item.ref} notes={linked} links={decision.links} writer={canReply ? writer : null} target={target} busy={busy} /> : null}
     {decision.unreadable.length > 0 ? <p className="mt-3 text-xs text-warning-text">Could not read {decision.unreadable.join(", ")} on this card; the description below has the full text.</p> : null}
-    {answer ? <AnswerView answer={answer} delivery={decision.delivery} ago={ago} /> : null}
+    {answer ? <AnswerView answer={answer} delivery={decision.delivery} ago={ago} author={author} /> : null}
     <DraftLeft itemRef={item.ref} draft={draft} busy={busy} mode={mode} takesReply={decision.state === "needs-you" && !decision.saving} description={description} links={decision.links} />
     {mode === "finish" ? <FinishBox item={item} decision={decision} writer={writer!} reply={reply} />
       : mode === "reply" ? <ReplyBox item={item} decision={decision} writer={writer!} target={target} reply={reply} description={description} />
@@ -112,10 +114,10 @@ function ModeNote({ item, decision, writer, writesOff }: { item: CardItem; decis
 }
 
 /** The recorded answer, found by `decision.answer_id`, and where its delivery to the creator stands. */
-function AnswerView({ answer, delivery, ago }: { answer: NonNullable<Decision["answer"]>; delivery: DecisionDelivery | null; ago: ((at: string | null) => string) | undefined }) {
+function AnswerView({ answer, delivery, ago, author }: { answer: NonNullable<Decision["answer"]>; delivery: DecisionDelivery | null; ago: ((at: string | null) => string) | undefined; author: ((author: string) => ReactNode) | undefined }) {
   return <div className="mt-4 rounded-lg border border-border bg-card p-3" role="group" aria-label="Recorded answer">
     <p className="flex flex-wrap items-baseline justify-between gap-2 text-[11px] text-muted-foreground">
-      <span><span className="font-medium uppercase tracking-[0.14em]">Answer</span>{answer.author ? <> · <span className="text-foreground">{answer.author}</span></> : null}</span>
+      <span><span className="font-medium uppercase tracking-[0.14em]">Answer</span>{answer.author ? <> · <span className="text-foreground">{author ? author(answer.author) : answer.author}</span></> : null}</span>
       <span title={answer.at ?? undefined}>{answer.at ? ago ? ago(answer.at) : answer.at : null} <code className="font-mono">{answer.id}</code></span>
     </p>
     {answer.body !== null ? <Markdown content={answer.body} className="mt-1.5 text-sm" />
@@ -452,7 +454,7 @@ export function annotateTarget(item: CardItem, decision: Decision | null, writer
  * can reply to, it also shows as source lines to annotate (the default there), and a toggle
  * switches between the two.
  */
-export function CardText({ body, comments, commentsTruncated, ago, annotate = null, answerId = null }: {
+export function CardText({ body, comments, commentsTruncated, ago, annotate = null, answerId = null, author }: {
   body: string | null; comments: readonly CardComment[]; commentsTruncated: boolean;
   /** Formats a comment's time ("4m ago"). */
   ago: (at: string | null) => string;
@@ -460,6 +462,8 @@ export function CardText({ body, comments, commentsTruncated, ago, annotate = nu
   annotate?: AnnotateTarget | null;
   /** The UID of the comment a decision records as its answer. */
   answerId?: string | null;
+  /** Shows a comment's author, such as a bb thread by name; plain text without it. */
+  author?: ((author: string) => ReactNode) | undefined;
 }) {
   const [view, setView] = useState<"annotate" | "rendered">("annotate");
   const notes = useNoteCount(annotate?.itemRef ?? null);
@@ -485,7 +489,7 @@ export function CardText({ body, comments, commentsTruncated, ago, annotate = nu
         const isAnswer = Boolean(answerId && comment.id === answerId);
         return <li key={comment.id ?? index} className={cx("rounded-lg px-3 py-2", isAnswer ? "border border-primary/40 bg-card" : "bg-surface-recessed/60")}>
           <p className="mb-1 flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground">
-            <span><span className="font-medium text-foreground">{comment.author || "unknown"}</span>{isAnswer ? <span className="ml-1.5 rounded-full border border-primary/50 px-1.5 text-[10px] font-medium text-foreground">Answer</span> : null}</span>
+            <span><span className="font-medium text-foreground">{comment.author ? author ? author(comment.author) : comment.author : "unknown"}</span>{isAnswer ? <span className="ml-1.5 rounded-full border border-primary/50 px-1.5 text-[10px] font-medium text-foreground">Answer</span> : null}</span>
             <span title={comment.at ?? undefined}>{ago(comment.at)}</span>
           </p>
           <Markdown content={comment.body} className="text-sm" />

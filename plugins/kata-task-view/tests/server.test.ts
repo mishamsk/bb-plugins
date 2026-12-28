@@ -49,6 +49,8 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   const progress = await view("in-progress");
   assert.deepEqual(progress.items.map(item => [item.ref, item.owner, item.initiative]), [
     ["tools#t1", "bo", { ref: "plans#one", title: "Faster onboarding", stage: "build" }], ["acme#a1", "ana", { ref: "plans#one", title: "Faster onboarding", stage: "build" }]]);
+  // Owners that are not thread ids are never looked up in bb.
+  assert.deepEqual(progress.threadNames, {});
 
   // Decision cards in the excluded project show only under Decisions; one elsewhere is blocked on you too.
   const blocked = await view("blocked");
@@ -70,6 +72,8 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
     ["plans#one", "now", "build", "app", lead, { ...totals, deliveries: 4, done: 2, inProgress: 2, needsYou: 2 }],
     ["plans#two", "next", null, null, null, totals],
   ]);
+  // Thread names come from bb, for the threads it returns with a name; the page shows any other by its id.
+  assert.deepEqual(initiatives.threadNames, { thr_one: "Onboarding coordinator" });
   // Rows under the delivery they belong to; the decisions sit in the excluded project, so only the totals count them.
   assert.deepEqual(initiatives.initiatives[1]!.deliveries.map(delivery => [delivery.item.ref, delivery.state, delivery.members.map(item => item.ref)]),
     [["tools#t1", "in-progress", []], ["acme#a1", "in-progress", ["acme#a2"]], ["tools#late", "done", []], ["acme#c1", "done", []]]);

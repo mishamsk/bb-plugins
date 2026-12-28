@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-kata-task-view",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "type": "module",
   "author": "mishamsk",
   "license": "MIT",
@@ -20,7 +20,7 @@
   },
   "bb": {
     "name": "Kata task view",
-    "description": "Browse task-level Kata work across projects: what is ready, who has claimed what, what is blocked and why, what each initiative holds, and what closed recently. Answer items that need you without leaving bb.",
+    "description": "Browse task-level Kata work across projects: the decisions that need you, who has claimed what, what each initiative holds, and what closed recently. Answer items that need you without leaving bb.",
     "branding": {
       "icon": "./assets/ledger.svg",
       "experimental_icons": {

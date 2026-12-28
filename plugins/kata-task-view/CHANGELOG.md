@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.0
+
+- Tabs are now **Decisions**, **In progress**, **Recent** and **By initiative**, and the page opens on Decisions (In progress while Decisions is not set up). The Ready and Blocked tabs are gone; agents still read those views through the `view` RPC. Links to `ready` or `blocked`, Mission control's included, open Decisions with the same item.
+- bb threads show by name instead of ID: In progress owner groups, row owners, **assigned …** on initiatives, delivery owners, who closed an item, and the detail's owner, comment authors, recorded answer and activity. Names come from bb; a thread bb does not know shows its ID. The `view` and `detail` results have a new `threadNames` map.
+- Names link back: a thread name opens the thread in bb, an initiative name (in group headers and on By initiative) opens the initiative's detail, and a parent chip opens the parent. On By initiative, the initiative title shows that initiative with its detail open.
+- In progress and Recent groups fold: click the chevron or the header, or use **Expand all** / **Collapse all**. The page keeps which groups are folded per browser, for each tab and grouping.
+
 ## 0.14.0
 
 - A thread's Info tab shows **Initiative: <title> · Site ↗** for each initiative the thread works on whose root has a `plan.site`. The thread leads the initiative or holds a ticket under it (`threadKey`); a thread with neither shows its nearest ancestor thread's initiatives. The title opens the initiative in Tasks. Nothing shows without a match, without a site, or when Kata cannot be read.

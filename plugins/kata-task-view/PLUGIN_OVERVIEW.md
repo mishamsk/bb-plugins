@@ -1,4 +1,4 @@
-Kata task view is a Tasks page in BB for the work under your initiatives: what is ready, who has claimed what, what is blocked and why, and what closed recently.
+Kata task view is a Tasks page in BB for the work under your initiatives: the decisions that need you, who has claimed what, what each initiative holds, and what closed recently.
 
 ## Overview
 
@@ -7,11 +7,11 @@ The page reads task-level Kata items across your projects. Your Kata conventions
 ## Tabs
 
 - **Decisions**: decision tickets from every project: the ones waiting on you, the answered ones still open for their creator, open ones not asking anyone, and recent closes.
-- **Ready**: work Kata says is ready to pick up.
-- **In progress**: claimed work, grouped by owner.
-- **Blocked**: attention flags and open blockers, with the reason.
-- **By initiative**: initiatives from any project, with their deliveries, reviews and fixes, the totals Mission control shares (done, in progress, waiting, ready, requests for you, stalls), the lead thread and target repositories. Totals say when some work could not be read.
+- **In progress**: claimed work, grouped by owner thread name. Groups fold one by one or all at once.
 - **Recent**: what closed in the last days, with reason, message and evidence kinds.
+- **By initiative**: initiatives from any project, with their deliveries, reviews and fixes, the totals Mission control shares (done, in progress, waiting, ready, requests for you, stalls), the lead thread and target repositories. Totals say when some work could not be read.
+
+bb threads show by name, and a name opens its thread. Initiative names, refs and titles open their detail.
 
 A thread’s Info tab links the site of each initiative the thread works on, or that its nearest ancestor thread works on.
 
