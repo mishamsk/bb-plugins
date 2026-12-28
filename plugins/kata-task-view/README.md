@@ -125,10 +125,12 @@ opens that URL and the title opens the initiative in Tasks.
   the ticket counts. Open and closed tickets and initiatives count, in any
   lane and project; `excludedLabels` still applies.
 - A thread with no such ticket shows the initiatives of its nearest ancestor
-  thread that has one. A thread whose own initiative has no site shows nothing.
+  thread that has one. A thread whose own initiative has no site, or whose
+  ticket has a parent that could not be read, does not fall back.
 - It needs `kataServer`, `initiativeLabel` and `threadKey`. Nothing shows while
   it loads, without a match, or when Kata, any one project or the parent
-  threads cannot be read. An older copy is never used.
+  threads cannot be read. That includes a project past the 2,000-issue read
+  limit, which hides the row on every thread. An older copy is never used.
 - The row reads when the Info tab opens and does not poll; open the tab again
   to pick up a new site or ticket, within the `cacheSeconds` cache.
 

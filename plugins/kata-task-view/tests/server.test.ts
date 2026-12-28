@@ -491,11 +491,11 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
 
 test("the thread Info row lists the sites of the initiatives a thread leads or holds a ticket under, or its nearest ancestor's", async () => {
   const dir = mkdtempSync(join(tmpdir(), "kata-task-view-info-"));
-  const parents: Record<string, string | null> = { thr_child: "thr_helper", thr_helper: "thr_dev", thr_dev: "thr_one", thr_billing: "thr_one", thr_alone: null };
+  const parents: Record<string, string | null> = { thr_child: "thr_helper", thr_helper: "thr_dev", thr_dev: "thr_one", thr_billing: "thr_one", thr_unplaced: "thr_one", thr_alone: null };
   const { bb, harness } = createFakePluginHost({
     pluginId: "kata-task-view",
     settings: {
-      kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", kataEnv: `FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}`,
+      kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", kataEnv: `FAKE_KATA_UNPLACED=1; FAKE_KATA_WORK_CUT_FILE=${join(dir, "work-cut")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}`,
       threadKey: "thread", laneKey: "lane", initiativeLaneValues: "now,next",
     },
     sdk: { threads: { get: async ({ threadId }) => ({ id: threadId, parentThreadId: parents[threadId] ?? null }) } },
@@ -512,6 +512,14 @@ test("the thread Info row lists the sites of the initiatives a thread leads or h
   assert.deepEqual(await rows("thr_child"), [onboarding]);
   // An initiative without a site shows nothing, and is still the thread's own: no fallback to its parent.
   assert.deepEqual([await rows("thr_billing"), await rows("thr_alone")], [[], []]);
+  // Nor is there a fallback for a ticket whose parent could not be read, or from a read that was cut off.
+  assert.deepEqual(await rows("thr_unplaced"), []);
+  writeFileSync(join(dir, "work-cut"), "");
+  await harness.behavior.callRpc("view", { tab: "initiatives", refresh: true });
+  assert.deepEqual([await rows("thr_child"), await rows("thr_one")], [[], []]);
+  rmSync(join(dir, "work-cut"));
+  await harness.behavior.callRpc("view", { tab: "initiatives", refresh: true });
+  assert.deepEqual(await rows("thr_child"), [onboarding]);
   // Kata failing shows nothing, even with an older copy at hand.
   writeFileSync(join(dir, "kata-down"), "");
   await harness.behavior.callRpc("view", { tab: "initiatives", refresh: true });

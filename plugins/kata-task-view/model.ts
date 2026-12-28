@@ -187,7 +187,8 @@ export const initiativeThreads = (nodes: InitiativeNode[]) => [...new Set(nodes.
 
 /**
  * The initiatives each bb thread works on, by thread id: the ones it leads, and the nearest one
- * above each ticket whose `threadKey` names it. A ticket under no initiative adds nothing.
+ * above each ticket whose `threadKey` names it. A ticket under no initiative adds nothing. One whose
+ * initiative is unknown, as a parent could not be read, gives its thread an entry, empty without a match.
  */
 export function initiativesByThread(config: Config, issues: KataIssue[]): Map<string, Set<Initiative>> {
   const { rolled } = new ItemBuilder(config, issues);
@@ -195,8 +196,12 @@ export function initiativesByThread(config: Config, issues: KataIssue[]): Map<st
   const found = new Map<string, Set<Initiative>>();
   for (const issue of issues) {
     const threadId = meta(issue, config.threadKey);
-    const initiative = byRef.get(issue.qualified_id) ?? byRef.get(rolled.placement.get(issue.qualified_id)?.initiative ?? "");
-    if (threadId && initiative) found.set(threadId, (found.get(threadId) ?? new Set()).add(initiative));
+    const place = rolled.placement.get(issue.qualified_id);
+    const initiative = byRef.get(issue.qualified_id) ?? byRef.get(place?.initiative ?? "");
+    if (!threadId || !(initiative || place?.missingParent)) continue;
+    const entry = found.get(threadId) ?? new Set();
+    if (initiative) entry.add(initiative);
+    found.set(threadId, entry);
   }
   return found;
 }

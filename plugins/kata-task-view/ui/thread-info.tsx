@@ -7,8 +7,9 @@ import { routePath } from "./state.ts";
 /** The thread Info tab's rows: each initiative the thread works on that has a site. Nothing while loading, on an error or without one. */
 export function ThreadInitiativeRows({ threadId }: ExperimentalThreadInfoProps) {
   const navigate = useBbNavigate();
-  const { data } = useRpcQuery({ contract: rpcContract, method: "threadInitiatives", input: { threadId } });
-  if (!data?.initiatives.length) return null;
+  const { data, error } = useRpcQuery({ contract: rpcContract, method: "threadInitiatives", input: { threadId } });
+  // The query keeps its last rows when a reread fails; those are old, so they go too.
+  if (error || !data?.initiatives.length) return null;
   return <>{data.initiatives.map(({ ref, uid, title, site }) => <DetailRow key={ref} label="Initiative">
     <span className="inline-flex min-w-0 max-w-full items-center gap-1">
       <button type="button" title={`Open ${title} in Tasks`} onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: routePath({ tab: "initiatives", filter: ref, open: ref, uid }) })}

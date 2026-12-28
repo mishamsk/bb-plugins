@@ -403,16 +403,16 @@ export default async function plugin(bb: BbPluginApi) {
 
   /**
    * The thread Info row: the initiatives with a site of the thread, or else of its nearest ancestor
-   * with any initiative. Reads the copy By initiative caches. The row is extra, so any failure or
-   * older copy gives none.
+   * with any initiative. Reads the copy By initiative caches. The row is extra, so any failure,
+   * older copy or incomplete read gives none: a ticket it missed could name another initiative.
    */
   async function threadInitiatives(threadId: string): Promise<ThreadInitiative[]> {
     return withRun(async run => {
       const { config } = run;
       if (missingSettings(config).length > 0 || !config.initiativeLabel || !config.threadKey) return [];
-      const { value, state } = await work.get(run, false);
+      const { value, state, partial } = await work.get(run, false);
       ensureCurrent(run);
-      if (!value || state !== "ok" || value.failed.length > 0 || value.projects.error) return [];
+      if (!value || state !== "ok" || partial) return [];
       const byThread = initiativesByThread(config, value.issues);
       if (byThread.size === 0) return [];
       const seen = new Set<string>();

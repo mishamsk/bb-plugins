@@ -303,7 +303,9 @@ if (words === "projects list") {
   } else if (status === "all") {
     // With the work-fail file, the project it names cannot be read.
     if (env.FAKE_KATA_WORK_FAIL_FILE && existsSync(env.FAKE_KATA_WORK_FAIL_FILE) && readFileSync(env.FAKE_KATA_WORK_FAIL_FILE, "utf8") === project) fail(1, "internal", "project query failed");
-    print({ issues: everything(project), complete: true });
+    // With the unplaced variable, a ticket's parent is in no project read. With the work-cut file, the read is cut off.
+    const unplaced = env.FAKE_KATA_UNPLACED && project === "acme" ? [issue("acme#u1", { parent: { qualified_id: "gone#p1", status: "open" }, metadata: { thread: "thr_unplaced" } })] : [];
+    print({ issues: [...everything(project), ...unplaced], complete: !(env.FAKE_KATA_WORK_CUT_FILE && existsSync(env.FAKE_KATA_WORK_CUT_FILE)) });
   } else if (status === "closed") {
     const closed = project === "acme" ? closedIn().slice(0, recentMode ? 2 : undefined) : [];
     if (project === "tools") {
