@@ -133,29 +133,32 @@ export function useRowKeys() {
   return { ref, onKeyDown };
 }
 
-export type Group = { key: string; label: string; hint: string | null; items: Item[] };
+export type Group = { key: string; label: string; refText: string | null; hint: string | null; items: Item[] };
 
 /** Group rows, keeping their order inside each group; groups by size, the catch-all last. */
 export function groupItems(items: Item[], grouping: Grouping): Group[] {
   const groups = new Map<string, Group>();
   for (const item of items) {
-    const [key, label, hint] = grouping === "owner" ? [item.owner ?? "", item.owner ?? "Unowned", null]
+    const [key, label, refText, hint] = grouping === "owner" ? [item.owner ?? "", item.owner ?? "Unowned", null, null]
       : grouping === "initiative" ? [item.initiative?.ref ?? "", item.initiative?.title ?? item.initiative?.ref ?? "No initiative",
-        item.initiative ? [item.initiative.ref, item.initiative.stage].filter(Boolean).join(" · ") : null]
-      : [item.project, item.project, null];
-    const group = groups.get(key) ?? { key, label, hint, items: [] };
+        item.initiative?.ref ?? null, item.initiative?.stage ?? null]
+      : [item.project, item.project, null, null];
+    const group = groups.get(key) ?? { key, label, refText, hint, items: [] };
     group.items.push(item);
     groups.set(key, group);
   }
   return [...groups.values()].sort((a, b) => (a.key === "" ? 1 : 0) - (b.key === "" ? 1 : 0) || b.items.length - a.items.length || a.label.localeCompare(b.label));
 }
 
-export function GroupHeader({ label, hint, count }: { label: string; hint?: string | null; count: number }) {
+export function GroupHeader({ label, refText, hint, count }: { label: string; refText?: string | null; hint?: string | null; count: number }) {
   return <div className="sticky top-0 z-[1] flex items-baseline gap-2 border-b border-border bg-card/95 px-4 py-1.5 backdrop-blur-sm">
     {/* On a narrow screen the hint gives way first (it takes only spare room), then the label is
         cut; the count always stays inside the panel. */}
     <h3 className="min-w-0 truncate text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground" title={label}>{label}</h3>
-    {hint ? <span className="min-w-0 flex-1 basis-0 truncate font-mono text-[10.5px] text-muted-foreground/60">{hint}</span> : <span className="flex-1" />}
+    <span className="flex min-w-0 flex-1 basis-0 gap-[1ch] font-mono text-[10.5px] text-muted-foreground/60">
+      {refText ? <CopyRef refText={refText} className="shrink-0"><span className="block truncate">{refText}</span></CopyRef> : null}
+      {hint ? <span className="min-w-0 truncate">{refText ? "· " : ""}{hint}</span> : null}
+    </span>
     <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">{count}</span>
   </div>;
 }

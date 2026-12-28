@@ -149,7 +149,7 @@ function ItemList({ items, tab, grouping, selected, compact, now, onOpen }: {
 }) {
   const groups = useMemo(() => groupItems(items, grouping), [items, grouping]);
   return <>{groups.map(group => <section key={group.key} aria-label={group.label}>
-    <GroupHeader label={group.label} hint={group.hint} count={group.items.length} />
+    <GroupHeader label={group.label} refText={group.refText} hint={group.hint} count={group.items.length} />
     <ul className="divide-y divide-border/60">{group.items.map(item =>
       <ItemRow key={item.ref} item={item} tab={tab} selected={selected === item.ref} compact={compact} now={now} onOpen={onOpen} />)}</ul>
   </section>)}</>;

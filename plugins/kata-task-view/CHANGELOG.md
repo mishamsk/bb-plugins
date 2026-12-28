@@ -2,7 +2,7 @@
 
 ## 0.13.0
 
-- Hover a Kata ticket ID, or tab to it, for a button that copies the qualified ID (`project#ref`). It is on list rows, their blockers on Blocked, initiative headers, and the detail's header, parent, initiative, blockers and links.
+- Hover a Kata ticket ID, or tab to it, for a button that copies the qualified ID (`project#ref`). It is on list rows, their blockers on Blocked, initiative headers, the group headers when rows group by initiative, and the detail's header, parent, initiative, blockers and links.
 
 ## 0.12.0
 
