@@ -132,6 +132,9 @@ test("the plugin's own errors are never withheld, but every configured secret in
 
 test("kata diagnostics from a write never keep any part of an inherited token", async () => {
   assert.equal(kataFailure(1, "Authorization: Bearer fictional").message, "kata command failed (credential withheld)");
+  assert.equal(kataFailure(1, "invalid bearer token").message, "invalid bearer token");
+  assert.equal(kataFailure(7, "Authorization: Bearer fictional\ntimed out while connecting, mutation result may be unknown").message,
+    "kata command failed (timed out while connecting; mutation result may be unknown) (credential withheld)");
   const token = "inherited-token-0123456789";
   process.env.KATA_AUTH_TOKEN = token;
   try {
@@ -221,7 +224,8 @@ test("HTTP reuses the socket across pages, resolves the project and checks the s
     const more = !url.searchParams.has("cursor");
     const short_id = more ? "one" : "two";
     res.setHeader("content-encoding", "gzip");
-    res.end(gzipSync(JSON.stringify({ issues: [{ short_id, qualified_id: "tools#" + short_id }], next_cursor: more ? "a+b=" : null })));
+    res.end(gzipSync(JSON.stringify({ issues: [{ short_id, qualified_id: "tools#" + short_id }], complete: !more,
+      truncated: false, next_cursor: more ? "a+b=" : null })));
   });
   server.on("connection", () => sockets++);
   server.listen(0, "127.0.0.1");
@@ -249,4 +253,55 @@ test("HTTP reuses the socket across pages, resolves the project and checks the s
   config.kata.env.KATA_AUTH_TOKEN_FILE = join(dir, "credential");
   await assert.rejects(list(), /no explicit daemon/);
   assert.equal(requests.length, 13, "the CLI alone handles file credentials");
+});
+
+test("direct reads keep projects, Ready, audit, digest and detail fields and fall back on shape drift", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "kata-reads-"));
+  const executable = join(dir, "kata");
+  symlinkSync(fakeKata, executable);
+  const connections = new KataConnections();
+  const since = "2026-01-02T03:04:05Z";
+  const web_url = "https://kata.example/tools/one";
+  const bodies: Record<string, unknown> = {
+    health: { ok: true, api_schema_version: "0.130.0" },
+    projects: { projects: [{ id: 17, name: "tools" }] },
+    "projects/resolve": { project: { id: 17 } },
+    ready: { issues: [{ short_id: "one", qualified_id: "tools#one" }] },
+    "audit/closes": { rows: [{ time: since, issue: "one", actor: "alex" }] },
+    "projects/17/digest": { actors: [{ actor: "alex", issues: [{ issue_uid: "uid-one", actions: ["close"] }] }] },
+    "projects/17/issues/one": { issue: { short_id: "one" }, web_url, comments: [{ body: "Done" }], links: [] },
+  };
+  let stall = false;
+  const server = createServer((req, res) => {
+    if (stall) return;
+    const url = new URL(req.url!, "http://localhost");
+    res.end(JSON.stringify(bodies[url.pathname.slice("/api/v1/".length)] ?? {}));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { connections.http.close(); server.close(); rmSync(dir, { recursive: true }); });
+  const config = settings({ KATA_AUTOSTART: "" });
+  config.kata = { ...config.kata, executable, authToken: "fictional", server: "http://127.0.0.1:" + (server.address() as AddressInfo).port };
+  const client = () => new KataClient(config, connections);
+  const kata = client();
+  assert.deepEqual(await kata.projects(), [{ id: 17, name: "tools" }]);
+  assert.equal((await kata.ready()).issues[0].qualified_id, "tools#one");
+  assert.equal((await kata.closes("tools", since))[0].actor, "alex");
+  assert.deepEqual((await kata.digest(17, 7)).actors[0].issues[0].actions, ["close"]);
+  const show = await kata.show("tools#one");
+  assert.deepEqual([show.issue.web_url, show.linksRead, show.comments[0].body], [web_url, true, "Done"]);
+
+  // The fake CLI's error proves it handled each incompatible response.
+  bodies["projects/17/issues/one"] = { issue: { short_id: "one" }, comments: [] };
+  bodies.ready = { issues: [{ unexpected: true }] };
+  await assert.rejects(client().show("tools#one"), /no explicit daemon/);
+  await assert.rejects(client().ready(), /no explicit daemon/);
+
+  // A silent keep-alive socket must leave time for the CLI to report its
+  // own connect timeout and for the exclusive DNS retry to succeed.
+  stall = true;
+  config.kata.timeoutMs = 5000;
+  config.kata.env.FAKE_KATA_HTTP_RETRY = "1";
+  assert.deepEqual((await client().ready()).issues, []);
+  assert.ok(connections.usesDnsFallback(config));
 });

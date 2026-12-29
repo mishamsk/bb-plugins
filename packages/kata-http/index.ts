@@ -101,12 +101,14 @@ async function query(get: Get, args: string[]): Promise<Json | null> {
   }
 }
 
+type Connection = { session: h2.ClientHttp2Session; retire: () => void };
+
 // TLS setup belongs to the pool. Cancelling a read cancels only its stream.
 // A negotiated HTTP/1.1 origin uses the regular keep-alive agent.
 class Sessions {
   // Keep only the current handshake for an origin. Late close events from
   // a replaced session must never evict its successor.
-  private readonly pending = new Map<string, Promise<h2.ClientHttp2Session | null>>();
+  private readonly pending = new Map<string, Promise<Connection | null>>();
 
   forOrigin(origin: string, hostname: string, port: number) {
     const current = this.pending.get(origin);
@@ -126,7 +128,9 @@ class Sessions {
       ALPNProtocols: ["h2", "http/1.1"],
     });
     try {
-      await once(socket, "secureConnect", { signal: AbortSignal.timeout(5000) });
+      // The shortest configured watchdog is 5 s. Even a stalled handshake
+      // must leave the CLI time to make its own connection attempt.
+      await once(socket, "secureConnect", { signal: AbortSignal.timeout(2000) });
     } catch (error) {
       socket.destroy();
       throw error;
@@ -138,11 +142,13 @@ class Sessions {
     const session = h2.connect(origin, { createConnection: () => socket, settings: { enablePush: false } });
     session.on("error", forget).once("goaway", forget).once("close", forget);
     session.setTimeout(60_000, () => session.close());
-    return session;
+    // Stop assigning streams immediately. Graceful close lets unrelated
+    // streams finish or reach their own deadlines before destroying the socket.
+    return { session, retire: () => { forget(); session.close(); } };
   }
 
   close() {
-    for (const opening of this.pending.values()) void opening.then(session => session?.destroy(), () => {});
+    for (const opening of this.pending.values()) void opening.then(connection => connection?.session.destroy(), () => {});
     this.pending.clear();
   }
 }
@@ -153,6 +159,7 @@ type ReadOptions = {
   timeoutMs: number;
   maxBytes: number;
   signal?: AbortSignal;
+  schema: { safeParse: (raw: unknown) => { success: boolean } };
 };
 
 /** A plugin owns one keep-alive pool. Only sockets are shared, never headers,
@@ -174,7 +181,9 @@ export class KataHttp {
   async read(args: string[], options: ReadOptions): Promise<Json | null> {
     const { executable, env, timeoutMs, signal, maxBytes } = options;
     if (basename(executable) !== "kata" || !["list", "ready", "projects", "audit", "show", "digest"].includes(args[0])) return null;
-    const deadline = AbortSignal.timeout(timeoutMs);
+    // Bound the whole sequence, including health on an idle connection and
+    // a body that stalls after headers. Reserve at least half for the CLI.
+    const deadline = AbortSignal.timeout(Math.min(5000, Math.floor(timeoutMs / 2)));
     const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
     try {
       await access(executable, constants.X_OK);
@@ -183,25 +192,38 @@ export class KataHttp {
       const token = env.KATA_AUTH_TOKEN?.trim();
       const headers: Record<string, string> = { "accept-encoding": "gzip" };
       if (token) headers.authorization = "Bearer " + token;
-      const get: Get = (route, params) => {
+      const get: Get = async (route, params) => {
         const path = "/api/v1/" + route + (params ? "?" + params : "");
-        return this.request(target, path, headers, stop, maxBytes);
+        stop.throwIfAborted();
+        const connection = target.origin ? await this.sessions.forOrigin(target.origin, target.hostname, Number(target.port || 443)) : null;
+        stop.throwIfAborted();
+        try {
+          return await this.request(target, path, headers, stop, maxBytes, connection?.session);
+        } catch (error) {
+          // HTTP/1.1 abort already destroys the affected socket. On HTTP/2
+          // an abort alone resets just the stream on a potentially dead path.
+          if (deadline.aborted && !signal?.aborted) connection?.retire();
+          throw error;
+        }
       };
       const health = await get("health");
       // Check before every read. Older daemons may silently ignore filters.
       if (health.ok !== true || health.api_schema_version !== "0.130.0") return null;
       const result = await query(get, args);
-      return result && { ...result, kata_api_version: 1 };
+      if (!result) return null;
+      // The CLI decoders allow these to be omitted by older versions. In
+      // this schema they are required and defaulting them can hide data.
+      if (args[0] === "digest" && !Array.isArray(result.actors)) return null;
+      if (args[0] === "list" && (typeof result.complete !== "boolean" || typeof result.truncated !== "boolean")) return null;
+      const raw = { ...result, kata_api_version: 1 };
+      return options.schema.safeParse(raw).success ? raw : null;
     } catch {
       signal?.throwIfAborted();
       return null;
     }
   }
 
-  private async request(target: Target, path: string, headers: Record<string, string>, stop: AbortSignal, maxBytes: number): Promise<Json> {
-    stop.throwIfAborted();
-    const session = target.origin ? await this.sessions.forOrigin(target.origin, target.hostname, Number(target.port || 443)) : null;
-    stop.throwIfAborted();
+  private async request(target: Target, path: string, headers: Record<string, string>, stop: AbortSignal, maxBytes: number, session?: h2.ClientHttp2Session): Promise<Json> {
     let response: h2.ClientHttp2Stream | http.IncomingMessage;
     let status: number | undefined;
     let encoding: string | string[] | undefined;

@@ -147,6 +147,22 @@ export const showSchema = z.object({
   links: z.array(linkSchema).nullish().transform(value => value ?? []),
   children: z.array(issueSchema).nullish().transform(value => value ?? []),
 }).loose();
+// Validate direct replies before accepting them. In particular, the CLI
+// parser tolerates missing detail fields on older daemons, but accepting
+// those defaults here would hide a difference in the HTTP envelope.
+const httpSchemas: Record<string, z.ZodType> = {
+  list: listPageSchema,
+  ready: readySchema,
+  projects: projectsSchema,
+  audit: auditSchema,
+  digest: digestSchema,
+  show: showSchema.extend({
+    web_url: z.string(),
+    comments: z.array(commentSchema),
+    links: z.array(linkSchema),
+  }),
+};
+
 export type KataShow = {
   issue: KataIssue;
   comments: z.infer<typeof commentSchema>[];
@@ -766,10 +782,12 @@ export class KataClient {
     if (!dnsFallback && !("GODEBUG" in config.kata.env) && !("KATA_HTTP_TIMEOUT" in config.kata.env) && !this.beforeLaunch && !isWrite(args)) {
       const start = performance.now();
       const value = await this.connections.http.read(args, {
+        schema: httpSchemas[args[0]!],
         executable, env, timeoutMs, signal, maxBytes: args[0] === "list" ? LIST_MAX_BYTES : 8 * 1024 * 1024,
       });
       if (value) return value;
       timeoutMs -= Math.floor(performance.now() - start);
+      env.KATA_HTTP_TIMEOUT = `${connectSeconds(timeoutMs)}s`;
       if (timeoutMs <= 0) throw new KataError("daemon_unavailable", `kata did not answer within ${Math.round(config.kata.timeoutMs / 1000)}s`);
     }
     if (isWrite(args)) {
@@ -887,11 +905,11 @@ export function kataFailure(code: number | null, output: string, shown: { comman
   const secrets = shown.secrets ?? [];
   const text = envelopeMessage ?? output;
   let message: string;
-  if (/\bauthorization\s*[:=]|\bbearer\s+\S/i.test(text)) {
-    message = `kata ${shown.command ?? "command"} failed (credential withheld)`;
-  } else if (holdsShortSecret(text, secrets)) {
+  const header = /\bauthorization["']?\s*[:=]\s*\S/i.test(text);
+  if (header || holdsShortSecret(text, secrets)) {
     const phrases = [connect === "timeout" ? "timed out while connecting" : connect === "refused" ? "connection refused" : null, maybeSent ? "mutation result may be unknown" : null].filter(Boolean);
-    message = `kata ${shown.command ?? "command"} failed${phrases.length ? ` (${phrases.join("; ")})` : ""}; its diagnostic was withheld because it may contain a credential too short to redact`;
+    message = `kata ${shown.command ?? "command"} failed${phrases.length ? ` (${phrases.join("; ")})` : ""}`
+      + (header ? " (credential withheld)" : "; its diagnostic was withheld because it may contain a credential too short to redact");
   } else {
     const clean = redact(text, secrets);
     message = envelopeMessage !== null ? clean : clean.trim().split("\n").slice(-3).join(" ").slice(0, 400) || `kata exited with ${code}`;

@@ -17,6 +17,13 @@ if (env.FAKE_KATA_LEAK && args[0] !== "status") {
   process.stderr.write(`${"x".repeat(385)} token=${env.KATA_AUTH_TOKEN}\n`);
   process.exit(1);
 }
+if (env.FAKE_KATA_HTTP_RETRY && args[0] === "ready") {
+  if (env.KATA_HTTP_TIMEOUT === "1s") fail(7, "daemon_unavailable", "timed out while connecting");
+  if (env.KATA_HTTP_TIMEOUT === "2s" && env.GODEBUG?.includes("netdns=go")) {
+    process.stdout.write('{"kata_api_version":1,"issues":[]}');
+    process.exit(0);
+  }
+}
 if (env.KATA_SERVER !== "https://kata.example" || env.KATA_DAEMON) fail(7, "daemon_unavailable", "no explicit daemon");
 if (env.FAKE_KATA_DOWN_FILE && existsSync(env.FAKE_KATA_DOWN_FILE)) fail(7, "daemon_unavailable", "selected daemon refused the connection");
 /** Wait while `file` exists (at most 10s). */

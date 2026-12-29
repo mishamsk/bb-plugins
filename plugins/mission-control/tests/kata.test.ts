@@ -14,6 +14,9 @@ const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 test("kata diagnostics never keep any part of an inherited token", async () => {
   assert.equal(kataFailure(1, "Authorization: Bearer fictional").message, "kata command failed (credential withheld)");
+  assert.equal(kataFailure(1, "invalid bearer token").message, "invalid bearer token");
+  assert.equal(kataFailure(7, "timed out while connecting\nAuthorization: Bearer fictional").message,
+    "kata command failed (timed out while connecting) (credential withheld)");
   const token = "inherited-token-0123456789";
   process.env.KATA_AUTH_TOKEN = token;
   try {
@@ -157,7 +160,7 @@ test("Ready and filtered PR reads use the configured Unix socket and request cre
     if (req.url === "/api/v1/health") return res.end('{"ok":true,"api_schema_version":"0.130.0"}');
     requests.push(req.url!);
     const short_id = req.headers.authorization === "Bearer fictional" ? "one" : "two";
-    res.end(JSON.stringify({ issues: [{ short_id, qualified_id: "tools#" + short_id }] }));
+    res.end(JSON.stringify({ issues: [{ short_id, qualified_id: "tools#" + short_id }], complete: true, truncated: false }));
   });
   server.listen(socket);
   await once(server, "listening");

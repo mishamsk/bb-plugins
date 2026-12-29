@@ -333,10 +333,12 @@ export class KataClient {
     if (!dnsFallback && !("GODEBUG" in config.kata.env) && !("KATA_HTTP_TIMEOUT" in config.kata.env)) {
       const start = performance.now();
       const value = await this.connections.http.read(args, {
+        schema: listPageSchema,
         executable, env, timeoutMs, signal, maxBytes: args[0] === "list" ? LIST_MAX_BYTES : 8 * 1024 * 1024,
       });
       if (value) return value;
       timeoutMs -= Math.floor(performance.now() - start);
+      env.KATA_HTTP_TIMEOUT = `${connectSeconds(timeoutMs)}s`;
       if (timeoutMs <= 0) throw new KataError("daemon_unavailable", `kata did not answer within ${Math.round(config.kata.timeoutMs / 1000)}s`);
     }
     let result;
@@ -443,10 +445,10 @@ export function kataFailure(code: number | null, output: string, shown: { comman
   const secrets = shown.secrets ?? [];
   const text = envelopeMessage ?? output;
   let message: string;
-  if (/\bauthorization\s*[:=]|\bbearer\s+\S/i.test(text)) {
-    message = `kata ${shown.command ?? "command"} failed (credential withheld)`;
-  } else if (holdsShortSecret(text, secrets)) {
-    message = `kata ${shown.command ?? "command"} failed${connectTimeout ? " (timed out while connecting)" : ""}; its diagnostic was withheld because it may contain a credential too short to redact`;
+  const header = /\bauthorization["']?\s*[:=]\s*\S/i.test(text);
+  if (header || holdsShortSecret(text, secrets)) {
+    message = `kata ${shown.command ?? "command"} failed${connectTimeout ? " (timed out while connecting)" : ""}`
+      + (header ? " (credential withheld)" : "; its diagnostic was withheld because it may contain a credential too short to redact");
   } else {
     const clean = redact(text, secrets);
     message = envelopeMessage !== null ? clean : clean.trim().split("\n").slice(-3).join(" ").slice(0, 400) || `kata exited with ${code}`;
