@@ -284,8 +284,11 @@ explicit `KATA_SERVER` is never replaced, so the plugin requires `kataServer`
 and always sets it, over `kataEnv` too, and drops `KATA_DAEMON`. For a local
 daemon, run `kata daemon locate` and use its `unix:///` address.
 
-Kata calls run one at a time; with Go's own resolver, concurrent kata calls
-time out while connecting. Once a call finds Kata unavailable, the rest of that
+Up to four Kata calls run at once: the board's list and its Ready read, and
+the two pull request link lists. With the DNS fallback below, or a `GODEBUG`
+in `kataEnv`, every call runs alone, as with Go's own resolver concurrent kata
+calls time out while connecting; so does the retry after a connect timeout.
+Once a call finds Kata unavailable, the rest of that
 read stops waiting for it and those parts show as unavailable; a whole read
 also stops after three kata time limits (at least 30 seconds). Each call runs kata with the environment above. `KATA_HTTP_TIMEOUT` is set under
 the call's time limit (at most 5 seconds, kata's default) unless `kataEnv` sets
@@ -368,6 +371,6 @@ bb plugin rpc call mission-control missionSnapshot --json
 
 - BB 0.51 or later.
 - kata 0.24 or later on the bb server machine, for Now, Next, Blocked and the
-  counters. Lists are read in pages of 200 through `kata list --cursor`.
+  counters. Lists are read in pages of 1,000 through `kata list --cursor`.
 - rex on the bb server machine and [dysk](https://dystroy.org/dysk/) on each
   rex host, for Disk.

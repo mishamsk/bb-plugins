@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.1
+
+- Tabs load faster. Up to four Kata reads now run at once (a tab's parts, each project of All tasks and Recent, and Recent's close logs and missed items), and lists are read 1,000 rows a page instead of 200. Measured in bb with an empty cache: Recent 3.2 s → 0.9 s, All tasks 2.3 s → 0.65 s, Decisions 0.6 s → 0.27 s; In progress is one Kata read either way. What each tab shows is unchanged. With the DNS fallback, or a `GODEBUG` in `kataEnv`, Kata calls still run one at a time, and writes always do.
+
 ## 0.16.0
 
 - **All tasks**, at the end of the tab strip, lists every Kata task on a page of its own. Filter by text, project, status, labels, owner, thread (`threadKey`), initiative, lane, stage, attention, priority, ready or blocked, and closed within; pick several values per field, remove each as a chip, or **Clear**. The filters live in the route (`all/<key>=<value>/…`), so links, reloads and Back keep them, and the page opens All tasks with the last filters you set there. Group by initiative, owner or project: groups start collapsed, with **Expand all** / **Collapse all**, and an item opened by link opens its group. Agents read it with `{"tab":"all","filters":{…}}`; the result adds `facets`.

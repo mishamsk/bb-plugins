@@ -501,7 +501,7 @@ export default async function plugin(bb: BbPluginApi) {
       // The open list names each ticket's initiative.
       if (tab === "decisions") { want("decisions", decisions); want("open", open); want("decisions-closed", decisionsClosed); }
       const loaded = new Map<UnavailablePart, Loaded<unknown>>();
-      // The parts load together, as far as Kata's queue lets.
+      // The parts load together, as far as Kata's queue lets, the tab's own queued first.
       const results = await Promise.all(needs.map(need => need.load()));
       ensureCurrent(run);
       needs.forEach((need, index) => {

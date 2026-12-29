@@ -83,3 +83,24 @@ test("kata output is parsed as printed even when a configured value matches a JS
   const list = await new KataClient(config, new KataConnections()).list({ project: "acme", meta: ["lane=next"] });
   assert.ok(list.issues.length > 0);
 });
+
+test("calls run four at once; a call that runs alone waits for them and holds the ones after it", async () => {
+  const connections = new KataConnections();
+  let running = 0;
+  const started: string[] = [];
+  const call = (name: string, alone = false) => connections.schedule(async () => {
+    started.push(`${name}:${++running}`);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    running -= 1;
+    return name;
+  }, alone);
+  const done = await Promise.all([call("a"), call("b"), call("c"), call("d"), call("e"), call("retry", true), call("f")]);
+  assert.deepEqual(done, ["a", "b", "c", "d", "e", "retry", "f"]);
+  assert.deepEqual(started, ["a:1", "b:2", "c:3", "d:4", "e:4", "retry:1", "f:1"]);
+  // With Go's own resolver every call runs alone: the DNS fallback, or a GODEBUG in kataEnv.
+  const config = parseConfig({ kataExecutable: fakeKata, kataServer: "https://kata.example" });
+  assert.equal(connections.runsAlone(config), false);
+  assert.equal(connections.runsAlone(parseConfig({ kataExecutable: fakeKata, kataServer: "https://kata.example", kataEnv: "GODEBUG=netdns=cgo" })), true);
+  connections.rememberDnsFallback(config);
+  assert.equal(connections.runsAlone(config), true);
+});

@@ -142,3 +142,23 @@ test("kata diagnostics from a write never keep any part of an inherited token", 
     delete process.env.KATA_AUTH_TOKEN;
   }
 });
+
+test("reads run four at once; a call that runs alone waits for them and holds the ones after it", async () => {
+  const connections = new KataConnections();
+  let running = 0;
+  const started: string[] = [];
+  const call = (name: string, alone = false) => connections.schedule(async () => {
+    started.push(`${name}:${++running}`);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    running -= 1;
+    return name;
+  }, alone);
+  const done = await Promise.all([call("a"), call("b"), call("c"), call("d"), call("e"), call("write", true), call("f")]);
+  assert.deepEqual(done, ["a", "b", "c", "d", "e", "write", "f"]);
+  assert.deepEqual(started, ["a:1", "b:2", "c:3", "d:4", "e:4", "write:1", "f:1"]);
+  // With Go's own resolver every call runs alone: the DNS fallback, or a GODEBUG in kataEnv.
+  assert.equal(connections.runsAlone(settings()), false);
+  assert.equal(connections.runsAlone(settings({ GODEBUG: "netdns=cgo" })), true);
+  connections.rememberDnsFallback(settings());
+  assert.equal(connections.runsAlone(settings()), true);
+});
