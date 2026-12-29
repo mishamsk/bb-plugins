@@ -567,14 +567,15 @@ to stop it from starting a daemon, so the plugin requires `kataServer`, always
 sets it as `KATA_SERVER` (over `kataEnv` too) and drops `KATA_DAEMON`. For a
 local daemon, run `kata daemon locate` and use its `unix:///` address.
 
-Up to four Kata reads run at once: a tab's parts, each project of All tasks
-and Recent, and Recent's close logs are read together. Lists are read 1,000
-rows a page. With the DNS fallback below, or a `GODEBUG` in `kataEnv`, every
-call runs alone, as with Go's own resolver concurrent kata calls time out
-while connecting; writes and the retry after a connect timeout always run
-alone. Once a call finds Kata unavailable, the rest of that read stops waiting
-for it; a whole read also stops after three kata time
-limits (at least 30 seconds). `KATA_HTTP_TIMEOUT` is set under the call's time
+Up to four Kata reads run at once: a tab's parts, and each project of All
+tasks and Recent (each project's close log right after its list), are read
+together. Lists are read 1,000 rows a page. With the DNS fallback below, or a
+`GODEBUG` in `kataEnv`, every call runs alone, as with Go's own resolver
+concurrent kata calls time out while connecting; writes and the retry after a
+connect timeout always run alone, the retry ahead of reads not yet started.
+Once a call finds Kata unavailable, the rest of that part of the read stops
+waiting for it. As the parts share the queue, a read stops after three kata
+time limits (at least 30 seconds) for each part of the tab. `KATA_HTTP_TIMEOUT` is set under the call's time
 limit unless `kataEnv` sets it. When kata fails with "timed out while
 connecting", the call is retried once with `GODEBUG=netdns=go`, and that
 fallback is kept for the connection until the plugin reloads; a `GODEBUG` in

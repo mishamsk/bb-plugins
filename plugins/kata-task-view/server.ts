@@ -71,7 +71,7 @@ const writeSettings = (config: Config) => JSON.stringify([config.kata.server, co
  * aborts when the settings change or the plugin unloads, and one kata client, so a Kata that is
  * down is waited for once per read.
  */
-type Run = { config: Config; generation: number; signal: AbortSignal; kata: KataClient };
+type Run = { config: Config; generation: number; signal: AbortSignal; kata: KataClient; parts?: number };
 
 /** A run whose settings changed before it finished; its caller reads again. */
 class Superseded extends Error {
@@ -212,8 +212,11 @@ export default async function plugin(bb: BbPluginApi) {
       }
     }
   }
-  /** The read's deadline, so a slow Kata cannot hold a view for minutes. */
-  const deadline = (run: Run) => AbortSignal.any([run.signal, AbortSignal.timeout(Math.max(RUN_DEADLINE_MS, run.config.kata.timeoutMs * 3))]);
+  /**
+   * The read's deadline, so a slow Kata cannot hold a view for minutes. A view's parts load
+   * together and share Kata's queue, so each gets the time of them all, as when they loaded in turn.
+   */
+  const deadline = (run: Run) => AbortSignal.any([run.signal, AbortSignal.timeout(Math.max(RUN_DEADLINE_MS, run.config.kata.timeoutMs * 3) * (run.parts ?? 1))]);
 
   /**
    * Storage writes run one at a time, and each decides when it starts whether it still applies
@@ -323,12 +326,12 @@ export default async function plugin(bb: BbPluginApi) {
     };
     /** One project's closed items and close events; the projects are read together and merged in order. */
     const readProject = async (project: KataProject) => {
-      const closesRead = run.kata.closes(project.name, new Date(since).toISOString(), signal).then(rows => ({ rows }), (error: unknown) => ({ error }));
       const list = await run.kata.list({ project: project.name, status: "closed", maxRows: RECENT_ROWS }, signal);
+      // The close events are read after the list, so an item that closed behind its cursor has one.
+      const closes = await run.kata.closes(project.name, new Date(since).toISOString(), signal).then(rows => ({ rows }), (error: unknown) => ({ error }));
       // The newest close event per item, which dates the close when the item itself does not.
       const latest = new Map<string, KataCloseRow>();
       let auditFailed = false;
-      const closes = await closesRead;
       if ("error" in closes) {
         if (closes.error instanceof KataError && closes.error.kind !== "daemon_unavailable") auditFailed = true;
         else throw closes.error;
@@ -490,8 +493,10 @@ export default async function plugin(bb: BbPluginApi) {
       }
       // The tab's own data first; the rest of what it shows after.
       const needs: { part: UnavailablePart; load: () => Promise<Loaded<unknown>> }[] = [];
+      // Each part reads with its own kata client, so Kata found unavailable by one (such as the
+      // extra closed decision cards) never stops another's reads.
       const want = (part: UnavailablePart, set: { get: (run: Run, force: boolean) => Promise<Loaded<unknown>> }) =>
-        needs.push({ part, load: () => set.get(run, refresh) });
+        needs.push({ part, load: () => set.get({ ...run, kata: new KataClient(run.config, kataConnections), parts: needs.length }, refresh) });
       if (tab === "ready") { want("ready", ready); want("open", open); }
       if (tab === "in-progress" || tab === "blocked") want("open", open);
       if (tab === "initiatives") want("initiatives", work);

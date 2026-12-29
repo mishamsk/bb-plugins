@@ -287,8 +287,9 @@ daemon, run `kata daemon locate` and use its `unix:///` address.
 Up to four Kata calls run at once: the board's list and its Ready read, and
 the two pull request link lists. With the DNS fallback below, or a `GODEBUG`
 in `kataEnv`, every call runs alone, as with Go's own resolver concurrent kata
-calls time out while connecting; so does the retry after a connect timeout.
-Once a call finds Kata unavailable, the rest of that
+calls time out while connecting; so does the retry after a connect timeout,
+ahead of calls not yet started. Ready failing never stops the list. Once a call
+finds Kata unavailable, the rest of that
 read stops waiting for it and those parts show as unavailable; a whole read
 also stops after three kata time limits (at least 30 seconds). Each call runs kata with the environment above. `KATA_HTTP_TIMEOUT` is set under
 the call's time limit (at most 5 seconds, kata's default) unless `kataEnv` sets

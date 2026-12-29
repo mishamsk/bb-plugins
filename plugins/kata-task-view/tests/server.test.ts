@@ -19,7 +19,7 @@ const logLines = (path: string) => readFileSync(path, "utf8").trim().split("\n")
 test("serves every tab, an item's detail, and the two writes through the plugin's RPC methods", async () => {
   const dir = mkdtempSync(join(tmpdir(), "kata-task-view-"));
   const kataLog = join(dir, "kata.log");
-  const kataEnv = `FAKE_KATA_AUTHOR_FILE=${join(dir, "author")}; FAKE_KATA_TOKEN_FILE=${join(dir, "token")}; FAKE_KATA_SWAP_FILE=${join(dir, "swap")}; FAKE_KATA_STATUS_HOLD_FILE=${join(dir, "status-hold")}; FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}; FAKE_KATA_CLOSED_FILE=${join(dir, "closed")}; FAKE_KATA_NEW_PROJECT_FILE=${join(dir, "new-project")}; FAKE_KATA_RECENT_MODE_FILE=${join(dir, "recent-mode")}; FAKE_KATA_WORK_FAIL_FILE=${join(dir, "work-fail")}; FAKE_KATA_PROJECTS_FAIL_FILE=${join(dir, "projects-fail")}; FAKE_KATA_WORD=mutation`;
+  const kataEnv = `FAKE_KATA_AUTHOR_FILE=${join(dir, "author")}; FAKE_KATA_TOKEN_FILE=${join(dir, "token")}; FAKE_KATA_SWAP_FILE=${join(dir, "swap")}; FAKE_KATA_STATUS_HOLD_FILE=${join(dir, "status-hold")}; FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}; FAKE_KATA_DOWN_FILE=${join(dir, "kata-down")}; FAKE_KATA_CONFLICT_FILE=${join(dir, "conflict")}; FAKE_KATA_RACE_FILE=${join(dir, "race")}; FAKE_KATA_LOST_FILE=${join(dir, "lost")}; FAKE_KATA_MAYBE_FILE=${join(dir, "maybe")}; FAKE_KATA_SLOW_FILE=${join(dir, "slow")}; FAKE_KATA_CONNECT_FILE=${join(dir, "connect")}; FAKE_KATA_HOLD_FILE=${join(dir, "hold")}; FAKE_KATA_CLOSED_FILE=${join(dir, "closed")}; FAKE_KATA_NEW_PROJECT_FILE=${join(dir, "new-project")}; FAKE_KATA_RECENT_MODE_FILE=${join(dir, "recent-mode")}; FAKE_KATA_WORK_FAIL_FILE=${join(dir, "work-fail")}; FAKE_KATA_PROJECTS_FAIL_FILE=${join(dir, "projects-fail")}; FAKE_KATA_READY_DOWN_FILE=${join(dir, "ready-down")}; FAKE_KATA_LISTED_FILE=${join(dir, "listed")}; FAKE_KATA_WORD=mutation`;
   const host = () => createFakePluginHost({
     pluginId: "kata-task-view",
     settings: {
@@ -114,6 +114,12 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   const flagged = await view("all", { filters: { initiative: ["plans#one"], label: ["backend"], attention: ["*"] } });
   assert.deepEqual([flagged.items.map(item => item.ref), flagged.initiatives[0]!.deliveries.map(delivery => [delivery.item.ref, delivery.members.length])], [["acme#a1"], [["acme#a1", 0]]]);
   assert.deepEqual((await view("all", { filters: { state: "ready" } })).items.map(item => item.ref), ["acme#a4"]);
+  // Regression: Kata found unavailable by the Ready read, beside All tasks' read, never stops that
+  // read: only Ready falls back to its older copy.
+  writeFileSync(join(dir, "ready-down"), "");
+  const readyDown = await view("all", { refresh: true, filters: { state: "ready" } });
+  rmSync(join(dir, "ready-down"));
+  assert.deepEqual([readyDown.incomplete, readyDown.items.map(item => item.ref)], [["ready"], ["acme#a4"]]);
   assert.equal(currentView(onboarding), onboarding);
 
   // Recent dates each close by the item or its close event, never by its last update, and reads
@@ -861,4 +867,21 @@ test("agent sessions get their thread ID as KATA_AUTHOR only when the setting is
   process.env.KATA_AUTHOR = "thr_starter";
   assert.deepEqual(await authors(), set("thr_example1"));
   await harness.lifecycle.dispose();
+});
+
+test("a view's parts load together, each with the deadline of them all", async t => {
+  const limits: number[] = [];
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", (ms: number) => { limits.push(ms); return timeout.call(AbortSignal, ms); });
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "kata-task-view",
+    settings: { kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", attentionKey: "attention" },
+    sdk: { threads: { list: async () => [] } },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const decisions = await harness.behavior.callRpc("view", { tab: "decisions" }) as TaskView;
+  assert.equal(decisions.state, "ok");
+  // Three parts (open cards, the open list, closed cards), each with three kata time limits (60 s) per part.
+  assert.deepEqual([...new Set(limits)], [180_000]);
 });

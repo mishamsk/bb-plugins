@@ -423,6 +423,22 @@ test("Ready exhausting the board deadline preserves a failed coordinator and its
   assert.deepEqual(await harness.behavior.callRpc("badge", {}), { count: 1 });
 });
 
+test("Kata found unavailable by Ready, read beside the board's list, never stops the list's next page", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "mission-control-"));
+  // The first page answers 400 ms late; Ready fails at once.
+  writeFileSync(join(dir, "kata-slow"), "");
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "mission-control",
+    settings: { kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example",
+      kataEnv: `FAKE_READY=error; FAKE_KATA_SLOW_FILE=${join(dir, "kata-slow")}`, laneKey: "lane", laneNowValue: "now", threadKey: "thread" },
+    sdk: { threads: { list: async () => [], experimental_listDescendants: async () => ({ threads: [] }) } },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const board = await harness.behavior.callRpc("missionSnapshot", null) as MissionSnapshot;
+  assert.deepEqual([board.state, board.truncated, board.now.map(item => item.ref).sort(), board.unavailable.includes("ready")], ["ok", false, ["acme#alpha", "acme#beta"], true]);
+});
+
 test("the badge schedule reloads the board without the page and shares its reads", async t => {
   const issues = [issueSchema.parse({ qualified_id: "acme#work", short_id: "work", labels: ["initiative"], metadata: { lane: "now" } })];
   const list = t.mock.method(KataClient.prototype, "list", async () => ({ issues: [...issues], truncated: false }));

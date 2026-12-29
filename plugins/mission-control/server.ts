@@ -188,8 +188,9 @@ export default async function plugin(bb: BbPluginApi) {
       // Closed work supplies done counts. Read parents and descendants across project boundaries.
       const listRead = kata.list({ all: true, status: "all" }, signal);
       // Ready starts beside the list, which decides whether the board shows it: only with a lane
-      // in Now. Its failure is settled here and reported only when it is shown.
-      const readyRead = kata.ready(signal).then(value => ({ value }), (error: Error) => ({ error }));
+      // in Now. Its failure is settled here and reported only when it is shown. It reads with its
+      // own kata client, so Kata found unavailable by Ready never stops the list's next page.
+      const readyRead = new KataClient(config, kataConnections).ready(signal).then(value => ({ value }), (error: Error) => ({ error }));
       const list = await listRead;
       ensureCurrent(run);
       const last = await readLastGood(scope);

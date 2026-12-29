@@ -112,23 +112,30 @@ const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
 /** Kata calls the plugin runs at once while kata resolves names its own default way. */
 export const PARALLEL_CALLS = 4;
 
-/** A call among parallel ones timed out while connecting; its retry waits to run alone. */
-class RetryAlone {
-  readonly first: KataError;
-  constructor(first: KataError) { this.first = first; }
+/**
+ * Thrown by a call among parallel ones that timed out while connecting: the queue runs `retry`
+ * alone in its place, ahead of every call that has not started.
+ */
+export class RetryAlone {
+  readonly retry: () => Promise<unknown>;
+  constructor(retry: () => Promise<unknown>) { this.retry = retry; }
 }
+
+type Waiting = { alone: () => boolean; retry: boolean; start: (alone: boolean) => void; skip: () => boolean };
 
 /**
  * State shared by every kata call of the plugin: one queue, and the connections that needed the
  * DNS fallback, keyed by everything that picks the connection, so the preference never carries
- * over to another endpoint or environment. Calls run up to PARALLEL_CALLS at once. With Go's own
+ * over to another endpoint or environment. Reads run up to PARALLEL_CALLS at once. With Go's own
  * resolver (the DNS fallback, or a GODEBUG in kataEnv) concurrent kata calls time out while
  * connecting while sequential ones do not, so there every call runs alone, as does the retry
  * after a connect timeout.
  */
 export class KataConnections {
   private readonly fallbackKeys = new Set<string>();
-  private readonly waiting: { alone: boolean; start: () => void; skip: () => boolean }[] = [];
+  /** When a retry alone last failed to connect, per connection. */
+  private readonly retryFailures = new Map<string, { at: number; error: unknown }>();
+  private readonly waiting: Waiting[] = [];
   private running = 0;
   private exclusive = false;
   private key(config: Config) {
@@ -138,30 +145,48 @@ export class KataConnections {
   rememberDnsFallback(config: Config) { this.fallbackKeys.add(this.key(config)); }
   /** Whether calls on this connection run one at a time: Go's own resolver may be in use. */
   runsAlone(config: Config) { return this.usesDnsFallback(config) || "GODEBUG" in config.kata.env; }
+  /** A retry alone could not connect either; retries queued before it then fail with it, as the base's one retry did. */
+  rememberRetryFailure(config: Config, error: unknown) { this.retryFailures.set(this.key(config), { at: Date.now(), error }); }
+  retryFailureSince(config: Config, since: number): unknown {
+    const failure = this.retryFailures.get(this.key(config));
+    return failure && failure.at >= since ? failure.error : null;
+  }
   /**
    * Run `fn` in the order queued, once a slot is free: beside up to PARALLEL_CALLS - 1 other calls,
-   * or with none when `alone`. When `signal` aborts, the caller stops waiting at once; the queue
-   * still waits for a call that already started, and skips one that had not.
+   * or with none when `alone()`, asked as it starts, says so; `fn` is told which. A call that
+   * throws RetryAlone hands its slot to its retry, which runs alone ahead of every call not yet
+   * started. When `signal` aborts, the caller stops waiting at once; the queue still waits for a
+   * call that already started, and skips one that had not.
    */
-  schedule<T>(fn: () => Promise<T>, alone: boolean, signal?: AbortSignal): Promise<T> {
+  schedule<T>(fn: (alone: boolean) => Promise<T>, alone: () => boolean, signal?: AbortSignal): Promise<T> {
     const job = new Promise<T>((resolve, reject) => {
-      this.waiting.push({
-        alone,
-        skip: () => {
-          if (!signal?.aborted) return false;
-          reject(signal.reason);
-          return true;
-        },
-        start: () => {
-          this.running += 1;
-          if (alone) this.exclusive = true;
-          new Promise<T>(started => started(fn())).then(resolve, reject).finally(() => {
-            this.running -= 1;
-            if (alone) this.exclusive = false;
-            this.next();
-          });
-        },
-      });
+      const enqueue = (run: (alone: boolean) => Promise<unknown>, mustRunAlone: () => boolean, retry: boolean) => {
+        const entry: Waiting = {
+          alone: mustRunAlone, retry,
+          skip: () => {
+            if (!signal?.aborted) return false;
+            reject(signal.reason);
+            return true;
+          },
+          start: asAlone => {
+            this.running += 1;
+            if (asAlone) this.exclusive = true;
+            new Promise<unknown>(started => started(run(asAlone))).then(value => resolve(value as T), (error: unknown) => {
+              // Queued before this slot frees, so no call that has not started goes first.
+              if (error instanceof RetryAlone) enqueue(() => error.retry(), () => true, true);
+              else reject(error);
+            }).finally(() => {
+              this.running -= 1;
+              if (asAlone) this.exclusive = false;
+              this.next();
+            });
+          },
+        };
+        // A retry goes after the retries already waiting, ahead of every other call.
+        const at = retry ? this.waiting.findIndex(each => !each.retry) : -1;
+        this.waiting.splice(at < 0 ? this.waiting.length : at, 0, entry);
+      };
+      enqueue(fn as (alone: boolean) => Promise<unknown>, alone, false);
       this.next();
     });
     if (!signal) return job;
@@ -177,9 +202,10 @@ export class KataConnections {
     while (this.waiting.length > 0 && !this.exclusive) {
       const head = this.waiting[0]!;
       if (head.skip()) { this.waiting.shift(); continue; }
-      if (head.alone ? this.running > 0 : this.running >= PARALLEL_CALLS) return;
+      const alone = head.alone();
+      if (alone ? this.running > 0 : this.running >= PARALLEL_CALLS) return;
       this.waiting.shift();
-      head.start();
+      head.start(alone);
     }
   }
 }
@@ -242,19 +268,11 @@ export class KataClient {
     const config = this.config;
     if (this.down) throw new KataError(this.down.kind, this.down.message, this.down.connectTimeout);
     try {
-      const alone = this.connections.runsAlone(config);
-      try {
-        return await this.connections.schedule(() => {
-          if (this.down) throw this.down;
-          return this.jsonWithRetry(config, args, signal, !alone);
-        }, alone, signal);
-      } catch (error) {
-        if (!(error instanceof RetryAlone)) throw error;
-        return await this.connections.schedule(() => {
-          if (this.down) throw this.down;
-          return this.jsonWithRetry(config, args, signal, false, error.first);
-        }, true, signal);
-      }
+      // Whether the call runs alone is settled as it starts: the fallback may be found meanwhile.
+      return await this.connections.schedule(alone => {
+        if (this.down) throw this.down;
+        return this.jsonWithRetry(config, args, signal, !alone);
+      }, () => this.connections.runsAlone(config), signal);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       const secrets = secretsOf(this.env(config, false), config);
@@ -274,8 +292,9 @@ export class KataClient {
   /**
    * A connect timeout is retried once: with the DNS fallback unless `kataEnv` sets GODEBUG, after
    * a short pause when the fallback was already in use. A fallback that worked is remembered. A
-   * call running `parallel` with others hands its retry back to run alone; `first` is then the
-   * failure of its first try, which is not made again.
+   * call running `parallel` with others hands its retry to the queue to run alone, without the
+   * pause, as its first try did not use the fallback; `first` is then that try's failure. A retry
+   * that finds that another retry alone could not connect since it was queued fails with that failure.
    */
   private async jsonWithRetry(config: Config, args: string[], signal: AbortSignal | undefined, parallel: boolean, first?: KataError): Promise<unknown> {
     const configuredGodebug = "GODEBUG" in config.kata.env;
@@ -286,11 +305,25 @@ export class KataClient {
       } catch (error) {
         const connectTimeout = error instanceof KataError && error.kind === "daemon_unavailable" && error.connectTimeout;
         if (!connectTimeout) throw error;
-        if (parallel) throw new RetryAlone(error);
+        if (parallel) {
+          const queued = Date.now();
+          throw new RetryAlone(() => {
+            if (this.down) throw this.down;
+            const failed = this.connections.retryFailureSince(config, queued);
+            if (failed) throw failed;
+            return this.jsonWithRetry(config, args, signal, false, error);
+          });
+        }
       }
+      if (useFallback || configuredGodebug) await pause(RETRY_PAUSE_MS, signal);
     }
-    if (useFallback || configuredGodebug) await pause(RETRY_PAUSE_MS, signal);
-    const result = await this.attempt(config, args, !configuredGodebug, signal);
+    let result;
+    try {
+      result = await this.attempt(config, args, !configuredGodebug, signal);
+    } catch (retryError) {
+      if (retryError instanceof KataError && retryError.connectTimeout) this.connections.rememberRetryFailure(config, retryError);
+      throw retryError;
+    }
     if (!configuredGodebug) this.connections.rememberDnsFallback(config);
     return result;
   }

@@ -26,6 +26,11 @@ const hold = file => {
 };
 // With the slow file, `ready` holds kata's queue until the file is removed.
 if (args[0] === "ready") hold(env.FAKE_KATA_SLOW_FILE);
+// With the ready-down file, `ready` finds Kata unavailable at once while the project list answers
+// 300 ms late, so the failure lands while a view's other reads go on.
+const readyDown = env.FAKE_KATA_READY_DOWN_FILE && existsSync(env.FAKE_KATA_READY_DOWN_FILE);
+if (readyDown && args[0] === "ready") fail(7, "daemon_unavailable", "selected daemon refused the connection");
+if (readyDown && args[0] === "projects") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
 // With the connect file, a comment without the DNS fallback waits for the hold file, then times
 // out while connecting (nothing sent), so the client retries with the fallback.
 if (args[0] === "comment" && env.FAKE_KATA_CONNECT_FILE && existsSync(env.FAKE_KATA_CONNECT_FILE) && !(env.GODEBUG ?? "").includes("netdns=go")) {
@@ -162,6 +167,14 @@ if (words === "projects list") {
   const extra = env.FAKE_KATA_NEW_PROJECT_FILE && existsSync(env.FAKE_KATA_NEW_PROJECT_FILE) ? [{ id: 4, name: "extra" }] : [];
   print({ projects: [{ id: 1, name: "acme" }, { id: 2, name: "tools" }, { id: 3, name: "plans" }, ...extra] });
 } else if (words === "audit closes") {
+  // With the listed file, tools#late closes while tools' closed list is read: its close event is
+  // logged only once that list was read, so a close log read before the list misses it.
+  const lateLogged = () => {
+    if (!env.FAKE_KATA_LISTED_FILE) return true;
+    if (!existsSync(env.FAKE_KATA_LISTED_FILE)) return false;
+    rmSync(env.FAKE_KATA_LISTED_FILE);
+    return true;
+  };
   if (recentMode === "audit-fail") fail(1, "internal", "audit query failed");
   const rows = flag("--project") === "acme"
     ? [{ time: daysAgo(2), actor: "ana", issue: "c1", reason: "done", message: "Shipped behind a flag.", evidence_types: ["commit", "test"], event_id: 9 },
@@ -169,7 +182,7 @@ if (words === "projects list") {
     // late closed while the closed list was read, behind kata's cursor, so no page has it; gone
     // was deleted since, one more without even an id; broken cannot be read. imp is on a page already.
     : flag("--project") === "tools"
-      ? [{ time: daysAgo(0.5), actor: "bo", issue: "late", reason: "done", message: null, evidence_types: [], event_id: 12 },
+      ? [...lateLogged() ? [{ time: daysAgo(0.5), actor: "bo", issue: "late", reason: "done", message: null, evidence_types: [], event_id: 12 }] : [],
         { time: daysAgo(1), actor: "bo", issue: "imp", reason: "done", message: null, evidence_types: [], event_id: 11 },
         { time: daysAgo(2), actor: "bo", issue: "gone", reason: "done", message: null, evidence_types: [], event_id: 10 },
         { time: daysAgo(2), actor: "bo", issue: "", reason: "done", message: null, evidence_types: [], event_id: 7 },
@@ -309,6 +322,7 @@ if (words === "projects list") {
   } else if (status === "closed") {
     const closed = project === "acme" ? closedIn().slice(0, recentMode ? 2 : undefined) : [];
     if (project === "tools") {
+      if (env.FAKE_KATA_LISTED_FILE) writeFileSync(env.FAKE_KATA_LISTED_FILE, "");
       // More old closes than one page (1,250, or the closed file's count), read with kata's cursor.
       // Row 1230 is an import closed yesterday but last updated a month ago. Row 100, a recent
       // close, is reimported and so is on the second page again.

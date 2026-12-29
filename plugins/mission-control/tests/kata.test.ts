@@ -4,10 +4,11 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { kataFailure, KataClient, KataConnections, KataError } from "../kata.ts";
+import { kataFailure, KataClient, KataConnections, KataError, RetryAlone } from "../kata.ts";
 import { parseConfig } from "../settings.ts";
 
 const fakeKata = fileURLToPath(new URL("./fixtures/fake-kata.mjs", import.meta.url));
+const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 test("kata diagnostics never keep any part of an inherited token", async () => {
   const token = "inherited-token-0123456789";
@@ -90,10 +91,10 @@ test("calls run four at once; a call that runs alone waits for them and holds th
   const started: string[] = [];
   const call = (name: string, alone = false) => connections.schedule(async () => {
     started.push(`${name}:${++running}`);
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await delay(20);
     running -= 1;
     return name;
-  }, alone);
+  }, () => alone);
   const done = await Promise.all([call("a"), call("b"), call("c"), call("d"), call("e"), call("retry", true), call("f")]);
   assert.deepEqual(done, ["a", "b", "c", "d", "e", "retry", "f"]);
   assert.deepEqual(started, ["a:1", "b:2", "c:3", "d:4", "e:4", "retry:1", "f:1"]);
@@ -103,4 +104,26 @@ test("calls run four at once; a call that runs alone waits for them and holds th
   assert.equal(connections.runsAlone(parseConfig({ kataExecutable: fakeKata, kataServer: "https://kata.example", kataEnv: "GODEBUG=netdns=cgo" })), true);
   connections.rememberDnsFallback(config);
   assert.equal(connections.runsAlone(config), true);
+});
+
+test("a connect retry runs alone ahead of the calls not started, and the fallback it finds makes them run alone", async () => {
+  const connections = new KataConnections();
+  let fallback = false, running = 0;
+  const started: string[] = [];
+  const call = (name: string, fn: () => Promise<string> = () => delay(20).then(() => name)) => connections.schedule(async () => {
+    started.push(`${name}:${++running}`);
+    try { return await fn(); } finally { running -= 1; }
+  }, () => fallback);
+  // a times out connecting beside b, c and d; its retry finds the fallback.
+  const timedOut = () => delay(5).then((): never => {
+    throw new RetryAlone(async () => {
+      started.push(`a again:${++running}`);
+      fallback = true;
+      running -= 1;
+      return "a";
+    });
+  });
+  const done = await Promise.all([call("a", timedOut), call("b"), call("c"), call("d"), call("e"), call("f")]);
+  assert.deepEqual(done, ["a", "b", "c", "d", "e", "f"]);
+  assert.deepEqual(started, ["a:1", "b:2", "c:3", "d:4", "a again:1", "e:1", "f:1"]);
 });
