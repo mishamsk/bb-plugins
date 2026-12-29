@@ -4,7 +4,7 @@ import { ANSWER_KEY, refOf } from "bb-initiative-rollup/index.ts";
 import { expected, records, root } from "bb-initiative-rollup/fixtures/four-deliveries.ts";
 import { issueSchema, type KataIssue } from "../kata.ts";
 import { buildInitiatives, decisionGroups, detailThreadIds, isDecision, namesOf, parseDecision, tabCounts, tabItems, viewThreadIds } from "../model.ts";
-import { groupItems, threadLink, threadName } from "../ui/groups.ts";
+import { groupItems, revealItem, threadLink, threadName } from "../ui/groups.ts";
 import { groupScope, isCollapsed, namesTab, parseRoute, routePath, withAll, withGroup } from "../ui/state.ts";
 import { parseConfig } from "../settings.ts";
 
@@ -182,4 +182,11 @@ test("each list keeps which of its groups are collapsed, per grouping, and Expan
   assert.deepEqual(collapsed, { [scope]: { ana: true, "": true } });
   collapsed = withAll(collapsed, scope, ["ana", ""], false);
   assert.deepEqual([isCollapsed(collapsed, scope, "ana"), isCollapsed({}, scope, "ana", true)], [false, true]);
+  // An item opened from a link opens the collapsed group that holds it, and only that one.
+  const items = tabItems("in-progress", config, { open: [issue("acme#a1", { owner: "ana" }), issue("acme#a2", { owner: "bo" })] })!;
+  const groups = groupItems(items, "owner");
+  collapsed = withAll({}, scope, ["ana", "bo"], true);
+  assert.deepEqual(revealItem(collapsed, scope, groups, "acme#a2"), { [scope]: { ana: true, bo: false } });
+  assert.equal(revealItem(withGroup(collapsed, scope, "bo", false), scope, groups, "acme#a2"), null);
+  assert.equal(revealItem(collapsed, scope, groups, "acme#zz"), null);
 });

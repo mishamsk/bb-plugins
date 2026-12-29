@@ -12,8 +12,9 @@ const isPageTab = (value: string | undefined): value is PageTab => (PAGE_TABS as
  * `<tab>[/<project#short>[/<uid>]]`, and for By initiative
  * `initiatives[/<initiative>|all[/<project#short>[/<uid>]]]`. Segments are percent-encoded (`#` as
  * `%23`). The item is always a project-qualified ref; with a UID, the page shows that issue only.
- * Any other first segment, such as the retired `ready` and `blocked` tabs Mission control still
- * links to, opens the default tab with the item it names.
+ * Any other first segment is read as a tab the page does not show: the retired `ready` and
+ * `blocked` tabs Mission control still links to open the default tab with the item they name.
+ * A path with no tab opens the default tab with no item.
  */
 export type Route = { tab: PageTab; filter: string | null; open: string | null; uid: string | null };
 

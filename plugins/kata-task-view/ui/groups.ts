@@ -1,5 +1,5 @@
 import type { Item, ThreadNames } from "../contract.ts";
-import type { Grouping } from "./state.ts";
+import { isCollapsed, withGroup, type Grouping, type Prefs } from "./state.ts";
 
 /** A bb thread's name, or the id itself when bb does not know it (or a value that is no thread). */
 export const threadName = (names: ThreadNames | undefined, id: string) => names?.[id] ?? id;
@@ -11,6 +11,15 @@ export const threadLink = (names: ThreadNames | undefined, id: string) => names 
 export type GroupTarget = { kind: "thread"; threadId: string } | { kind: "item"; ref: string };
 
 export type Group = { key: string; label: string; refText: string | null; hint: string | null; target: GroupTarget | null; items: Item[] };
+
+/**
+ * The collapse state with the group holding `ref` opened, or null when no shown group holds it or
+ * its group is already open: an item opened from a link always shows its row.
+ */
+export function revealItem(collapsed: Prefs["collapsed"], scope: string, groups: readonly Group[], ref: string): Prefs["collapsed"] | null {
+  const group = groups.find(each => each.items.some(item => item.ref === ref));
+  return group && isCollapsed(collapsed, scope, group.key) ? withGroup(collapsed, scope, group.key, false) : null;
+}
 
 /** Group rows, keeping their order inside each group; groups by size, the catch-all last. Owners show by thread name. */
 export function groupItems(items: Item[], grouping: Grouping, names?: ThreadNames): Group[] {

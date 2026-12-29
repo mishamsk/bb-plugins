@@ -9,7 +9,7 @@ import { ago, cx, useNow } from "./format.ts";
 import { Glyph } from "./icons.tsx";
 import { InitiativeTree } from "./initiatives.tsx";
 import { EmptyState, ErrorBanner, IconButton, Panel, SetupCard, SkeletonRows } from "./primitives.tsx";
-import { groupItems, type Group } from "./groups.ts";
+import { groupItems, revealItem, type Group } from "./groups.ts";
 import { NamesProvider } from "./names.tsx";
 import { GroupHeader, ItemRow, useRowKeys } from "./rows.tsx";
 import { MISSION_CONTROL, pluginPanelHref } from "./links.ts";
@@ -287,6 +287,18 @@ function TaskViewContent({ subPath }: PluginNavPanelProps) {
   const listed = route.tab === "in-progress" || route.tab === "recent";
   const grouping = groupingFor(prefs, route.tab);
   const groups = useMemo(() => listed ? groupItems(items, grouping, data?.threadNames) : null, [listed, items, grouping, data]);
+  // An item that opens, from a row or a link, opens its group once, so its row shows and keeps
+  // focus; the group can be collapsed again while the item stays open.
+  const revealed = useRef<string | null>(null);
+  useEffect(() => {
+    if (!groups || !route.open) { revealed.current = null; return; }
+    const scope = groupScope(route.tab, grouping);
+    if (revealed.current === `${scope}/${route.open}`) return;
+    if (!groups.some(group => group.items.some(item => item.ref === route.open))) return;
+    revealed.current = `${scope}/${route.open}`;
+    const opened = revealItem(prefs.collapsed, scope, groups, route.open);
+    if (opened) setPrefs({ collapsed: opened });
+  }, [groups, route.open, route.tab, grouping]);
   // The default tab when the path names none (or a retired one): Decisions, or In progress while
   // Decisions is not set up, keeping the item the link opens.
   const implicit = !namesTab(subPath);

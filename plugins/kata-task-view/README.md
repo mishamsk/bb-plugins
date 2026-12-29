@@ -571,9 +571,10 @@ exact item with the page's panel route, as a link or with
 ```
 
 - `<tab>` is `decisions`, `in-progress` or `recent`; it picks the list
-  beside the card. Decision cards open from `decisions`. A path with no tab,
-  or the retired `ready` or `blocked`, opens Decisions with the same item
-  (In progress while Decisions is not set up).
+  beside the card. Decision cards open from `decisions`. The retired `ready`
+  and `blocked` tabs still work: they open Decisions with the same item (In
+  progress while Decisions is not set up). A path with no tab opens Decisions
+  with no item; the tab segment is required to open one.
 - The item is always a project-qualified ref, percent-encoded (`#` is `%23`).
   A bare short ID is never looked up: it could name a card in another project.
 - `<uid>` is the issue's Kata UID. With it, the page shows that issue only:
