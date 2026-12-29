@@ -676,25 +676,36 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   /**
-   * Whether `show` is an issue of the project its ref names: by Kata's project list (read now when
-   * not cached; an older copy will do, as project ids never change) and the short ID. Null when
-   * that cannot be told, which never counts as a match.
+   * The id of the project a ref names, by Kata's project list (read now when not cached; an older
+   * copy will do, as project ids never change). Null when the list does not have it.
    */
-  async function ownedBy(run: Run, ref: string, show: KataShow): Promise<boolean | null> {
-    const at = ref.indexOf("#");
-    if (show.issue.short_id !== ref.slice(at + 1)) return false;
-    if (show.issue.project_id === null) return null;
+  async function projectIdOf(run: Run, ref: string): Promise<number | null> {
     const known = await projects.get(run, false);
     ensureCurrent(run);
-    if (!known.value) return null;
-    const project = known.value.find(each => each.name === ref.slice(0, at));
-    return project ? project.id === show.issue.project_id : null;
+    return known.value?.find(each => each.name === ref.slice(0, ref.indexOf("#")))?.id ?? null;
+  }
+
+  /**
+   * Whether `show` is an issue of the project its ref names and has its short ID; `projectId`
+   * gives that project's id (see projectIdOf) and is asked only when needed. Null when that
+   * cannot be told, which never counts as a match.
+   */
+  async function ownedBy(ref: string, show: KataShow, projectId: () => Promise<number | null>): Promise<boolean | null> {
+    if (show.issue.short_id !== ref.slice(ref.indexOf("#") + 1)) return false;
+    if (show.issue.project_id === null) return null;
+    const id = await projectId();
+    return id === null ? null : id === show.issue.project_id;
   }
 
   async function readDetail(run: Run, ref: string): Promise<TaskDetail> {
     const { config } = run;
     const signal = deadline(run);
     const base = emptyDetail(config);
+    // Show, and the activity of the project the ref names, are read together. The activity is
+    // used only once show is confirmed to be in that project, so its id is show's project id.
+    const projectId = projectIdOf(run, ref);
+    const activity = projectId.then(id => id === null ? null : run.kata.digest(id, config.recentDays, signal));
+    activity.catch(() => {});
     let show: KataShow;
     try {
       show = await run.kata.show(ref, signal);
@@ -708,13 +719,13 @@ export default async function plugin(bb: BbPluginApi) {
     ensureCurrent(run);
     // The ref names its project: an issue Kata returns from another project is never shown for it,
     // nor one whose project cannot be confirmed.
-    const owned = await ownedBy(run, ref, show);
+    const owned = await ownedBy(ref, show, () => projectId);
     if (owned === false) return missingDetail(config, ref, undefined, `Kata answered ${ref} with an issue from another project, so it is not shown.`);
     if (owned === null) return { ...base, state: "error", error: { kind: "failed", message: `Kata's project list could not confirm that ${ref} is in its project, so it is not shown.` } };
     let digest: KataDigest | null = null;
     let activityError: string | null = null;
     if (show.issue.project_id !== null) {
-      try { digest = await run.kata.digest(show.issue.project_id, config.recentDays, signal); } catch (error) {
+      try { digest = await activity; } catch (error) {
         if (!isCurrent(run)) throw new Superseded();
         activityError = failureOf(error).message;
       }
@@ -763,6 +774,9 @@ export default async function plugin(bb: BbPluginApi) {
 
   async function detailOf(run: Run, ref: string, uid: string | undefined, refresh: boolean): Promise<TaskDetail> {
     if (missingSettings(run.config).length > 0) return { ...emptyDetail(run.config), state: "setup" };
+    // The writer is read beside the detail and used only when the detail needs it (below).
+    const writer = writerState(run.config, run.kata, ref, refresh, deadline(run));
+    writer.catch(() => {});
     const result = await detailLoader(ref).get(run, run.config.cacheMs, refresh);
     if (refresh) invalidate([detailTag(ref)]);
     if (uid && result.item && result.item.uid !== uid) {
@@ -772,7 +786,7 @@ export default async function plugin(bb: BbPluginApi) {
     // The writer is worked out as the detail is served, so it is always the live one; only an
     // item that needs attention, or an open decision card, can be answered.
     if (!result.item || result.item.status === "closed" || (!result.item.attention && !result.decision)) return result;
-    return { ...result, ...await writerState(run.config, run.kata, ref, refresh, deadline(run)) };
+    return { ...result, ...await writer };
   }
 
   // Writes: a comment; Resolve (the comment, then clearing the attention value and message with
@@ -1030,7 +1044,7 @@ export default async function plugin(bb: BbPluginApi) {
       try {
         const shown = await kata.show(ref);
         card = showIssue(shown, ref);
-        owned = await ownedBy(run, ref, shown);
+        owned = await ownedBy(ref, shown, () => projectIdOf(run, ref));
       } catch (error) {
         log("preflight", failureOf(error).kind);
         return { status: "error", step: "preflight", posted: "no", message: `Nothing was written: ${failureOf(error).message}`, fresh: null };

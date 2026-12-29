@@ -225,10 +225,11 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
       assert.ok(Date.now() < until, "detail did not reach activity lookup");
       await delay(10);
     }
-    question(8, "Ship to production?");
   } finally { rmSync(hold); }
   const [initialRead, joined] = await pendingReads;
+  question(8, "Ship to production?");
   assert.deepEqual([initialRead.item?.revision, joined.item?.revision], [7, 7]);
+  assert.equal(logLines(kataLog).slice(start).filter(entry => entry.args[0] === "show").length, 1);
   const reviewed = { ref: "acme#a1", body: "Yes", requestId: "req-guard", revision: joined.item!.revision, attention: joined.item!.attention, message: joined.item!.attentionMessage };
   for (const input of [reviewed, { ...reviewed, revision: 8 }, { ...reviewed, message: "Ship to production?" },
     { ...reviewed, revision: 8, attention: "stuck", message: "Ship to production?" }]) {
@@ -1051,4 +1052,36 @@ test("a status read started before a refresh never replaces the refreshed writer
   await first;
   const revisit = await detail();
   assert.deepEqual([refreshed.writer?.actor, revisit.writer?.actor, revisit.writesOff], ["current", "current", null]);
+});
+
+test("an item's detail reads show, its activity and the writer together", async t => {
+  // Each of the three reads takes 50 ms more; count how many run at once.
+  type Attempt = (config: unknown, args: string[], fallback: boolean, signal?: AbortSignal) => Promise<unknown>;
+  const proto = KataClient.prototype as unknown as { attempt: Attempt };
+  const original = proto.attempt;
+  let running = 0, most = 0;
+  const reads: string[] = [];
+  t.mock.method(proto, "attempt", async function (this: unknown, config: unknown, args: string[], fallback: boolean, signal?: AbortSignal) {
+    if (!["show", "digest", "status"].includes(args[0]!)) return original.call(this, config, args, fallback, signal);
+    reads.push(args[0]!);
+    most = Math.max(most, ++running);
+    try {
+      await delay(50);
+      return await original.call(this, config, args, fallback, signal);
+    } finally { running -= 1; }
+  });
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "kata-task-view",
+    settings: {
+      kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example",
+      attentionKey: "attention", attentionValues: "needs-human,stuck", attentionMessageKey: "attention_msg", writeActor: "tester",
+    },
+    sdk: { threads: { list: async () => [] } },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const detail = await harness.behavior.callRpc("detail", { ref: "acme#a1" }) as TaskDetail;
+  assert.deepEqual([most, reads.sort()], [3, ["digest", "show", "status"]]);
+  assert.deepEqual([detail.state, detail.item?.attention, detail.body, detail.comments.map(comment => comment.body), detail.activity, detail.activityError, detail.writer?.actor, detail.writesOff],
+    ["ok", "needs-human", "Decide **when** to roll out.", ["Friday works for me."], [{ actor: "ana", actions: ["commented", "assigned:ana"] }], null, "tester", null]);
 });

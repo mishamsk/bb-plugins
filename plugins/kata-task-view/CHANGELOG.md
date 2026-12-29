@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.17.1
+
+- An item opens faster. Its detail now reads the item, its project's recent activity and the writer's identity at once instead of one after another; the identity is still used only for an item that needs you, and read at most once per cache period. Measured in bb on an open decision card, with an empty cache: the detail read 249–280 ms → 176 ms, the page 313–405 ms → 293 ms; warm loads read no Kata and are unchanged (about 190–220 ms). What the detail shows is unchanged.
+
 ## 0.17.0
 
 - Tasks reuses one HTTP/2 connection for Kata reads on supported servers. HTTP/1.1 connections stay open too. The CLI still handles writes, identity checks and reads that need its connection or credential handling.
