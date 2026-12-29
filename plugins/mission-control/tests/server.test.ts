@@ -125,8 +125,13 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   ]);
   assert.deepEqual(alpha!.ready?.map(task => task.ref), ["tools#build"]);
   assert.equal(alpha!.blocked, false);
+  // Ready starts beside the list, so a superseded read has started one too; the next read is
+  // served from the cache.
+  const readyCalls = () => logLines(kataLog).filter(call => call.args[0] === "ready").map(call => call.args);
+  const readsBefore = readyCalls().length;
   await harness.behavior.callRpc("missionSnapshot", null);
-  assert.deepEqual(logLines(kataLog).filter(call => call.args[0] === "ready").map(call => call.args), [["ready", "--all", "--json"]]);
+  assert.equal(readyCalls().length, readsBefore);
+  assert.ok(readyCalls().every(args => args.join(" ") === "ready --all --json"));
   assert.deepEqual(snapshot.counters, { triage: 1, decay: 1 });
   // A decision card needs you apart from Blocked and from the coordinators' waiting tally; the badge counts both.
   assert.deepEqual([snapshot.decisions.map(entry => [entry.ref, entry.initiativeRef, entry.question]), snapshot.summary.needsYou, snapshot.summary.waiting],
@@ -215,10 +220,13 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   assert.equal(cut.decisions[0].ref, "acme#card1");
   assert.equal((await bb.storage.kv.get<{ value: MissionSnapshot }>("last-snapshot"))?.value.fetchedAt, good);
 
-  // The first call timed out while connecting and was retried with the Go resolver, which is kept.
+  // The first calls (the list and Ready, started together) timed out while connecting and were
+  // retried with the Go resolver, which is kept.
   const calls = logLines(kataLog);
-  assert.deepEqual(calls.slice(0, 2).map(call => call.godebug), [null, "netdns=go"]);
-  assert.ok(calls.slice(1).every(call => call.godebug === "netdns=go"));
+  const retried = calls.findIndex(call => call.godebug === "netdns=go");
+  assert.deepEqual(calls.slice(0, retried).map(call => call.args[0]).sort(), ["list", "ready"]);
+  assert.ok(calls.slice(0, retried).every(call => call.godebug === null));
+  assert.ok(calls.slice(retried).every(call => call.godebug === "netdns=go"));
   assert.ok(calls.every(call => ["list", "ready"].includes(call.args[0])));
   // Lists read bounded pages and follow the cursor.
   const nowCalls = calls.filter(call => call.args[0] === "list");
@@ -386,7 +394,11 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
 test("Ready exhausting the board deadline preserves a failed coordinator and its badge", async t => {
   const deadline = new AbortController();
   t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  // Ready starts beside the list and outlasts the deadline once the owner threads are read.
+  let threadsRead: () => void;
+  const threadsStarted = new Promise<void>(resolve => { threadsRead = resolve; });
   t.mock.method(KataClient.prototype, "ready", async (signal: AbortSignal) => {
+    await threadsStarted;
     await new Promise(resolve => setImmediate(resolve));
     deadline.abort(new DOMException("Timed out", "TimeoutError"));
     signal.throwIfAborted();
@@ -398,6 +410,7 @@ test("Ready exhausting the board deadline preserves a failed coordinator and its
     sdk: { threads: {
       list: async ({ signal }) => {
         signal?.throwIfAborted();
+        threadsRead();
         return [threadRow("thr_alpha", { status: "error" })];
       },
       experimental_listDescendants: async () => ({ threads: [{ threadId: "thr_alpha", descendantIds: [] }] }),

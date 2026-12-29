@@ -186,7 +186,11 @@ export default async function plugin(bb: BbPluginApi) {
     const warnings: string[] = [];
     try {
       // Closed work supplies done counts. Read parents and descendants across project boundaries.
-      const list = await kata.list({ all: true, status: "all" }, signal);
+      const listRead = kata.list({ all: true, status: "all" }, signal);
+      // Ready starts beside the list, which decides whether the board shows it: only with a lane
+      // in Now. Its failure is settled here and reported only when it is shown.
+      const readyRead = kata.ready(signal).then(value => ({ value }), (error: Error) => ({ error }));
+      const list = await listRead;
       ensureCurrent(run);
       const last = await readLastGood(scope);
       ensureCurrent(run);
@@ -214,8 +218,9 @@ export default async function plugin(bb: BbPluginApi) {
       // Start bb before the optional preview can consume the remaining board deadline.
       const coordinators = readCoordinators(bb.sdk, threadIds, signal)
         .catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
-      const preview = [...index.lanes.values()].some(item => item.lane === "now") ? kata.ready(signal).catch((error: Error) => {
-        warnings.push(`Ready tasks could not be read. ${error.message}`);
+      const preview = [...index.lanes.values()].some(item => item.lane === "now") ? readyRead.then(read => {
+        if ("value" in read) return read.value;
+        warnings.push(`Ready tasks could not be read. ${read.error.message}`);
         return null;
       }) : undefined;
       const [result, ready] = await Promise.all([coordinators, preview]);
