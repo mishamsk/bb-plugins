@@ -285,13 +285,16 @@ export default async function plugin(bb: BbPluginApi) {
 
   /** The badge's count from the last board that had one; a failed read without a board leaves it alone. */
   let badgeCount: Scoped<number> | null = null;
+  /** Whether the last board read failed without a board. Kept across settings changes, until a read succeeds. */
+  let readFailed = false;
   // Decision cards need the user as much as blocked work does.
   const countOf = ({ summary }: MissionSnapshot) => summary.blocked + summary.needsYou;
 
   const snapshots = cachedLoader({
     load: async (_force, run) => {
       const snapshot = await fetchSnapshot(run);
-      if (snapshot.state !== "error") badgeCount = { scope: kataScope(run.config), value: countOf(snapshot) };
+      readFailed = snapshot.state === "error";
+      if (!readFailed) badgeCount = { scope: kataScope(run.config), value: countOf(snapshot) };
       invalidate([tags.badge]);
       return snapshot;
     },
@@ -652,7 +655,7 @@ export default async function plugin(bb: BbPluginApi) {
       const scope = kataScope(config);
       if (badgeCount?.scope === scope) return { count: badgeCount.value, failed: false };
       const last = await readLastGood(scope);
-      return last ? { count: countOf(last), failed: false } : { count: null, failed: snapshots.currentFor(config)?.state === "error" };
+      return last ? { count: countOf(last), failed: false } : { count: null, failed: readFailed && missingKataSettings(config).length === 0 };
     },
     providerUsage: ({ refresh }) => withRun(async run => {
       // A settings change while reading aborts the read; withRun then reads again with the new settings.

@@ -501,6 +501,11 @@ test("a background refresh reads Kata every interval, drops one due while it run
   await until(4);
   assert.equal(events().at(-1), "finish result=error");
   assert.deepEqual(await badge(), { count: null, failed: true });
+  // A settings change, to the Kata connection or not, keeps it unknown until a read succeeds.
+  for (const [key, value] of [["cacheSeconds", 1800], ["kataServer", "https://kata-two.example"]] as const) {
+    await harness.behavior.setSettings({ [key]: value });
+    assert.deepEqual(await badge(), { count: null, failed: true });
+  }
 
   // A slow refresh, joined by a page's read, makes the next one due a logged drop.
   down = false;

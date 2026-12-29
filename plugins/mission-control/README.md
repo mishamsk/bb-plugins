@@ -314,7 +314,8 @@ bb plugin logs mission-control -n 5000 | awk '/mission-control refresh event=/ {
 ```
 
 If Kata fails before any board was read with the current settings, the badge
-shows `?`, as the count is not known. Otherwise it keeps the last known count.
+shows `?` until a read succeeds, as the count is not known. Otherwise it keeps
+the last known count.
 
 ### Kata connection
 
