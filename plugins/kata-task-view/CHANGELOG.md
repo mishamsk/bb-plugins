@@ -2,7 +2,7 @@
 
 ## 0.17.1
 
-- An item opens faster. Its detail now reads the item, its project's recent activity and the writer's identity at once instead of one after another; the identity is still used only for an item that needs you, and read at most once per cache period. Measured in bb on an open decision card, with an empty cache: the detail read 249–280 ms → 176 ms, the page 313–405 ms → 293 ms; warm loads read no Kata and are unchanged (about 190–220 ms). What the detail shows is unchanged.
+- An item opens faster. Its detail now reads the item, its project's recent activity and the writer's identity at once instead of one after another; the identity is still used only for an item that needs you, and read at most once per cache period. Measured in bb on an open decision card, with an empty cache: the detail read 249–280 ms → 176 ms, the page 313–405 ms → 293 ms; warm loads read no Kata and are unchanged (about 190–220 ms). What the detail shows is unchanged, also when one of these reads fails. With the DNS fallback, or a `GODEBUG` in `kataEnv`, Kata calls run one at a time and the detail reads in the old order.
 
 ## 0.17.0
 

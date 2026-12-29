@@ -701,11 +701,17 @@ export default async function plugin(bb: BbPluginApi) {
     const { config } = run;
     const signal = deadline(run);
     const base = emptyDetail(config);
-    // Show, and the activity of the project the ref names, are read together. The activity is
-    // used only once show is confirmed to be in that project, so its id is show's project id.
-    const projectId = projectIdOf(run, ref);
-    const activity = projectId.then(id => id === null ? null : run.kata.digest(id, config.recentDays, signal));
-    activity.catch(() => {});
+    // The activity of the project the ref names. It is used only once show is confirmed to be in
+    // that project, so its id is show's project id.
+    const readActivity = (on: Run) => {
+      const projectId = projectIdOf(on, ref);
+      const activity = projectId.then(id => id === null ? null : on.kata.digest(id, config.recentDays, signal));
+      activity.catch(() => {});
+      return { projectId, activity };
+    };
+    // Read beside show, on a client of its own, so its failure never stops show. When calls run
+    // one at a time it is read after show, as each read then waits for the one before.
+    let side = kataConnections.runsAlone(config) ? null : readActivity({ ...run, kata: new KataClient(config, kataConnections) });
     let show: KataShow;
     try {
       show = await run.kata.show(ref, signal);
@@ -719,13 +725,13 @@ export default async function plugin(bb: BbPluginApi) {
     ensureCurrent(run);
     // The ref names its project: an issue Kata returns from another project is never shown for it,
     // nor one whose project cannot be confirmed.
-    const owned = await ownedBy(ref, show, () => projectId);
+    const owned = await ownedBy(ref, show, () => (side ??= readActivity(run)).projectId);
     if (owned === false) return missingDetail(config, ref, undefined, `Kata answered ${ref} with an issue from another project, so it is not shown.`);
     if (owned === null) return { ...base, state: "error", error: { kind: "failed", message: `Kata's project list could not confirm that ${ref} is in its project, so it is not shown.` } };
     let digest: KataDigest | null = null;
     let activityError: string | null = null;
     if (show.issue.project_id !== null) {
-      try { digest = await activity; } catch (error) {
+      try { digest = await side!.activity; } catch (error) {
         if (!isCurrent(run)) throw new Superseded();
         activityError = failureOf(error).message;
       }
@@ -774,9 +780,12 @@ export default async function plugin(bb: BbPluginApi) {
 
   async function detailOf(run: Run, ref: string, uid: string | undefined, refresh: boolean): Promise<TaskDetail> {
     if (missingSettings(run.config).length > 0) return { ...emptyDetail(run.config), state: "setup" };
-    // The writer is read beside the detail and used only when the detail needs it (below).
-    const writer = writerState(run.config, run.kata, ref, refresh, deadline(run));
-    writer.catch(() => {});
+    // The writer is read beside the detail, on a client of its own so its failure never stops the
+    // detail's reads, and used only when the detail needs it (below). When calls run one at a
+    // time it is read after the detail, under its own deadline.
+    const early = kataConnections.runsAlone(run.config) ? null
+      : writerState(run.config, new KataClient(run.config, kataConnections), ref, refresh, deadline(run));
+    early?.catch(() => {});
     const result = await detailLoader(ref).get(run, run.config.cacheMs, refresh);
     if (refresh) invalidate([detailTag(ref)]);
     if (uid && result.item && result.item.uid !== uid) {
@@ -786,7 +795,7 @@ export default async function plugin(bb: BbPluginApi) {
     // The writer is worked out as the detail is served, so it is always the live one; only an
     // item that needs attention, or an open decision card, can be answered.
     if (!result.item || result.item.status === "closed" || (!result.item.attention && !result.decision)) return result;
-    return { ...result, ...await writer };
+    return { ...result, ...await (early ?? writerState(run.config, run.kata, ref, refresh, deadline(run))) };
   }
 
   // Writes: a comment; Resolve (the comment, then clearing the attention value and message with

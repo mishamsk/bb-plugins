@@ -1085,3 +1085,43 @@ test("an item's detail reads show, its activity and the writer together", async 
   assert.deepEqual([detail.state, detail.item?.attention, detail.body, detail.comments.map(comment => comment.body), detail.activity, detail.activityError, detail.writer?.actor, detail.writesOff],
     ["ok", "needs-human", "Decide **when** to roll out.", ["Friday works for me."], [{ actor: "ana", actions: ["commented", "assigned:ana"] }], null, "tester", null]);
 });
+
+test("a writer status read that finds Kata unavailable never stops the detail's own reads", async t => {
+  // Status for acme#a1 fails at once; every other read takes 30 ms more. Logged in the order they start.
+  type Attempt = (config: unknown, args: string[], fallback: boolean, signal?: AbortSignal) => Promise<unknown>;
+  const proto = KataClient.prototype as unknown as { attempt: Attempt };
+  const original = proto.attempt;
+  let reads: string[] = [];
+  t.mock.method(proto, "attempt", async function (this: unknown, config: unknown, args: string[], fallback: boolean, signal?: AbortSignal) {
+    reads.push(args.slice(0, 2).join(" "));
+    if (args[0] === "status" && args[1] === "acme#a1") {
+      throw new KataError("daemon_unavailable", "selected daemon is unavailable", 7, "daemon_unavailable", { structured: true });
+    }
+    await delay(30);
+    return original.call(this, config, args, fallback, signal);
+  });
+  const host = async (kataEnv: string) => {
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "kata-task-view",
+      settings: {
+        kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", kataEnv,
+        attentionKey: "attention", attentionValues: "needs-human,stuck", attentionMessageKey: "attention_msg", writeActor: "tester",
+      },
+      sdk: { threads: { list: async () => [] } },
+    });
+    t.after(() => harness.lifecycle.dispose());
+    await plugin(bb);
+    return (ref: string) => harness.behavior.callRpc("detail", { ref }) as Promise<TaskDetail>;
+  };
+  const shown = (detail: TaskDetail) => [detail.state, detail.item?.ref, detail.activity.length, detail.writer, /Kata did not say/.test(detail.writesOff ?? "")];
+
+  // Calls one at a time: the reads keep their order, with status after the detail's own reads.
+  const alone = await (await host("GODEBUG=netdns=go"))("acme#a1");
+  assert.deepEqual([shown(alone), reads.filter(read => read !== "projects list")], [["ok", "acme#a1", 1, null, true], ["show acme#a1", "digest --project-id", "status acme#a1"]]);
+
+  // In parallel, acme#a1's show waits for a slot behind another detail's reads and its own failed status.
+  reads = [];
+  const detail = await host("");
+  const [, attention] = await Promise.all([detail("acme#a2"), detail("acme#a1")]);
+  assert.deepEqual(shown(attention), ["ok", "acme#a1", 1, null, true]);
+});
