@@ -123,6 +123,13 @@ export class RetryAlone {
   constructor(retry: () => Promise<unknown>, optional = false) { this.retry = retry; this.optional = optional; }
 }
 
+/**
+ * The kata clients of one read, such as a Tasks view or a Mission control board: the failure with
+ * which its main read found Kata unavailable, and with which its optional reads then give up, as
+ * when one client read it all. Another read's failure never counts.
+ */
+export type KataGroup = { down: KataError | null };
+
 /** Queue order: a main read's retry (0), an optional read's retry (1), then every other call (2). */
 type Waiting = { alone: () => boolean; rank: number; start: (alone: boolean) => void; skip: () => boolean };
 
@@ -136,8 +143,6 @@ type Waiting = { alone: () => boolean; rank: number; start: (alone: boolean) => 
  */
 export class KataConnections {
   private readonly fallbackKeys = new Set<string>();
-  /** When a main read last found Kata unavailable, per connection. */
-  private readonly unavailable = new Map<string, { at: number; error: unknown }>();
   private readonly waiting: Waiting[] = [];
   private running = 0;
   private exclusive = false;
@@ -148,15 +153,6 @@ export class KataConnections {
   rememberDnsFallback(config: Config) { this.fallbackKeys.add(this.key(config)); }
   /** Whether calls on this connection run one at a time: Go's own resolver may be in use. */
   runsAlone(config: Config) { return this.usesDnsFallback(config) || "GODEBUG" in config.kata.env; }
-  /**
-   * A main read found Kata unavailable: optional reads queued before then fail with it at once, as
-   * a view's later parts did when one client read the whole view. Main reads never do.
-   */
-  rememberUnavailable(config: Config, error: unknown) { this.unavailable.set(this.key(config), { at: Date.now(), error }); }
-  unavailableSince(config: Config, since: number): unknown {
-    const failure = this.unavailable.get(this.key(config));
-    return failure && failure.at >= since ? failure.error : null;
-  }
   /**
    * Run `fn` in the order queued, once a slot is free: beside up to PARALLEL_CALLS - 1 other calls,
    * or with none when `alone()`, asked as it starts, says so; `fn` is told which. A call that
@@ -227,13 +223,17 @@ export class KataClient {
   /** Set by the first "daemon unavailable" error; later calls of this run fail at once with it. */
   private down: KataError | null = null;
 
-  /** The client of an optional read, whose failure never stops the main read (see `jsonWithRetry`). */
+  /** The client of an optional read, whose failure never stops the main read (see `guarded`). */
   private readonly optional: boolean;
+  private readonly group: KataGroup | null;
+  /** This optional client gave up because its group's main read found Kata unavailable. */
+  gaveUp = false;
 
-  constructor(config: Config, connections: KataConnections, options: { optional?: boolean } = {}) {
+  constructor(config: Config, connections: KataConnections, options: { optional?: boolean; group?: KataGroup } = {}) {
     this.config = config;
     this.connections = connections;
     this.optional = options.optional ?? false;
+    this.group = options.group ?? null;
   }
 
   /** List issues. Without a limit, every page is read before returning, so callers can sort the whole set. */
@@ -277,10 +277,9 @@ export class KataClient {
   private async json(args: string[], signal?: AbortSignal): Promise<unknown> {
     const config = this.config;
     if (this.down) throw new KataError(this.down.kind, this.down.message, this.down.connectTimeout);
-    const queued = Date.now();
     try {
       // Whether the call runs alone is settled as it starts: the fallback may be found meanwhile.
-      return await this.connections.schedule(alone => this.guarded(config, queued, () => this.jsonWithRetry(config, args, signal, !alone, queued)),
+      return await this.connections.schedule(alone => this.guarded(() => this.jsonWithRetry(config, args, signal, !alone)),
         () => this.connections.runsAlone(config), signal);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
@@ -300,20 +299,22 @@ export class KataClient {
 
   /**
    * One try of a call, in its queue slot. It never runs once this client, or (for an optional read)
-   * a main read since the call was `queued`, found Kata unavailable. A failure that finds Kata
-   * unavailable is latched before the slot frees, so the queue never starts this client's next
-   * call or retry before it knows.
+   * its group's main read, found Kata unavailable. A failure that finds Kata unavailable is latched
+   * before the slot frees, so the queue never starts this client's next call or retry before it
+   * knows, and a main read's is shared with its group.
    */
-  private async guarded<T>(config: Config, queued: number, attempt: () => Promise<T>): Promise<T> {
+  private async guarded<T>(attempt: () => Promise<T>): Promise<T> {
     if (this.down) throw this.down;
-    const found = this.optional ? this.connections.unavailableSince(config, queued) : null;
-    if (found) throw found;
+    if (this.optional && this.group?.down) {
+      this.gaveUp = true;
+      throw this.group.down;
+    }
     try {
       return await attempt();
     } catch (error) {
       if (error instanceof KataError && error.kind === "daemon_unavailable") {
         this.down ??= error;
-        if (!this.optional) this.connections.rememberUnavailable(config, error);
+        if (!this.optional && this.group) this.group.down ??= error;
       }
       throw error;
     }
@@ -326,7 +327,7 @@ export class KataClient {
    * pause, as its first try did not use the fallback; `first` is then that try's failure. Each
    * try runs through `guarded`.
    */
-  private async jsonWithRetry(config: Config, args: string[], signal: AbortSignal | undefined, parallel: boolean, queued: number, first?: KataError): Promise<unknown> {
+  private async jsonWithRetry(config: Config, args: string[], signal: AbortSignal | undefined, parallel: boolean, first?: KataError): Promise<unknown> {
     const configuredGodebug = "GODEBUG" in config.kata.env;
     const useFallback = this.connections.usesDnsFallback(config) && !configuredGodebug;
     if (!first) {
@@ -336,7 +337,7 @@ export class KataClient {
         const connectTimeout = error instanceof KataError && error.kind === "daemon_unavailable" && error.connectTimeout;
         if (!connectTimeout) throw error;
         if (parallel) {
-          throw new RetryAlone(() => this.guarded(config, queued, () => this.jsonWithRetry(config, args, signal, false, queued, error)), this.optional);
+          throw new RetryAlone(() => this.guarded(() => this.jsonWithRetry(config, args, signal, false, error)), this.optional);
         }
       }
       if (useFallback || configuredGodebug) await pause(RETRY_PAUSE_MS, signal);

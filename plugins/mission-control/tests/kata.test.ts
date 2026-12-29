@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { kataFailure, KataClient, KataConnections, KataError, RetryAlone } from "../kata.ts";
+import { kataFailure, KataClient, KataConnections, KataError, RetryAlone, type KataGroup } from "../kata.ts";
 import { parseConfig } from "../settings.ts";
 
 const fakeKata = fileURLToPath(new URL("./fixtures/fake-kata.mjs", import.meta.url));
@@ -141,14 +141,18 @@ test("while Kata stays unreachable a client retries once, and an optional read g
   const signal = new AbortController().signal;
   await Promise.all([client.list({ all: true, meta: ["work.pr_url"] }, signal).catch(() => null), client.list({ all: true, meta: ["pr.urls"] }, signal).catch(() => null)]);
   assert.equal(attempts, 3);
-  // With Go's own resolver configured, calls run alone: the board's list tries twice and Ready,
-  // queued beside it, gives up with that failure.
+  // With Go's own resolver configured, calls run alone: the board's list tries twice and its Ready
+  // gives up with that failure. Another board read's Ready is not stopped.
   attempts = 0;
   const connections = new KataConnections();
   const alone = parseConfig({ kataExecutable: fakeKata, kataServer: "https://kata.example", kataEnv: "GODEBUG=netdns=go" });
+  const group: KataGroup = { down: null };
+  const other = new KataClient(alone, connections, { optional: true, group: { down: null } });
+  const gaveUp = new KataClient(alone, connections, { optional: true, group });
   await Promise.all([
-    new KataClient(alone, connections).list({ all: true, status: "all" }).catch(() => null),
-    new KataClient(alone, connections, { optional: true }).ready().catch(() => null),
+    new KataClient(alone, connections, { group }).list({ all: true, status: "all" }).catch(() => null),
+    gaveUp.ready().catch(() => null),
+    other.ready().catch(() => null),
   ]);
-  assert.equal(attempts, 2);
+  assert.deepEqual([attempts, gaveUp.gaveUp, other.gaveUp], [4, true, false]);
 });

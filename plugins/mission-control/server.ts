@@ -3,7 +3,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { rpcContract, tags, type Coordinator, type DiskUsage, type MachineDisk, type MissionSnapshot, type PrStatus, type UnavailablePart } from "./contract.ts";
 import type { DiskCollector } from "./disk/collector.ts";
 import { RexDyskCollector, RexSessions } from "./disk/rex-dysk.ts";
-import { KataClient, KataConnections, KataError } from "./kata.ts";
+import { KataClient, KataConnections, KataError, type KataGroup } from "./kata.ts";
 import { ghCredential, ghExec, GithubReads, type GhCredential } from "./github.ts";
 import { emptyPrs, groupPrs, linkedPrs } from "./prs.ts";
 import { buildBoard, initiativeIndex } from "./model.ts";
@@ -182,7 +182,10 @@ export default async function plugin(bb: BbPluginApi) {
     // The whole board has a deadline, so a slow Kata cannot hold the read for minutes.
     const signal = AbortSignal.any([run.signal, AbortSignal.timeout(Math.max(RUN_DEADLINE_MS, config.kata.timeoutMs * 3))]);
     const scope = kataScope(config);
-    const kata = new KataClient(config, kataConnections);
+    // The board's list and Ready read as one group: Ready gives up once the list finds Kata
+    // unavailable, as when one client read both; another read's failure never counts.
+    const group: KataGroup = { down: null };
+    const kata = new KataClient(config, kataConnections, { group });
     const warnings: string[] = [];
     try {
       // Closed work supplies done counts. Read parents and descendants across project boundaries.
@@ -190,7 +193,7 @@ export default async function plugin(bb: BbPluginApi) {
       // Ready starts beside the list, which decides whether the board shows it: only with a lane
       // in Now. Its failure is settled here and reported only when it is shown. It reads with its
       // own, optional kata client, so Kata found unavailable by Ready never stops the list.
-      const readyRead = new KataClient(config, kataConnections, { optional: true }).ready(signal).then(value => ({ value }), (error: Error) => ({ error }));
+      const readyRead = new KataClient(config, kataConnections, { optional: true, group }).ready(signal).then(value => ({ value }), (error: Error) => ({ error }));
       const list = await listRead;
       ensureCurrent(run);
       const last = await readLastGood(scope);

@@ -924,3 +924,59 @@ test("a Kata that never connects costs the main part's retry alone: the optional
   const decisions = await harness.behavior.callRpc("view", { tab: "decisions" }) as TaskView;
   assert.deepEqual([decisions.state, retries], ["error", 1]);
 });
+
+test("one view finding Kata unavailable never changes another view's reads", async t => {
+  const demo = { qualified_id: "demo#abc", short_id: "abc", uid: "uid-abc", project_name: "demo", title: "Demo task", status: "open", labels: [], metadata: {} };
+  // In progress's open list finds Kata unavailable after 30 ms; every other read succeeds.
+  let openFails = true;
+  t.mock.method(KataClient.prototype as unknown as { attempt: (config: unknown, args: string[]) => Promise<unknown> }, "attempt",
+    async (_config: unknown, args: string[]) => {
+      if (args[0] === "projects") return { kata_api_version: 1, projects: [{ id: 1, name: "demo" }] };
+      if (args[0] === "ready") return { kata_api_version: 1, issues: [demo] };
+      if (args.includes("--all") && args.includes("open") && openFails) {
+        openFails = false;
+        await delay(30);
+        throw new KataError("daemon_unavailable", "selected daemon is unavailable", 7, "daemon_unavailable", { structured: true });
+      }
+      return { kata_api_version: 1, issues: [demo], complete: true };
+    });
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "kata-task-view",
+    settings: { kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", kataEnv: "GODEBUG=netdns=go" },
+    sdk: { threads: { list: async () => [] } },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const view = (tab: string, extra: Record<string, unknown> = {}) => harness.behavior.callRpc("view", { tab, ...extra }) as Promise<TaskView>;
+  const inProgress = view("in-progress");
+  await delay(5);
+  const all = await view("all", { filters: { state: "ready" } });
+  const ready = await view("ready");
+  assert.equal((await inProgress).state, "error");
+  assert.deepEqual([all.items.map(item => item.ref), all.unavailable, ready.state, ready.items.map(item => item.ref)], [["demo#abc"], [], "ok", ["demo#abc"]]);
+});
+
+test("what a view's optional part gave up with is never kept for another view", async t => {
+  const demo = { qualified_id: "demo#abc", short_id: "abc", uid: "uid-abc", project_name: "demo", title: "Demo task", status: "open", labels: [], metadata: {} };
+  // All tasks' project list finds Kata unavailable, so its Ready part gives up untried.
+  let readyReads = 0, projectsFail = true;
+  t.mock.method(KataClient.prototype as unknown as { attempt: (config: unknown, args: string[]) => Promise<unknown> }, "attempt",
+    async (_config: unknown, args: string[]) => {
+      if (args[0] === "projects" && projectsFail) {
+        projectsFail = false;
+        throw new KataError("daemon_unavailable", "selected daemon is unavailable", 7, "daemon_unavailable", { structured: true });
+      }
+      if (args[0] === "ready") readyReads += 1;
+      return args[0] === "ready" ? { kata_api_version: 1, issues: [demo] } : { kata_api_version: 1, issues: [demo], complete: true };
+    });
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "kata-task-view",
+    settings: { kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", kataEnv: "GODEBUG=netdns=go" },
+    sdk: { threads: { list: async () => [] } },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const all = await harness.behavior.callRpc("view", { tab: "all", filters: { state: "ready" } }) as TaskView;
+  const ready = await harness.behavior.callRpc("view", { tab: "ready" }) as TaskView;
+  assert.deepEqual([all.state, readyReads, ready.state, ready.items.map(item => item.ref)], ["error", 1, "ok", ["demo#abc"]]);
+});

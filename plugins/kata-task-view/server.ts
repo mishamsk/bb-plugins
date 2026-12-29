@@ -4,7 +4,7 @@ import { HUMAN_ATTENTION } from "bb-initiative-rollup/index.ts";
 import { deliverAnswer, deliveryView, dropPending, PENDING_MAX_AGE_MS, readDelivery, readPending, saveDelivery, savePending, type DeliveryContext, type PendingAnswer } from "./delivery.ts";
 import { DEFAULT_FILTERS, detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskFilters, type TaskView, type ThreadInitiative, type ThreadNames, type UnavailablePart, type WriteResult } from "./contract.ts";
 import { inheritedKataEnv, WriteScopes } from "./scope.ts";
-import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, MAX_BODY, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
+import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, MAX_BODY, type KataCloseRow, type KataGroup, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
 import { allTasks, answerIdOf, buildInitiatives, classifyThread, decisionGroups, detailLinks, detailThreadIds, initiativesByThread, initiativeThreads, isDecision, issueActivity, ItemBuilder, namesOf, parseDecision, showIssue, tabCounts, tabItems, THREAD_ID, threadIdsIn, threadRows, viewThreadIds, type ThreadRow, type ViewData } from "./model.ts";
 import { missingDecisionSettings, missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
 
@@ -90,23 +90,25 @@ const lean = (issues: KataIssue[]) => issues.map(issue => ({ ...issue, body: nul
  * Share one in-flight load between concurrent callers and keep its result for `ttl` ms. Values
  * are kept with the scope of the settings they were read with, and a different scope is a miss.
  * A forced read never joins a non-forced load: it waits for it and starts its own. Only a run
- * that is still current fills the cache. `onExpire` runs when a cached value's time is up, so an
- * open page reads it again. (Copied from mission-control@c265041.)
+ * that is still current fills the cache, unless `keep` says no. `onExpire` runs when a cached
+ * value's time is up, so an open page reads it again. A load started with `shared` false is this
+ * caller's own: no other caller joins it. (Copied from mission-control@c265041.)
  */
 function cachedLoader<T>(options: {
   load: (force: boolean, run: Run) => Promise<T>;
   scopeOf: (config: Config) => string;
   isCurrent: (run: Run) => boolean;
   onExpire?: () => void;
+  keep?: (value: T, run: Run) => boolean;
 }) {
   let cached: { value: T; at: number; scope: string } | null = null;
   let inflight: { promise: Promise<T>; forced: boolean; scope: string } | null = null;
   let expiry: NodeJS.Timeout | undefined;
-  const start = (force: boolean, run: Run, ttl: number, after?: Promise<unknown>) => {
+  const start = (force: boolean, run: Run, ttl: number, after?: Promise<unknown>, shared = true) => {
     const scope = options.scopeOf(run.config);
     const promise: Promise<T> = (after ? after.catch(() => {}).then(() => options.load(force, run)) : options.load(force, run))
       .then(value => {
-        if (options.isCurrent(run)) {
+        if (options.isCurrent(run) && (options.keep?.(value, run) ?? true)) {
           cached = { value, at: Date.now(), scope };
           clearTimeout(expiry);
           if (options.onExpire) (expiry = setTimeout(options.onExpire, ttl)).unref?.();
@@ -114,19 +116,19 @@ function cachedLoader<T>(options: {
         return value;
       })
       .finally(() => { if (inflight?.promise === promise) inflight = null; });
-    inflight = { promise, forced: force, scope };
+    if (shared) inflight = { promise, forced: force, scope };
     return promise;
   };
   return {
     currentFor(config: Config) { return cached?.scope === options.scopeOf(config) ? cached.value : null; },
     clear() { cached = null; inflight = null; clearTimeout(expiry); },
     dispose() { clearTimeout(expiry); },
-    get(run: Run, ttl: number, force: boolean): Promise<T> {
+    get(run: Run, ttl: number, force: boolean, shared = true): Promise<T> {
       const scope = options.scopeOf(run.config);
       if (!force && cached?.scope === scope && Date.now() - cached.at < ttl) return Promise.resolve(cached.value);
       const joinable = inflight?.scope === scope ? inflight : null;
       if (joinable && (joinable.forced || !force)) return joinable.promise;
-      return start(force, run, ttl, joinable?.promise);
+      return start(force, run, ttl, joinable?.promise, shared);
     },
   };
 }
@@ -268,9 +270,12 @@ export default async function plugin(bb: BbPluginApi) {
       },
       scopeOf: kataScope, isCurrent,
       onExpire: () => invalidate([tags.view]),
+      // What an optional read gave up with belongs to its view alone; it is never kept for others.
+      keep: (_value, run) => !run.kata.gaveUp,
     });
     return {
-      get: (run: Run, force: boolean, ttl = run.config.cacheMs) => loader.get(run, ttl, force),
+      /** `shared` false: a view's optional part, which joins a load in flight but starts its own. */
+      get: (run: Run, force: boolean, shared = true) => loader.get(run, run.config.cacheMs, force, shared),
       cached: (config: Config) => loader.currentFor(config),
       clear: () => loader.clear(),
       dispose: () => loader.dispose(),
@@ -494,11 +499,14 @@ export default async function plugin(bb: BbPluginApi) {
       // The tab's own data first; the rest of what it shows after.
       const needs: { part: UnavailablePart; load: () => Promise<Loaded<unknown>> }[] = [];
       // Each part reads with its own kata client, so Kata found unavailable by one (such as the
-      // extra closed decision cards) never stops another's reads; the parts after the first are
-      // optional, so their connect retries never stop the first part's either.
-      const want = (part: UnavailablePart, set: { get: (run: Run, force: boolean) => Promise<Loaded<unknown>> }) => {
+      // extra closed decision cards) never stops another's reads. The parts after the first are
+      // optional: they give up once this view's first part finds Kata unavailable, as when one
+      // client read the whole view. So that never reaches another view, an optional part starts
+      // loads of its own, which no other view joins, and what it gives up with is never kept.
+      const group: KataGroup = { down: null };
+      const want = (part: UnavailablePart, set: { get: (run: Run, force: boolean, shared?: boolean) => Promise<Loaded<unknown>> }) => {
         const optional = needs.length > 0;
-        needs.push({ part, load: () => set.get({ ...run, kata: new KataClient(run.config, kataConnections, { optional }), parts: needs.length }, refresh) });
+        needs.push({ part, load: () => set.get({ ...run, kata: new KataClient(run.config, kataConnections, { optional, group }), parts: needs.length }, refresh, !optional) });
       };
       if (tab === "ready") { want("ready", ready); want("open", open); }
       if (tab === "in-progress" || tab === "blocked") want("open", open);
