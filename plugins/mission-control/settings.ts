@@ -28,6 +28,8 @@ const serverSchema = z.string().refine(value => !value.trim() || /^(https?:\/\/\
   "Use an http(s):// URL, unix:///absolute/path/to/socket or host:port");
 
 const seconds = (min: number, max: number) => z.number().int().min(min).max(max);
+const refreshSecondsSchema = seconds(15, 3600);
+const DEFAULT_REFRESH_SECONDS = 300;
 const text = (label: string, description: string) => ({ type: "string" as const, label, description, default: "" });
 
 /** Setting descriptors. Every user-specific value defaults to empty; a feature without its settings hides itself. */
@@ -69,6 +71,7 @@ export const settingsDescriptors = {
   usageMachines: { ...text("Usage machines", "Comma-separated bb machines to read provider usage from, by id or name. Prefix an entry with a provider id, as in claude-code:<machine>, to limit only that provider. Empty reads every machine."), experimental_schema: usageMachinesSchema },
 
   cacheSeconds: { type: "number", label: "Cache (seconds)", description: "How long Kata, GitHub, bb and usage data are cached.", default: 60, experimental_schema: seconds(5, 3600) },
+  refreshSeconds: { type: "number", label: "Background refresh (seconds)", description: "How often the bb server reads the board from Kata for the navigation badge, also while the page is closed. A refresh still running when the next is due drops the new one.", default: DEFAULT_REFRESH_SECONDS, experimental_schema: refreshSecondsSchema },
   rexExecutable: { type: "string", label: "Rex executable", description: "Path to rex. A bare name is looked up on PATH, then in Rex's usual install locations.", default: "rex" },
   rexEnv: { type: "string", label: "Rex environment", description: "Extra KEY=VALUE entries for rex's environment, separated by ;, such as the REX_HOME your shell sets. Secret: it can hold credentials.", secret: true, experimental_schema: envSchema },
   diskMachines: { type: "string", label: "Disk machines", description: 'JSON list of {"label", "rexHost", "mounts"?}. The label is shown; rexHost is the rex host label.', default: "[]", experimental_multiline: true, experimental_schema: machinesSchema },
@@ -98,6 +101,8 @@ export type Config = {
   /** `executable` is empty when pull requests are off. */
   prs: { executable: string; limit: number; days: number };
   cacheMs: number;
+  /** Time between background refreshes of the board. */
+  refreshMs: number;
   /** Machines usage is read from; an empty list reads every machine. */
   usageMachines: UsageMachine[];
   disk: { rexExecutable: string; rexEnv: Record<string, string>; machines: DiskMachine[]; dyskCommand: string; timeoutMs: number; cacheMs: number };
@@ -139,6 +144,7 @@ export function parseConfig(raw: RawSettings): Config {
       limit: positive(raw.prLimit, 10), days: positive(raw.prMaxAgeDays, 7),
     },
     cacheMs: num(raw.cacheSeconds, 60) * 1000,
+    refreshMs: refreshSecondsSchema.catch(DEFAULT_REFRESH_SECONDS).parse(raw.refreshSeconds) * 1000,
     usageMachines: parseUsageMachines(raw.usageMachines),
     disk: {
       rexExecutable: str(raw.rexExecutable) || "rex",

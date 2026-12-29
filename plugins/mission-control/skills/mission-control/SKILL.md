@@ -73,6 +73,18 @@ refresh, pass a file containing `{"refresh":true}` with `--input-file`.
   Use browser Back to return to the board and refresh for current counts.
 - `blocked` and `other` hold stalls and failed owner threads. The badge
   adds `summary.needsYou` and `summary.blocked` once per issue or thread.
+  It shows `?` when Kata failed and no count is known.
+
+## Check the background refresh
+
+The bb server reads the board every `refreshSeconds` (default 300, 15 to
+3600), also while the page is closed. If the last refresh still runs, the
+new one is dropped. `bb plugin logs mission-control` has one line per event:
+`mission-control refresh event=start id=…`,
+`event=finish id=… ms=… result=ok|stale|error|setup|aborted` and
+`event=drop running_id=… running_ms=…`. Many drops or long `ms` values mean
+the interval is too short for this Kata. Propose a longer one, and change
+the setting only when the user agrees.
 
 ## Check activity
 

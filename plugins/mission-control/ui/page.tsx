@@ -264,6 +264,8 @@ export function MissionControlPage() {
 /** The nav badge: Blocked plus Needs you from the cached board, red when above zero. */
 export function useBlockedBadge() {
   const { data } = useRpcQuery({ contract: rpcContract, method: "badge", input: {} });
+  // No badge means nothing needs you, so a count that Kata's failure left unknown says so.
+  if (data?.failed) return { text: "?", tone: "neutral" as const, label: "Kata could not be read, so what needs you is not known" };
   const count = data?.count ?? 0;
   return count > 0 ? { count, tone: "critical" as const, label: `${count} need${count === 1 ? "s" : ""} you` } : null;
 }

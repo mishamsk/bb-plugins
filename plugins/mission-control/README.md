@@ -10,7 +10,7 @@ One page in BB's navigation for what is in flight and what needs you:
   and pending bb interactions. Answered decisions wait for their creator separately.
 - **Blocked** shows explicit stalls and failed owner threads. The badge
   counts each issue or thread once across Blocked and Needs you. It
-  refreshes every 5 minutes, even when the page is closed.
+  [refreshes in the background](#background-refresh), even when the page is closed.
 - **Standalone and unplaced work** lists open tickets outside initiatives
   and shows missing parents.
 - **[Inactive threads](#inactive-threads)** lists idle Now leads and delivery
@@ -250,7 +250,8 @@ to match Tasks and your ticket metadata.
 | `ghExecutable` | `gh` | Path to the GitHub CLI on the bb server, logged in with `gh auth login`. A bare name is looked up on PATH, then in Homebrew's locations. Empty turns pull requests off. |
 | `prLimit` | 10 | Positive integer, shared between Active and Merged. |
 | `prMaxAgeDays` | 7 | Positive integer, rolling days of activity. |
-| `cacheSeconds` | 60 | How long Kata, GitHub, bb and usage data are cached. The 5-minute badge refresh reads the board again when it is older than this or than 4 minutes. |
+| `cacheSeconds` | 60 | How long Kata, GitHub, bb and usage data are cached. The background refresh reads the board anyway. |
+| `refreshSeconds` | 300 | Time between background refreshes of the board and badge (15–3600). See [Background refresh](#background-refresh). |
 | `rexExecutable` | `rex` | Path to rex. |
 | `rexEnv` | | Secret. Extra `KEY=VALUE` entries for rex, separated by `;`, such as the `REX_HOME` your shell sets. |
 | `diskMachines` | `[]` | JSON list of `{"label", "rexHost", "mounts"?}`. |
@@ -275,6 +276,45 @@ bb plugin config $P set attentionMessageKey work.attention_msg
 bb plugin config $P set kataExecutable /absolute/path/to/kata
 bb plugin config $P set diskMachines '[{"label":"Laptop","rexHost":"<rex-host>"}]'
 ```
+
+### Background refresh
+
+The bb server reads the board from Kata when the plugin loads and then every
+`refreshSeconds`, so the navigation badge is current while the page is
+closed. A refresh joins a read the page already has running. A changed
+interval applies at once, counted from the change; no reload is needed.
+
+If a refresh is still running when the next is due, the new one is dropped. The
+interval never adapts: raise `refreshSeconds` if refreshes are dropped often.
+
+Each refresh writes to the plugin log, which `bb plugin logs mission-control`
+prints (add `-f` to follow). The file is
+`<bb data dir>/plugins/mission-control/logs/plugin.log` (usually under
+`~/.bb`), one JSON object per line with `ts` in milliseconds and the text in
+`message`:
+
+```text
+mission-control refresh event=start id=3fa9c1-7
+mission-control refresh event=finish id=3fa9c1-7 ms=812 result=ok
+mission-control refresh event=drop running_id=3fa9c1-7 running_ms=30004
+```
+
+| `result` | Meaning |
+| --- | --- |
+| `ok` | The board was read. |
+| `stale` | Kata failed; the last good board stays. |
+| `error` | Kata failed and there is no earlier board, or the refresh itself failed. The line before it says why. |
+| `setup` | Nothing was read, as a required setting is missing. |
+| `aborted` | The plugin was reloaded, disabled or stopped during the refresh. |
+
+Count starts, finishes and drops, and print every refresh over 10 seconds:
+
+```sh
+bb plugin logs mission-control -n 5000 | awk '/mission-control refresh event=/ { match($0, /event=[a-z]+/); n[substr($0, RSTART + 6, RLENGTH - 6)]++; if (match($0, / ms=[0-9]+/) && substr($0, RSTART + 4, RLENGTH - 4) + 0 > 10000) print } END { for (e in n) print e, n[e] }'
+```
+
+If Kata fails before any board was read with the current settings, the badge
+shows `?`, as the count is not known. Otherwise it keeps the last known count.
 
 ### Kata connection
 

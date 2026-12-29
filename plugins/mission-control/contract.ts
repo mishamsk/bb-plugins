@@ -263,9 +263,9 @@ export const rpcContract = defineRpcContract({
     tags: () => [tags.disk],
   },
   badge: {
-    experimental_description: "What needs the user from the cached snapshot (Blocked plus Needs you); never contacts Kata.",
+    experimental_description: "What needs the user from the cached snapshot (Blocked plus Needs you); never contacts Kata. count is null while no board has been read for the current settings; failed is true when that is because Kata could not be read.",
     input: z.object({}).strict().nullable(),
-    output: z.object({ count: z.number() }).strict(),
+    output: z.object({ count: z.number().nullable(), failed: z.boolean() }).strict(),
     tags: () => [tags.badge],
   },
 });

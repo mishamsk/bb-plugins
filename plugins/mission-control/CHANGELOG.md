@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.0
+
+- The new `refreshSeconds` setting (15–3600, default 300) sets how often the bb server reads the board for the navigation badge. It replaces the fixed 5-minute schedule, and a change applies without a reload. Each refresh reads Kata, however long `cacheSeconds` is, and one also runs when the plugin loads.
+- A refresh due while the last one still runs is dropped. The plugin log has a line for every refresh start, finish (with its duration and result) and drop. See [Background refresh](README.md#background-refresh).
+- When Kata fails before a board was ever read, the badge shows `?` instead of nothing, which looked like a count of 0. The `badge` RPC method then returns `count: null` and `failed: true`; `failed` is a new field.
+
 ## 0.19.0
 
 - The board and pull request lists reuse one HTTP/2 connection to Kata on supported servers. HTTP/1.1 connections stay open too. Reads fall back to the CLI for other API versions and connection settings.

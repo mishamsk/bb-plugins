@@ -16,8 +16,8 @@ const DISK_CACHE_KEY = "disk-cache";
 const INSTALLATION_KEY = "installation-id";
 const USAGE_SALT_KEY = "usage-salt";
 const SUGGESTIONS_TTL_MS = 5 * 60_000;
-/** The oldest board the 5-minute badge refresh keeps; under 5 minutes, so a long `cacheSeconds` never skips a run. */
-const BADGE_MAX_AGE_MS = 4 * 60_000;
+/** Starts every background refresh log line; the README documents the fields after it. */
+const REFRESH_LOG = "mission-control refresh";
 /** The least time one board read may take; three kata timeouts when that is longer. */
 const RUN_DEADLINE_MS = 30_000;
 /** How long disposal waits for rex sessions to be killed. */
@@ -31,8 +31,8 @@ type DiskState = { scope: string; machines: Record<string, MachineDisk> };
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
 
 /** Everything that changes what the board shows. Hashed, as it includes the token. */
-// Leave widget-only settings out to preserve the scope of the stored board.
-const kataScope = ({ usageMachines: _usage, prs: _prs, ...config }: Config) => hash({ boardVersion: 5, ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, disk: null });
+// Leave widget-only settings and the refresh interval out to preserve the scope of the stored board.
+const kataScope = ({ usageMachines: _usage, prs: _prs, refreshMs: _refresh, ...config }: Config) => hash({ boardVersion: 5, ...config, kata: { ...config.kata, timeoutMs: 0 }, cacheMs: 0, disk: null });
 /** Everything that changes how disks are collected, apart from the machines themselves. */
 const diskScope = (config: Config) => hash([config.disk.rexExecutable, config.disk.rexEnv, config.disk.dyskCommand]);
 /** Disk results are keyed by everything that identifies a machine's data, not just its label. */
@@ -67,7 +67,8 @@ class Superseded extends Error {
  * A forced read waits for a non-forced load and then starts its own. Only a run
  * that is still current fills the cache, and never over what a load started after it cached, or
  * once `clear` ran after it started. `onExpire` runs when a cached value's time is up, so an open
- * page reads it again. `lifetimeOf` may shorten one value's time below `ttl`.
+ * page reads it again. `lifetimeOf` may shorten one value's time below `ttl`. A caller's `maxAge`
+ * accepts only a younger cached value, without shortening the time of the value it loads.
  */
 function cachedLoader<T>(options: {
   load: (force: boolean, run: Run) => Promise<T>;
@@ -105,9 +106,9 @@ function cachedLoader<T>(options: {
     currentFor(config: Config) { return cached?.scope === options.scopeOf(config) ? cached.value : null; },
     clear() { cached = null; inflight = null; written = started; clearTimeout(expiry); },
     dispose() { clearTimeout(expiry); },
-    get(run: Run, ttl: number, force: boolean): Promise<T> {
+    get(run: Run, ttl: number, force: boolean, maxAge = ttl): Promise<T> {
       const scope = options.scopeOf(run.config);
-      if (!force && cached?.scope === scope && Date.now() - cached.at < Math.min(ttl, cached.ttl ?? ttl)) return Promise.resolve(cached.value);
+      if (!force && cached?.scope === scope && Date.now() - cached.at < Math.min(maxAge, cached.ttl ?? ttl)) return Promise.resolve(cached.value);
       const joinable = inflight?.scope === scope ? inflight : null;
       if (joinable && (joinable.forced || !force)) return joinable.promise;
       return start(force, run, ttl, joinable?.promise);
@@ -282,9 +283,15 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  /** The badge's count from the last board that had one; a failed read without a board leaves it alone. */
+  let badgeCount: Scoped<number> | null = null;
+  // Decision cards need the user as much as blocked work does.
+  const countOf = ({ summary }: MissionSnapshot) => summary.blocked + summary.needsYou;
+
   const snapshots = cachedLoader({
     load: async (_force, run) => {
       const snapshot = await fetchSnapshot(run);
+      if (snapshot.state !== "error") badgeCount = { scope: kataScope(run.config), value: countOf(snapshot) };
       invalidate([tags.badge]);
       return snapshot;
     },
@@ -304,13 +311,63 @@ export default async function plugin(bb: BbPluginApi) {
     });
   }
 
-  // Keep the navigation badge current while the page is closed. The shared loader joins a page's
-  // read in progress and invalidates the badge itself; bb never overlaps runs and stops them on unload.
-  bb.background.schedule("refresh-badge", "*/5 * * * *", () => withRun(async run => {
-    if (missingKataSettings(run.config).length > 0) return;
-    await snapshots.get(run, Math.min(run.config.cacheMs, BADGE_MAX_AGE_MS), false);
-    invalidate([tags.snapshot]);
-  }));
+  // Keep the navigation badge current while the page is closed: read the board every `refreshMs`.
+  // A refresh due while the last one runs is dropped, and every start, finish and drop is logged.
+  // The ids are unique across reloads, so a log never pairs lines of two loads.
+  const refreshIds = randomBytes(3).toString("hex");
+  let refreshCount = 0;
+  let refreshing: { id: string; at: number } | null = null;
+  const refreshMs = (refresh: { at: number }) => Math.round(performance.now() - refresh.at);
+  function finishRefresh(result: MissionSnapshot["state"] | "aborted") {
+    if (!refreshing) return;
+    bb.log.info(`${REFRESH_LOG} event=finish id=${refreshing.id} ms=${refreshMs(refreshing)} result=${result}`);
+    refreshing = null;
+  }
+  async function refreshBoard() {
+    if (refreshing) {
+      bb.log.warn(`${REFRESH_LOG} event=drop running_id=${refreshing.id} running_ms=${refreshMs(refreshing)}`);
+      return;
+    }
+    refreshing = { id: `${refreshIds}-${++refreshCount}`, at: performance.now() };
+    bb.log.info(`${REFRESH_LOG} event=start id=${refreshing.id}`);
+    try {
+      const state = await withRun(async run => {
+        if (missingKataSettings(run.config).length > 0) return "setup";
+        // Never a cached board, but a page's read in progress is joined. The load invalidates the badge.
+        const snapshot = await snapshots.get(run, run.config.cacheMs, false, 0);
+        invalidate([tags.snapshot]);
+        return snapshot.state;
+      });
+      finishRefresh(state);
+    } catch (error) {
+      // Unloading has already logged this refresh as aborted, and bb may be gone.
+      if (lifetime.signal.aborted) return;
+      bb.log.warn(`Background refresh failed: ${error instanceof Error ? error.message : String(error)}`);
+      finishRefresh("error");
+    }
+  }
+
+  // bb's schedules are cron, so nothing under a minute; a service with a timer runs until unload.
+  let refreshTimer: { every: number; handle: NodeJS.Timeout } | null = null;
+  function setRefreshTimer(every: number) {
+    if (refreshTimer?.every === every) return;
+    clearInterval(refreshTimer?.handle);
+    refreshTimer = { every, handle: setInterval(() => void refreshBoard(), every) };
+  }
+  bb.background.service("refresh", {
+    async start(signal) {
+      await withRun(async run => {
+        ensureCurrent(run);
+        if (!signal.aborted) setRefreshTimer(run.config.refreshMs);
+      });
+      if (signal.aborted) return;
+      // The first refresh runs at once, so the badge is current soon after bb starts.
+      void refreshBoard();
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      clearInterval(refreshTimer?.handle);
+      refreshTimer = null;
+    },
+  });
 
   // Keep private rows in memory only. A changed gh executable or login retires the entire loader,
   // including its in-flight reads, without disturbing the board or its persisted snapshot.
@@ -566,6 +623,8 @@ export default async function plugin(bb: BbPluginApi) {
     suggestions.clear();
     const generation = settingsGeneration;
     const config = await readConfig().catch(() => null);
+    // A new interval applies at once, counted from now; before the service starts, it reads its own.
+    if (config && generation === settingsGeneration && refreshTimer) setRefreshTimer(config.refreshMs);
     if (config && generation === settingsGeneration && diskState && diskState.scope !== diskScope(config)) {
       resetDisk(diskScope(config));
       const generation = diskGeneration;
@@ -576,6 +635,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.onDispose(async () => {
     lifetime.abort();
+    finishRefresh("aborted");
     kataConnections.http.close();
     snapshots.dispose();
     prs?.dispose();
@@ -589,9 +649,10 @@ export default async function plugin(bb: BbPluginApi) {
     missionSnapshot: ({ refresh }) => missionSnapshot(refresh),
     badge: async () => {
       const config = await readConfig();
-      const snapshot = snapshots.currentFor(config) ?? await readLastGood(kataScope(config));
-      // Decision cards need the user as much as blocked work does.
-      return { count: (snapshot?.summary.blocked ?? 0) + (snapshot?.summary.needsYou ?? 0) };
+      const scope = kataScope(config);
+      if (badgeCount?.scope === scope) return { count: badgeCount.value, failed: false };
+      const last = await readLastGood(scope);
+      return last ? { count: countOf(last), failed: false } : { count: null, failed: snapshots.currentFor(config)?.state === "error" };
     },
     providerUsage: ({ refresh }) => withRun(async run => {
       // A settings change while reading aborts the read; withRun then reads again with the new settings.

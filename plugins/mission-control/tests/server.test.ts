@@ -10,6 +10,7 @@ import type { DiskUsage, MissionSnapshot, ProviderUsage } from "../contract.ts";
 import plugin from "../server.ts";
 import { records, expected, rules } from "bb-initiative-rollup/fixtures/four-deliveries.ts";
 import { issueSchema, KataClient, KataError } from "../kata.ts";
+import { parseConfig, settingsDescriptors } from "../settings.ts";
 
 const fixtures = fileURLToPath(new URL("./fixtures/", import.meta.url));
 const logLines = (path: string) => readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line));
@@ -364,7 +365,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   await harness.behavior.setSettings({ kataAuthToken: "other" });
   const other = await harness.behavior.callRpc("missionSnapshot", { refresh: false }) as MissionSnapshot;
   assert.deepEqual([other.state, other.now.length], ["error", 0]);
-  assert.equal((await harness.behavior.callRpc("badge", {}) as { count: number }).count, 0);
+  assert.deepEqual(await harness.behavior.callRpc("badge", {}), { count: null, failed: true });
 
   // Once the disk cache expires, a read collects in the background and does not ask the page
   // to read again until that collection finishes.
@@ -420,7 +421,7 @@ test("Ready exhausting the board deadline preserves a failed coordinator and its
   await plugin(bb);
   const board = await harness.behavior.callRpc("missionSnapshot", null) as MissionSnapshot;
   assert.deepEqual([board.unavailable, board.summary.failed, board.summary.blocked], [["ready"], 1, 1]);
-  assert.deepEqual(await harness.behavior.callRpc("badge", {}), { count: 1 });
+  assert.deepEqual(await harness.behavior.callRpc("badge", {}), { count: 1, failed: false });
 });
 
 test("Kata found unavailable by Ready, read beside the board's list, never stops the list's next page", async t => {
@@ -458,39 +459,91 @@ test("Ready failing to connect even with the fallback never skips or fails the l
   assert.deepEqual([board.state, board.error], ["ok", null]);
 });
 
-test("the badge schedule reloads the board without the page and shares its reads", async t => {
+test("the refresh interval setting has a default and bounds", () => {
+  const { default: fallback, experimental_schema: schema } = settingsDescriptors.refreshSeconds;
+  assert.equal(parseConfig({}).refreshMs, 300_000);
+  assert.equal(parseConfig({ refreshSeconds: 30 }).refreshMs, 30_000);
+  assert.equal(fallback, 300);
+  assert.deepEqual([14, 15, 3600, 3601, 30.5].map(value => schema.safeParse(value).success), [false, true, true, false, false]);
+});
+
+test("a background refresh reads Kata every interval, drops one due while it runs, and logs each", async t => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
   const issues = [issueSchema.parse({ qualified_id: "acme#work", short_id: "work", labels: ["initiative"], metadata: { lane: "now" } })];
-  const list = t.mock.method(KataClient.prototype, "list", async () => ({ issues: [...issues], truncated: false }));
+  let gate: Promise<void> | null = null;
+  let down = true;
+  const list = t.mock.method(KataClient.prototype, "list", async () => {
+    await gate;
+    if (down) throw new KataError("daemon_unavailable", "no daemon");
+    return { issues: [...issues], truncated: false };
+  });
   t.mock.method(KataClient.prototype, "ready", async () => ({ issues: [], truncated: false }));
   // The longest cache must not hold the badge back.
   const { bb, harness } = createFakePluginHost({ pluginId: "mission-control", settings: {
-    laneKey: "lane", laneNowValue: "now", attentionKey: "attention", attentionValues: "needs-human", cacheSeconds: 3600,
+    laneKey: "lane", laneNowValue: "now", attentionKey: "attention", attentionValues: "needs-human", cacheSeconds: 3600, refreshSeconds: 30,
   } });
   t.after(() => harness.lifecycle.dispose());
   await plugin(bb);
-  assert.deepEqual(harness.inspection.registrations.schedules.map(({ name, cron }) => [name, cron]), [["refresh-badge", "*/5 * * * *"]]);
-  const tick = () => harness.behavior.runSchedule("refresh-badge");
+  const lines = () => harness.inspection.logEntries.map(entry => entry.message).filter(line => line.startsWith("mission-control refresh "));
+  const events = () => lines().map(line => /event=(\w+)/.exec(line)![1] + (/ result=\w+/.exec(line)?.[0] ?? ""));
+  const until = async (count: number) => { while (lines().length < count) await new Promise(resolve => setImmediate(resolve)); };
   const badge = () => harness.behavior.callRpc("badge", {});
 
   // Without the required settings, Kata is never read.
-  await tick();
-  assert.equal(list.mock.callCount(), 0);
+  harness.behavior.runService("refresh");
+  await until(2);
+  assert.deepEqual([events(), list.mock.callCount()], [["start", "finish result=setup"], 0]);
+
+  // Kata failing before any board was read leaves the count unknown, never 0.
   await harness.behavior.setSettings({ kataServer: "https://kata.example" });
+  assert.deepEqual(await badge(), { count: null, failed: false });
+  t.mock.timers.tick(30_000);
+  await until(4);
+  assert.equal(events().at(-1), "finish result=error");
+  assert.deepEqual(await badge(), { count: null, failed: true });
 
-  // A page's read is shared, whether running or just finished.
-  await Promise.all([harness.behavior.callRpc("missionSnapshot", null), tick()]);
-  await tick();
-  assert.equal(list.mock.callCount(), 1);
-  assert.deepEqual(await badge(), { count: 0 });
-
-  issues.push(issueSchema.parse({ qualified_id: "acme#ask", short_id: "ask", labels: ["decision"], metadata: { attention: "needs-human" } }));
-  const later = Date.now() + 5 * 60_000;
-  t.mock.method(Date, "now", () => later);
-  const seen = harness.inspection.experimental_rpcInvalidations.length;
-  await tick();
+  // A slow refresh, joined by a page's read, makes the next one due a logged drop.
+  down = false;
+  let release = () => {};
+  gate = new Promise(resolve => { release = resolve; });
+  t.mock.timers.tick(30_000);
+  const page = harness.behavior.callRpc("missionSnapshot", { refresh: false });
+  t.mock.timers.tick(30_000);
+  await until(6);
+  release();
+  await page;
+  await until(7);
+  assert.deepEqual(events().slice(4), ["start", "drop", "finish result=ok"]);
   assert.equal(list.mock.callCount(), 2);
+  const [start, drop, finish] = lines().slice(4);
+  const id = /id=([0-9a-f]{6}-3)$/.exec(start)![1];
+  assert.match(drop, new RegExp(`^mission-control refresh event=drop running_id=${id} running_ms=\\d+$`));
+  assert.match(finish, new RegExp(`^mission-control refresh event=finish id=${id} ms=\\d+ result=ok$`));
+  assert.deepEqual(await badge(), { count: 0, failed: false });
+
+  // The next one reads Kata again, although the board is still cached.
+  issues.push(issueSchema.parse({ qualified_id: "acme#ask", short_id: "ask", labels: ["decision"], metadata: { attention: "needs-human" } }));
+  const seen = harness.inspection.experimental_rpcInvalidations.length;
+  t.mock.timers.tick(30_000);
+  await until(9);
+  assert.equal(list.mock.callCount(), 3);
   assert.ok(harness.inspection.experimental_rpcInvalidations.slice(seen).some(tags => tags?.includes("badge")));
-  assert.deepEqual(await badge(), { count: 1 });
+  assert.deepEqual(await badge(), { count: 1, failed: false });
+
+  // A changed interval applies without a reload.
+  await harness.behavior.setSettings({ refreshSeconds: 60 });
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(30_000);
+  assert.equal(lines().length, 9);
+  gate = new Promise(() => {});
+  t.mock.timers.tick(30_000);
+  assert.equal(events().at(-1), "start");
+
+  // Unloading logs the running refresh as aborted and stops the timer.
+  await harness.lifecycle.dispose();
+  assert.equal(events().at(-1), "finish result=aborted");
+  t.mock.timers.tick(120_000);
+  assert.equal(lines().length, 11);
 });
 
 test("local gaps and incomplete Ready reads preserve newly raised and resolved alerts through reload", async t => {
@@ -531,7 +584,7 @@ test("local gaps and incomplete Ready reads preserve newly raised and resolved a
     const fallback = await refresh();
     assert.equal(fallback.state, "stale");
     assert.deepEqual([fallback.decisions.length, fallback.blocked.length], raised ? [1, 0] : [0, 0]);
-    assert.deepEqual(await harness.behavior.callRpc("badge", {}), { count: raised ? 1 : 0 });
+    assert.deepEqual(await harness.behavior.callRpc("badge", {}), { count: raised ? 1 : 0, failed: false });
   }
 });
 
