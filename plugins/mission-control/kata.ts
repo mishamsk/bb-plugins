@@ -1,3 +1,4 @@
+import { KataHttp } from "bb-kata-http/index.ts";
 import { z } from "zod";
 import type { KataErrorKind } from "./contract.ts";
 import { effectiveSecrets, ExecutableMissingError, holdsShortSecret, redact, redactEvery, resolveExecutable, runProcess } from "./exec.ts";
@@ -95,7 +96,7 @@ export function listArgs(filters: ListFilters, cursor: string | null = null): st
 }
 
 const DNS_FALLBACK = "netdns=go";
-/** Rows per list page. Each kata call costs a process and a connection, so pages are large. */
+/** Rows per list page, shared by both transports. */
 const PAGE_SIZE = 1000;
 /** Rows a list reads before it counts as cut off. */
 const MAX_ROWS = 10_000;
@@ -132,6 +133,7 @@ type Waiting = { alone: () => boolean; retry: boolean; start: (alone: boolean) =
  * after a connect timeout.
  */
 export class KataConnections {
+  readonly http = new KataHttp();
   private readonly fallbackKeys = new Set<string>();
   private readonly waiting: Waiting[] = [];
   private running = 0;
@@ -325,9 +327,21 @@ export class KataClient {
     if (!config.kata.server) throw new KataError("failed", "Set kataServer so kata talks to an explicit daemon.");
     const env = this.env(config, dnsFallback);
     const executable = resolveExecutable(config.kata.executable, [], env.PATH);
+    // Keep Go-specific options and retries on the CLI. If HTTP cannot handle
+    // this read, the CLI gets the time left in the same queue slot.
+    let timeoutMs = config.kata.timeoutMs;
+    if (!dnsFallback && !("GODEBUG" in config.kata.env) && !("KATA_HTTP_TIMEOUT" in config.kata.env)) {
+      const start = performance.now();
+      const value = await this.connections.http.read(args, {
+        executable, env, timeoutMs, signal, maxBytes: args[0] === "list" ? LIST_MAX_BYTES : 8 * 1024 * 1024,
+      });
+      if (value) return value;
+      timeoutMs -= Math.floor(performance.now() - start);
+      if (timeoutMs <= 0) throw new KataError("daemon_unavailable", `kata did not answer within ${Math.round(config.kata.timeoutMs / 1000)}s`);
+    }
     let result;
     try {
-      result = await runProcess(executable, args, { env, timeoutMs: config.kata.timeoutMs, signal, ...args[0] === "list" ? { maxBytes: LIST_MAX_BYTES } : {} });
+      result = await runProcess(executable, args, { env, timeoutMs, signal, ...args[0] === "list" ? { maxBytes: LIST_MAX_BYTES } : {} });
     } catch (error) {
       if (error instanceof ExecutableMissingError) {
         // The plugin's own message is never withheld; every secret in the path is redacted, however short.
@@ -429,7 +443,9 @@ export function kataFailure(code: number | null, output: string, shown: { comman
   const secrets = shown.secrets ?? [];
   const text = envelopeMessage ?? output;
   let message: string;
-  if (holdsShortSecret(text, secrets)) {
+  if (/\bauthorization\s*[:=]|\bbearer\s+\S/i.test(text)) {
+    message = `kata ${shown.command ?? "command"} failed (credential withheld)`;
+  } else if (holdsShortSecret(text, secrets)) {
     message = `kata ${shown.command ?? "command"} failed${connectTimeout ? " (timed out while connecting)" : ""}; its diagnostic was withheld because it may contain a credential too short to redact`;
   } else {
     const clean = redact(text, secrets);

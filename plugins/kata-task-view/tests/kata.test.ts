@@ -1,6 +1,10 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { gzipSync } from "node:zlib";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -127,6 +131,7 @@ test("the plugin's own errors are never withheld, but every configured secret in
 });
 
 test("kata diagnostics from a write never keep any part of an inherited token", async () => {
+  assert.equal(kataFailure(1, "Authorization: Bearer fictional").message, "kata command failed (credential withheld)");
   const token = "inherited-token-0123456789";
   process.env.KATA_AUTH_TOKEN = token;
   try {
@@ -198,4 +203,50 @@ test("while Kata stays unreachable a client retries once", async t => {
   const signal = new AbortController().signal;
   await Promise.all([client.list({ project: "acme" }, signal).catch(() => null), client.list({ project: "tools" }, signal).catch(() => null)]);
   assert.equal(attempts, 3);
+});
+
+test("HTTP reuses the socket across pages, resolves the project and checks the schema before each read", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "kata-http-"));
+  const executable = join(dir, "kata");
+  symlinkSync(fakeKata, executable);
+  const connections = new KataConnections();
+  const requests: string[] = [];
+  let sockets = 0, version = "0.130.0";
+  const server = createServer((req, res) => {
+    requests.push(req.url!);
+    const url = new URL(req.url!, "http://localhost");
+    if (req.headers.authorization !== "Bearer test-override") return res.writeHead(401).end();
+    if (url.pathname === "/api/v1/health") return res.end(JSON.stringify({ ok: true, api_schema_version: version }));
+    if (url.pathname === "/api/v1/projects/resolve") return res.end('{"project":{"id":17}}');
+    const more = !url.searchParams.has("cursor");
+    const short_id = more ? "one" : "two";
+    res.setHeader("content-encoding", "gzip");
+    res.end(gzipSync(JSON.stringify({ issues: [{ short_id, qualified_id: "tools#" + short_id }], next_cursor: more ? "a+b=" : null })));
+  });
+  server.on("connection", () => sockets++);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { connections.http.close(); server.close(); rmSync(dir, { recursive: true }); });
+  const config = settings({ KATA_AUTH_TOKEN: "test-override", KATA_AUTOSTART: "" });
+  config.kata = { ...config.kata, executable, authToken: "test-default", server: "127.0.0.1:" + (server.address() as AddressInfo).port };
+  const list = () => new KataClient(config, connections).list({ project: "tools", status: "all", labels: ["decision"], maxRows: 1001 });
+  assert.deepEqual((await list()).issues.map(issue => issue.short_id), ["one", "two"]);
+  assert.deepEqual(requests, [
+    "/api/v1/health", "/api/v1/projects/resolve?name=tools",
+    "/api/v1/projects/17/issues?status=&label=decision&sort=created&limit=1000",
+    "/api/v1/health", "/api/v1/projects/resolve?name=tools",
+    "/api/v1/projects/17/issues?status=&label=decision&sort=created&limit=1&cursor=a%2Bb%3D",
+  ]);
+  assert.equal(sockets, 1);
+  version = "0.1.0";
+  // The fixture CLI rejects any server except its own. A failed fallback
+  // belongs to this read and cannot prevent the next client trying HTTP.
+  await assert.rejects(list(), /no explicit daemon/);
+  assert.equal(requests.length, 7);
+  version = "0.130.0";
+  assert.equal((await list()).issues.length, 2);
+  config.kata.env.KATA_AUTH_TOKEN = "";
+  config.kata.env.KATA_AUTH_TOKEN_FILE = join(dir, "credential");
+  await assert.rejects(list(), /no explicit daemon/);
+  assert.equal(requests.length, 13, "the CLI alone handles file credentials");
 });

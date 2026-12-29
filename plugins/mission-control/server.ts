@@ -557,6 +557,7 @@ export default async function plugin(bb: BbPluginApi) {
   settings.onChange(async () => {
     settingsGeneration++;
     generationAbort.abort(new Superseded());
+    kataConnections.http.close();
     generationAbort = new AbortController();
     snapshots.clear();
     prs?.dispose();
@@ -575,6 +576,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.onDispose(async () => {
     lifetime.abort();
+    kataConnections.http.close();
     snapshots.dispose();
     prs?.dispose();
     usage.dispose();

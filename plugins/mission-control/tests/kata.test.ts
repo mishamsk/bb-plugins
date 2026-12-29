@@ -1,6 +1,8 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +13,7 @@ const fakeKata = fileURLToPath(new URL("./fixtures/fake-kata.mjs", import.meta.u
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 test("kata diagnostics never keep any part of an inherited token", async () => {
+  assert.equal(kataFailure(1, "Authorization: Bearer fictional").message, "kata command failed (credential withheld)");
   const token = "inherited-token-0123456789";
   process.env.KATA_AUTH_TOKEN = token;
   try {
@@ -141,4 +144,29 @@ test("while Kata stays unreachable a client retries once", async t => {
   const signal = new AbortController().signal;
   await Promise.all([client.list({ all: true, meta: ["work.pr_url"] }, signal).catch(() => null), client.list({ all: true, meta: ["pr.urls"] }, signal).catch(() => null)]);
   assert.equal(attempts, 3);
+});
+
+test("Ready and filtered PR reads use the configured Unix socket and request credentials", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "mc-http-"));
+  const executable = join(dir, "kata");
+  symlinkSync(fakeKata, executable);
+  const socket = join(dir, "api.sock");
+  const connections = new KataConnections();
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    if (req.url === "/api/v1/health") return res.end('{"ok":true,"api_schema_version":"0.130.0"}');
+    requests.push(req.url!);
+    const short_id = req.headers.authorization === "Bearer fictional" ? "one" : "two";
+    res.end(JSON.stringify({ issues: [{ short_id, qualified_id: "tools#" + short_id }] }));
+  });
+  server.listen(socket);
+  await once(server, "listening");
+  t.after(() => { connections.http.close(); server.close(); rmSync(dir, { recursive: true }); });
+  const client = (kataAuthToken: string) => new KataClient(parseConfig({
+    kataExecutable: executable, kataServer: "unix://" + socket, kataAuthToken, kataEnv: "KATA_AUTOSTART=",
+  }), connections);
+  assert.equal((await client("fictional").ready()).issues[0].short_id, "one");
+  const list = await client("replacement").list({ all: true, status: "all", noLabels: ["skip", "idea"], meta: ["pr.urls"] });
+  assert.equal(list.issues[0].short_id, "two");
+  assert.deepEqual(requests, ["/api/v1/ready", "/api/v1/issues?status=&exclude_label=skip&exclude_label=idea&meta=pr.urls&sort=created&limit=1000"]);
 });

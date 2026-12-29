@@ -41,7 +41,7 @@ Each widget loads on its own, so a slow Kata or Rex call never holds up the
 rest. The refresh button in the header reloads everything; each disk card also
 has its own refresh.
 
-Mission control reads Kata through `kata list` and `kata ready`.
+Mission control reads the equivalent of `kata list` and `kata ready`.
 All reviews and replies happen in Tasks.
 `kataAuthToken`, `kataEnv` and `rexEnv` are secret settings. They stay on
 the bb server, and their values are removed from any error text the page shows
@@ -230,7 +230,7 @@ to match Tasks and your ticket metadata.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `kataExecutable` | `kata` | Path to kata. The bb server's PATH may not include your version manager, so an absolute path is safest. |
-| `kataServer` | | Kata daemon address, set as `KATA_SERVER`: an `https://` URL, or `unix:///absolute/path` for a local daemon's socket. Required. |
+| `kataServer` | | Kata daemon address, set as `KATA_SERVER`: an `https://` URL, `host:port`, or `unix:///absolute/path` for a local daemon's socket. Required. |
 | `kataAuthToken` | | Secret. Sets `KATA_AUTH_TOKEN` when set. |
 | `kataEnv` | | Secret. Extra `KEY=VALUE` entries for kata, separated by `;`. |
 | `kataTimeoutSeconds` | 20 | Time limit for each kata call (5–120). |
@@ -278,6 +278,26 @@ bb plugin config $P set diskMachines '[{"label":"Laptop","rexHost":"<rex-host>"}
 
 ### Kata connection
 
+Mission control reads lists and Ready directly from Kata, including the
+lists that supply pull request links. The server reuses one HTTP/2
+connection per HTTPS origin when available. HTTP/1.1 uses a keep-alive pool with up to four sockets. Node
+uses the system resolver. A settings change or plugin unload closes the pool.
+
+Direct reads support HTTPS, loopback HTTP (including `host:port`) and Unix
+sockets. Each read checks `/api/v1/health` for schema `0.130.0` (Kata
+0.27.0) before sending queries. The bearer token comes from the same
+environment as the CLI. A `KATA_AUTH_TOKEN` in `kataEnv` overrides
+`kataAuthToken`, which overrides the inherited token.
+
+Keep the CLI installed. It handles other schemas and endpoints, custom
+executable names, token files (including `KATA_AUTH_TOKEN_FILE`), credentials
+from Kata configuration, HTTPS proxy or certificate settings and overrides
+for `GODEBUG` or `KATA_HTTP_TIMEOUT` in `kataEnv`. This preserves Kata's
+credential checks and file rotation. If a direct request fails, the CLI
+handles that read within the remaining time budget.
+HTTP diagnostics and response headers stay out of logs and errors.
+The next read checks the server again.
+
 kata has no option to stop it from starting a daemon: with no explicit target it
 falls back to an active or local daemon and may start or replace one. An
 explicit `KATA_SERVER` is never replaced, so the plugin requires `kataServer`
@@ -291,11 +311,11 @@ calls time out while connecting; so does the retry after a connect timeout,
 ahead of calls not yet started. Ready failing never stops the list. Once a call
 finds Kata unavailable, the rest of that
 read stops waiting for it and those parts show as unavailable; a whole read
-also stops after three kata time limits (at least 30 seconds). Each call runs kata with the environment above. `KATA_HTTP_TIMEOUT` is set under
+also stops after three kata time limits (at least 30 seconds). CLI calls use the environment above. `KATA_HTTP_TIMEOUT` is set under
 the call's time limit (at most 5 seconds, kata's default) unless `kataEnv` sets
-it. When kata fails with "timed out
+it. When the CLI fails with "timed out
 while connecting", the call is retried once with `GODEBUG=netdns=go`, which
-makes Go resolve names itself; the fallback is kept for that connection until
+makes Go resolve names itself. The fallback is kept for that connection until
 the plugin reloads, and a later connect timeout is retried once after a short
 pause. A `GODEBUG` in `kataEnv` always wins. The resolver is not forced by
 default because it bypasses macOS split DNS.

@@ -1,0 +1,8 @@
+{
+  "name": "bb-kata-http",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Keep-alive transport for Kata reads in Tasks and Mission control.",
+  "license": "MIT"
+}

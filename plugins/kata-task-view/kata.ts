@@ -1,6 +1,7 @@
 // The connection, queue, retry and error handling are copied from mission-control@c265041
 // (kata.ts). Keep fixes to them in sync with that copy. The command allowlist and the write
 // builders are this plugin's own.
+import { KataHttp } from "bb-kata-http/index.ts";
 import { z } from "zod";
 import { ANSWER_KEY } from "bb-initiative-rollup/index.ts";
 import type { KataErrorKind } from "./contract.ts";
@@ -410,7 +411,7 @@ export function revisionOf(raw: unknown): number | null {
 const DNS_FALLBACK = "netdns=go";
 /** kata variables that name an actor, author or session (from kata 0.24). */
 const INHERITED_IDENTITY = ["KATA_ACTOR", "KATA_AUTHOR", "KATA_TEAMMATE", "KATA_MCP_ACTOR", "KATA_ALIAS_IDENTITY", "KATA_INBOX_USER", "KATA_SESSION_ID", "KATA_TRANSCRIPT_AGENT", "KATA_TRANSCRIPT_SESSION_ID"];
-/** Rows per list page. Each kata call costs a process and a connection, so pages are large. */
+/** Rows per list page, shared by both transports. */
 const PAGE_SIZE = 1000;
 /** A list's row cap when the caller sets none. */
 const MAX_ROWS = 10_000;
@@ -447,6 +448,7 @@ type Waiting = { alone: () => boolean; retry: boolean; start: (alone: boolean) =
  * retry after a connect timeout.
  */
 export class KataConnections {
+  readonly http = new KataHttp();
   private readonly fallbackKeys = new Set<string>();
   private readonly waiting: Waiting[] = [];
   private running = 0;
@@ -758,6 +760,18 @@ export class KataClient {
     await this.beforeLaunch?.();
     const env = this.env(config, dnsFallback);
     const executable = resolveExecutable(config.kata.executable, [], env.PATH);
+    // Keep Go-specific options and retries on the CLI. If HTTP cannot handle
+    // this read, the CLI gets the time left in the same queue slot.
+    let timeoutMs = config.kata.timeoutMs;
+    if (!dnsFallback && !("GODEBUG" in config.kata.env) && !("KATA_HTTP_TIMEOUT" in config.kata.env) && !this.beforeLaunch && !isWrite(args)) {
+      const start = performance.now();
+      const value = await this.connections.http.read(args, {
+        executable, env, timeoutMs, signal, maxBytes: args[0] === "list" ? LIST_MAX_BYTES : 8 * 1024 * 1024,
+      });
+      if (value) return value;
+      timeoutMs -= Math.floor(performance.now() - start);
+      if (timeoutMs <= 0) throw new KataError("daemon_unavailable", `kata did not answer within ${Math.round(config.kata.timeoutMs / 1000)}s`);
+    }
     if (isWrite(args)) {
       // kata reads its credentials on every run (KATA_AUTH_TOKEN_FILE may change under it), so
       // right before each write, with the same environment, Kata must confirm who it would
@@ -768,7 +782,7 @@ export class KataClient {
     }
     let result;
     try {
-      result = await runProcess(executable, args, { env, timeoutMs: config.kata.timeoutMs, signal, ...args[0] === "list" ? { maxBytes: LIST_MAX_BYTES } : {} });
+      result = await runProcess(executable, args, { env, timeoutMs, signal, ...args[0] === "list" ? { maxBytes: LIST_MAX_BYTES } : {} });
     } catch (error) {
       if (error instanceof ExecutableMissingError) {
         // The plugin's own message is never withheld; every secret in the path is redacted, however short.
@@ -873,7 +887,9 @@ export function kataFailure(code: number | null, output: string, shown: { comman
   const secrets = shown.secrets ?? [];
   const text = envelopeMessage ?? output;
   let message: string;
-  if (holdsShortSecret(text, secrets)) {
+  if (/\bauthorization\s*[:=]|\bbearer\s+\S/i.test(text)) {
+    message = `kata ${shown.command ?? "command"} failed (credential withheld)`;
+  } else if (holdsShortSecret(text, secrets)) {
     const phrases = [connect === "timeout" ? "timed out while connecting" : connect === "refused" ? "connection refused" : null, maybeSent ? "mutation result may be unknown" : null].filter(Boolean);
     message = `kata ${shown.command ?? "command"} failed${phrases.length ? ` (${phrases.join("; ")})` : ""}; its diagnostic was withheld because it may contain a credential too short to redact`;
   } else {

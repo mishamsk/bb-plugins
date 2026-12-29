@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.17.0
+
+- Tasks reuses one HTTP/2 connection for Kata reads on supported servers. HTTP/1.1 connections stay open too. The CLI still handles writes, identity checks and reads that need its connection or credential handling.
+
 ## 0.16.1
 
 - Tabs load faster. Up to four Kata reads now run at once (a tab's parts, each project of All tasks and Recent with its close log right after its list, and Recent's missed items), and lists are read 1,000 rows a page instead of 200. Measured in bb with an empty cache: Recent 3.2 s → 1.0 s, All tasks 2.3 s → 0.7 s, Decisions 0.6 s → 0.3 s; In progress is one Kata read either way. What each tab shows is unchanged. With the DNS fallback, or a `GODEBUG` in `kataEnv`, Kata calls still run one at a time, and writes always do.

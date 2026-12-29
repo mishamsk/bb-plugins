@@ -491,7 +491,7 @@ shows a setup card; Decisions shows its own until its settings are set.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `kataExecutable` | `kata` | Path to kata. The bb server's PATH may not include your version manager, so an absolute path is safest. |
-| `kataServer` | | Kata daemon address, set as `KATA_SERVER`: an `https://` URL, or `unix:///absolute/path` for a local daemon's socket. Required. |
+| `kataServer` | | Kata daemon address, set as `KATA_SERVER`: an `https://` URL, `host:port`, or `unix:///absolute/path` for a local daemon's socket. Required. |
 | `kataAuthToken` | | Secret. Sets `KATA_AUTH_TOKEN` when set. |
 | `kataEnv` | | Secret. Extra `KEY=VALUE` entries for kata, separated by `;`. |
 | `kataTimeoutSeconds` | 20 | Time limit for each kata call (5–120). |
@@ -562,6 +562,28 @@ bb plugin config kata-task-view set threadKataAuthor true
 
 ### Kata connection
 
+Tasks reads lists, Ready, projects, close logs, issue details and activity
+directly from Kata. Status, write preflights and writes still use the CLI
+so actor and teammate attribution, idempotency and revision checks stay
+together. The server reuses one HTTP/2 connection per HTTPS origin when
+available. HTTP/1.1 uses a keep-alive pool with up to four sockets. Node
+uses the system resolver. A settings change or plugin unload closes the pool.
+
+Direct reads support HTTPS, loopback HTTP (including `host:port`) and Unix
+sockets. Each read checks `/api/v1/health` for schema `0.130.0` (Kata
+0.27.0) before sending queries. The bearer token comes from the same
+environment as the CLI. A `KATA_AUTH_TOKEN` in `kataEnv` overrides
+`kataAuthToken`, which overrides the inherited token.
+
+Keep the CLI installed. It handles other schemas and endpoints, custom
+executable names, token files (including `KATA_AUTH_TOKEN_FILE`), credentials
+from Kata configuration, HTTPS proxy or certificate settings and overrides
+for `GODEBUG` or `KATA_HTTP_TIMEOUT` in `kataEnv`. This preserves Kata's
+credential checks and file rotation. If a direct request fails, the CLI
+handles that read within the remaining time budget.
+HTTP diagnostics and response headers stay out of logs and errors.
+The next read checks the server again.
+
 The connection follows the same rules as Mission control. kata has no option
 to stop it from starting a daemon, so the plugin requires `kataServer`, always
 sets it as `KATA_SERVER` (over `kataEnv` too) and drops `KATA_DAEMON`. For a
@@ -576,7 +598,7 @@ connect timeout always run alone, the retry ahead of reads not yet started.
 Once a call finds Kata unavailable, the rest of that part of the read stops
 waiting for it. As the parts share the queue, a read stops after three kata
 time limits (at least 30 seconds) for each part of the tab. `KATA_HTTP_TIMEOUT` is set under the call's time
-limit unless `kataEnv` sets it. When kata fails with "timed out while
+limit unless `kataEnv` sets it. When the CLI fails with "timed out while
 connecting", the call is retried once with `GODEBUG=netdns=go`, and that
 fallback is kept for the connection until the plugin reloads; a `GODEBUG` in
 `kataEnv` always wins. The retry is safe for writes: kata had not reached the

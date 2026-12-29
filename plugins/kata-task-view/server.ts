@@ -1161,6 +1161,7 @@ export default async function plugin(bb: BbPluginApi) {
   settings.onChange(async () => {
     settingsGeneration++;
     generationAbort.abort(new Superseded());
+    kataConnections.http.close();
     generationAbort = new AbortController();
     for (const set of datasets) set.clear();
     for (const loader of details.values()) loader.clear();
@@ -1180,6 +1181,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.onDispose(() => {
     lifetime.abort();
+    kataConnections.http.close();
     for (const set of datasets) set.dispose();
     for (const loader of details.values()) loader.dispose();
   });
