@@ -2,7 +2,7 @@
 
 ## 0.18.1
 
-- The board loads faster: its Kata list is read 1,000 rows a page instead of 200, and Ready is read beside it instead of after it (also when no lane is in Now, where it goes unused). Up to four Kata calls run at once, such as the two pull request link lists. Measured in bb with an empty cache: 1.45 s → 0.78 s. What the board and badge show is unchanged, except that a list now counts as cut off past 10,000 rows rather than 10,200. With the DNS fallback, or a `GODEBUG` in `kataEnv`, Kata calls still run one at a time.
+- The board loads faster: its Kata list is read 1,000 rows a page instead of 200, and Ready is read beside it instead of after it (also when no lane is in Now, where it goes unused). Up to four Kata calls run at once, such as the two pull request link lists. Measured in bb with an empty cache: 1.45 s → 0.77 s. What the board and badge show is unchanged, except that a list now counts as cut off past 10,000 rows rather than 10,200. With the DNS fallback, or a `GODEBUG` in `kataEnv`, Kata calls still run one at a time.
 
 ## 0.18.0
 
