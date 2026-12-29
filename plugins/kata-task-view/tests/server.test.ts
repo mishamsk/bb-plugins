@@ -1018,3 +1018,37 @@ test("an older read that fails after a newer refresh never turns the cached view
   const cached = await view("ready");
   assert.deepEqual([refreshed.state, cached.state, cached.items.map(item => item.ref)], ["ok", "ok", ["demo#abc"]]);
 });
+
+test("a status read started before a refresh never replaces the refreshed writer", async t => {
+  // The first status read reports the token's former actor 75 ms late; every later one reports the current one.
+  type Attempt = (config: unknown, args: string[], fallback: boolean, signal?: AbortSignal) => Promise<unknown>;
+  const proto = KataClient.prototype as unknown as { attempt: Attempt };
+  const original = proto.attempt;
+  let statusReads = 0;
+  t.mock.method(proto, "attempt", async function (this: unknown, config: unknown, args: string[], fallback: boolean, signal?: AbortSignal) {
+    if (args[0] !== "status") return original.call(this, config, args, fallback, signal);
+    if (statusReads++ === 0) {
+      await delay(75);
+      return { actor: "former", actor_source: "daemon" };
+    }
+    return { actor: "current", actor_source: "daemon" };
+  });
+  const dir = mkdtempSync(join(tmpdir(), "kata-task-view-"));
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "kata-task-view",
+    settings: {
+      kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", kataEnv: `FAKE_KATA_STATE=${join(dir, "state.json")}`,
+      attentionKey: "attention", attentionValues: "needs-human,stuck", attentionMessageKey: "attention_msg", writeActor: "current",
+    },
+    sdk: { threads: { list: async () => [] } },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const detail = (refresh = false) => harness.behavior.callRpc("detail", { ref: "acme#a1", refresh }) as Promise<TaskDetail>;
+  const first = detail();
+  await delay(20);
+  const refreshed = await detail(true);
+  await first;
+  const revisit = await detail();
+  assert.deepEqual([refreshed.writer?.actor, revisit.writer?.actor, revisit.writesOff], ["current", "current", null]);
+});

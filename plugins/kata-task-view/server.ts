@@ -163,8 +163,13 @@ export default async function plugin(bb: BbPluginApi) {
    * The token's identity as Kata last reported it, for display (null: the token has none, so Kata
    * records `--as`). Kept for one cache period under one scope, asked again on a refresh, and
    * forgotten when a write is recorded as someone else. Each write launch checks it again itself.
+   * Status reads run in parallel, so a read never replaces what a read started after it kept, nor
+   * keeps anything once it was forgotten after the read started.
    */
   let identity: { scope: string; tokenActor: string | null; at: number } | null = null;
+  /** Status reads started so far, and the start number of the newest one `identity` may hold or held. */
+  let identityStarted = 0, identityWritten = 0;
+  const forgetIdentity = () => { identity = null; identityWritten = identityStarted; };
   type WriterState = Pick<TaskDetail, "writer" | "writesOff">;
   /**
    * Who a write would be recorded as, and on what. Writes post as `writeActor`. When the Kata
@@ -178,10 +183,14 @@ export default async function plugin(bb: BbPluginApi) {
     let tokenActor: string | null;
     if (!refresh && identity?.scope === nonce && Date.now() - identity.at < config.cacheMs) tokenActor = identity.tokenActor;
     else {
+      const order = ++identityStarted;
       try { tokenActor = await kata.tokenActor(ref, signal); } catch (error) {
         return { writer: null, writesOff: `Writes are off: Kata did not say which actor they would be recorded as (${failureOf(error).message}).` };
       }
-      identity = { scope: nonce, tokenActor, at: Date.now() };
+      if (order > identityWritten) {
+        identityWritten = order;
+        identity = { scope: nonce, tokenActor, at: Date.now() };
+      }
     }
     if (tokenActor !== null && tokenActor !== config.writeActor) {
       return { writer: null, writesOff: `Writes are off: writeActor is ${config.writeActor}, but Kata records writes with this token as ${tokenActor}. Set writeActor to ${tokenActor}, or use a token for ${config.writeActor}.` };
@@ -831,7 +840,7 @@ export default async function plugin(bb: BbPluginApi) {
     const live = state.writer;
     if (!live || request.scope !== live.scope || request.actor !== live.actor || request.attentionKey !== live.attentionKey) {
       // The page reads the item and asks the token's identity again, so it picks up the live writer.
-      identity = null;
+      forgetIdentity();
       details.get(ref)?.clear();
       invalidate([detailTag(ref)]);
       const message = state.writesOff ? `Nothing was written. ${state.writesOff}`
@@ -866,7 +875,7 @@ export default async function plugin(bb: BbPluginApi) {
     const stop = (step: Step, error: unknown, hint = ""): WriteResult => {
       const failure = failureOf(error);
       // Kata would have recorded the step as someone else: the page asks the identity again.
-      if (error instanceof KataError && error.code === ACTOR_MISMATCH) identity = null;
+      if (error instanceof KataError && error.code === ACTOR_MISMATCH) forgetIdentity();
       log(step, isIdempotencyMismatch(error) ? "idempotency mismatch" : failure.kind);
       // Kata already holds a different comment under this key: an earlier send under the same
       // request was posted, with other text. This send posted nothing.
@@ -890,7 +899,7 @@ export default async function plugin(bb: BbPluginApi) {
     const otherActor = (step: Step, actor: string | null): WriteResult | null => {
       if (step === "comment") recordedAs = actor;
       if (actor === null || actor === request.actor) return null;
-      identity = null;
+      forgetIdentity();
       log(step, "recorded as another actor");
       const rest = planned.slice(planned.indexOf(step) + 1);
       const parts = [...done.map(each => each === step ? `${DONE[each]} as ${actor}, not as ${request.actor} as shown` : DONE[each]), ...rest.map(each => NOT_DONE[each])];
