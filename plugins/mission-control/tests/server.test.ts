@@ -9,7 +9,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import type { DiskUsage, MissionSnapshot, ProviderUsage } from "../contract.ts";
 import plugin from "../server.ts";
 import { records, expected, rules } from "bb-initiative-rollup/fixtures/four-deliveries.ts";
-import { issueSchema, KataClient } from "../kata.ts";
+import { issueSchema, KataClient, KataError } from "../kata.ts";
 
 const fixtures = fileURLToPath(new URL("./fixtures/", import.meta.url));
 const logLines = (path: string) => readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line));
@@ -439,6 +439,25 @@ test("Kata found unavailable by Ready, read beside the board's list, never stops
   assert.deepEqual([board.state, board.truncated, board.now.map(item => item.ref).sort(), board.unavailable.includes("ready")], ["ok", false, ["acme#alpha", "acme#beta"], true]);
 });
 
+test("Ready failing to connect even with the fallback never skips or fails the list's retry", async t => {
+  // Ready never connects; the list times out once, then reads with the DNS fallback.
+  const timedOut = () => new KataError("daemon_unavailable", "kata timed out while connecting", true);
+  t.mock.method(KataClient.prototype as unknown as { attempt: (config: unknown, args: string[], fallback: boolean) => Promise<unknown> }, "attempt",
+    async (_config: unknown, args: string[], fallback: boolean) => {
+      if (args[0] === "ready") throw timedOut();
+      if (!fallback) { await new Promise(resolve => setTimeout(resolve, 15)); throw timedOut(); }
+      return { kata_api_version: 1, issues: [], complete: true };
+    });
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "mission-control",
+    settings: { kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", laneKey: "lane", laneNowValue: "now" },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const board = await harness.behavior.callRpc("missionSnapshot", null) as MissionSnapshot;
+  assert.deepEqual([board.state, board.error], ["ok", null]);
+});
+
 test("the badge schedule reloads the board without the page and shares its reads", async t => {
   const issues = [issueSchema.parse({ qualified_id: "acme#work", short_id: "work", labels: ["initiative"], metadata: { lane: "now" } })];
   const list = t.mock.method(KataClient.prototype, "list", async () => ({ issues: [...issues], truncated: false }));
@@ -611,4 +630,24 @@ test("independent Now leads and delivery owners count once regardless of parenta
   assert.deepEqual(waiting.inactive.map(item => item.threadId), ["owner"]);
   issues.find(issue => issue.qualified_id === "tools#build")!.blocked_by = [{ qualified_id: "tools#docs", status: "open" }];
   assert.deepEqual((await refresh()).inactive, []);
+});
+
+test("a Kata that never connects costs the list's retry alone: Ready's retry gives up with it", async t => {
+  let retries = 0;
+  t.mock.method(KataClient.prototype as unknown as { attempt: (config: unknown, args: string[], fallback: boolean) => Promise<unknown> }, "attempt",
+    async (_config: unknown, _args: string[], fallback: boolean) => {
+      if (fallback) retries += 1;
+      await new Promise(resolve => setTimeout(resolve, 5));
+      throw new KataError("daemon_unavailable", "kata timed out while connecting", true);
+    });
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "mission-control",
+    settings: { kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", laneKey: "lane", laneNowValue: "now" },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const board = await harness.behavior.callRpc("missionSnapshot", null) as MissionSnapshot;
+  // Ready's retry gives up on its own, so wait for it before counting.
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual([board.state, retries], ["error", 1]);
 });

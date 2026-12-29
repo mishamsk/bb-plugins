@@ -11,6 +11,7 @@ import type { TaskDetail, TaskView, ThreadInitiative, WriteResult } from "../con
 import { outcomeMessage } from "bb-kata-decision-card/outcome.ts";
 import { answerInputOf, replyMode } from "bb-kata-decision-card/store.ts";
 import plugin, { timing } from "../server.ts";
+import { KataClient, KataError } from "../kata.ts";
 import { currentDetail, currentView, currentWriteResult } from "../ui/current.ts";
 
 const fixtures = fileURLToPath(new URL("./fixtures/", import.meta.url));
@@ -884,4 +885,42 @@ test("a view's parts load together, each with the deadline of them all", async t
   assert.equal(decisions.state, "ok");
   // Three parts (open cards, the open list, closed cards), each with three kata time limits (60 s) per part.
   assert.deepEqual([...new Set(limits)], [180_000]);
+});
+
+test("an optional part failing to connect even with the fallback never skips or fails the main part's retry", async t => {
+  // Ready never connects; every other read times out once, then reads with the DNS fallback.
+  const timedOut = () => new KataError("daemon_unavailable", "kata timed out while connecting", 7, "daemon_unavailable", { connect: "timeout", structured: true });
+  t.mock.method(KataClient.prototype as unknown as { attempt: (config: unknown, args: string[], fallback: boolean) => Promise<unknown> }, "attempt",
+    async (_config: unknown, args: string[], fallback: boolean) => {
+      if (args[0] === "ready") throw timedOut();
+      if (!fallback) { await delay(15); throw timedOut(); }
+      return args[0] === "projects" ? { kata_api_version: 1, projects: [{ id: 1, name: "acme" }] } : { kata_api_version: 1, issues: [], complete: true };
+    });
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "kata-task-view",
+    settings: { kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example" },
+    sdk: { threads: { list: async () => [] } },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const all = await harness.behavior.callRpc("view", { tab: "all", filters: { state: "ready" } }) as TaskView;
+  assert.deepEqual([all.state, all.error, all.unavailable], ["ok", null, ["ready"]]);
+});
+
+test("a Kata that never connects costs the main part's retry alone: the optional parts' retries give up with it", async t => {
+  let retries = 0;
+  t.mock.method(KataClient.prototype as unknown as { attempt: (config: unknown, args: string[], fallback: boolean) => Promise<unknown> }, "attempt",
+    async (_config: unknown, _args: string[], fallback: boolean) => {
+      if (fallback) retries += 1;
+      await delay(5);
+      throw new KataError("daemon_unavailable", "kata timed out while connecting", 7, "daemon_unavailable", { connect: "timeout", structured: true });
+    });
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "kata-task-view",
+    settings: { kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", attentionKey: "attention" },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  const decisions = await harness.behavior.callRpc("view", { tab: "decisions" }) as TaskView;
+  assert.deepEqual([decisions.state, retries], ["error", 1]);
 });

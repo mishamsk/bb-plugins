@@ -494,9 +494,12 @@ export default async function plugin(bb: BbPluginApi) {
       // The tab's own data first; the rest of what it shows after.
       const needs: { part: UnavailablePart; load: () => Promise<Loaded<unknown>> }[] = [];
       // Each part reads with its own kata client, so Kata found unavailable by one (such as the
-      // extra closed decision cards) never stops another's reads.
-      const want = (part: UnavailablePart, set: { get: (run: Run, force: boolean) => Promise<Loaded<unknown>> }) =>
-        needs.push({ part, load: () => set.get({ ...run, kata: new KataClient(run.config, kataConnections), parts: needs.length }, refresh) });
+      // extra closed decision cards) never stops another's reads; the parts after the first are
+      // optional, so their connect retries never stop the first part's either.
+      const want = (part: UnavailablePart, set: { get: (run: Run, force: boolean) => Promise<Loaded<unknown>> }) => {
+        const optional = needs.length > 0;
+        needs.push({ part, load: () => set.get({ ...run, kata: new KataClient(run.config, kataConnections, { optional }), parts: needs.length }, refresh) });
+      };
       if (tab === "ready") { want("ready", ready); want("open", open); }
       if (tab === "in-progress" || tab === "blocked") want("open", open);
       if (tab === "initiatives") want("initiatives", work);
