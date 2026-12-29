@@ -632,22 +632,3 @@ test("independent Now leads and delivery owners count once regardless of parenta
   assert.deepEqual((await refresh()).inactive, []);
 });
 
-test("a Kata that never connects costs the list's retry alone: Ready's retry gives up with it", async t => {
-  let retries = 0;
-  t.mock.method(KataClient.prototype as unknown as { attempt: (config: unknown, args: string[], fallback: boolean) => Promise<unknown> }, "attempt",
-    async (_config: unknown, _args: string[], fallback: boolean) => {
-      if (fallback) retries += 1;
-      await new Promise(resolve => setTimeout(resolve, 5));
-      throw new KataError("daemon_unavailable", "kata timed out while connecting", true);
-    });
-  const { bb, harness } = createFakePluginHost({
-    pluginId: "mission-control",
-    settings: { kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", laneKey: "lane", laneNowValue: "now" },
-  });
-  t.after(() => harness.lifecycle.dispose());
-  await plugin(bb);
-  const board = await harness.behavior.callRpc("missionSnapshot", null) as MissionSnapshot;
-  // Ready's retry gives up on its own, so wait for it before counting.
-  await new Promise(resolve => setTimeout(resolve, 50));
-  assert.deepEqual([board.state, retries], ["error", 1]);
-});

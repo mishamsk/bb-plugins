@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -907,24 +907,6 @@ test("an optional part failing to connect even with the fallback never skips or 
   assert.deepEqual([all.state, all.error, all.unavailable], ["ok", null, ["ready"]]);
 });
 
-test("a Kata that never connects costs the main part's retry alone: the optional parts' retries give up with it", async t => {
-  let retries = 0;
-  t.mock.method(KataClient.prototype as unknown as { attempt: (config: unknown, args: string[], fallback: boolean) => Promise<unknown> }, "attempt",
-    async (_config: unknown, _args: string[], fallback: boolean) => {
-      if (fallback) retries += 1;
-      await delay(5);
-      throw new KataError("daemon_unavailable", "kata timed out while connecting", 7, "daemon_unavailable", { connect: "timeout", structured: true });
-    });
-  const { bb, harness } = createFakePluginHost({
-    pluginId: "kata-task-view",
-    settings: { kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", attentionKey: "attention" },
-  });
-  t.after(() => harness.lifecycle.dispose());
-  await plugin(bb);
-  const decisions = await harness.behavior.callRpc("view", { tab: "decisions" }) as TaskView;
-  assert.deepEqual([decisions.state, retries], ["error", 1]);
-});
-
 test("one view finding Kata unavailable never changes another view's reads", async t => {
   const demo = { qualified_id: "demo#abc", short_id: "abc", uid: "uid-abc", project_name: "demo", title: "Demo task", status: "open", labels: [], metadata: {} };
   // In progress's open list finds Kata unavailable after 30 ms; every other read succeeds.
@@ -956,9 +938,9 @@ test("one view finding Kata unavailable never changes another view's reads", asy
   assert.deepEqual([all.items.map(item => item.ref), all.unavailable, ready.state, ready.items.map(item => item.ref)], [["demo#abc"], [], "ok", ["demo#abc"]]);
 });
 
-test("what a view's optional part gave up with is never kept for another view", async t => {
+test("a view whose first part finds Kata unavailable still reads its other parts for another view", async t => {
   const demo = { qualified_id: "demo#abc", short_id: "abc", uid: "uid-abc", project_name: "demo", title: "Demo task", status: "open", labels: [], metadata: {} };
-  // All tasks' project list finds Kata unavailable, so its Ready part gives up untried.
+  // All tasks' project list finds Kata unavailable; its Ready part reads on its own client.
   let readyReads = 0, projectsFail = true;
   t.mock.method(KataClient.prototype as unknown as { attempt: (config: unknown, args: string[]) => Promise<unknown> }, "attempt",
     async (_config: unknown, args: string[]) => {
@@ -979,4 +961,60 @@ test("what a view's optional part gave up with is never kept for another view", 
   const all = await harness.behavior.callRpc("view", { tab: "all", filters: { state: "ready" } }) as TaskView;
   const ready = await harness.behavior.callRpc("view", { tab: "ready" }) as TaskView;
   assert.deepEqual([all.state, readyReads, ready.state, ready.items.map(item => item.ref)], ["error", 1, "ok", ["demo#abc"]]);
+});
+
+/** A host whose Kata answers every read with demo#abc, and Ready as `ready` says, for the cache order tests. */
+async function demoHost(t: TestContext, ready: (call: number) => Promise<unknown[]>) {
+  const demo = { qualified_id: "demo#abc", short_id: "abc", uid: "uid-abc", project_name: "demo", title: "Demo task", status: "open", labels: [], metadata: {} };
+  let readyCalls = 0;
+  t.mock.method(KataClient.prototype as unknown as { attempt: (config: unknown, args: string[]) => Promise<unknown> }, "attempt",
+    async (_config: unknown, args: string[]) => {
+      if (args[0] === "projects") return { kata_api_version: 1, projects: [{ id: 1, name: "demo" }] };
+      if (args[0] === "ready") return { kata_api_version: 1, issues: (await ready(readyCalls++)).map(() => demo) };
+      return { kata_api_version: 1, issues: [demo], complete: true };
+    });
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "kata-task-view",
+    settings: { kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example" },
+    sdk: { threads: { list: async () => [] } },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  return (tab: string, extra: Record<string, unknown> = {}) => harness.behavior.callRpc("view", { tab, ...extra }) as Promise<TaskView>;
+}
+
+test("a refresh started while an older read is pending is what the cache and last good copy keep", async t => {
+  // All tasks' Ready read answers empty 60 ms late; the refresh of Ready, and every later read, finds demo#abc.
+  let failing = false;
+  const view = await demoHost(t, async call => {
+    if (call === 0) { await delay(60); return []; }
+    if (failing) throw new KataError("daemon_unavailable", "selected daemon is unavailable", 7, "daemon_unavailable", { structured: true });
+    return [1];
+  });
+  const all = view("all", { filters: { state: "ready" } });
+  await delay(10);
+  const refreshed = await view("ready", { refresh: true });
+  await all;
+  const cached = await view("ready");
+  // A failed refresh falls back to the newest complete copy.
+  failing = true;
+  const fallback = await view("ready", { refresh: true });
+  assert.deepEqual([refreshed.items.map(item => item.ref), cached.state, cached.items.map(item => item.ref), fallback.state, fallback.items.map(item => item.ref)],
+    [["demo#abc"], "ok", ["demo#abc"], "stale", ["demo#abc"]]);
+});
+
+test("an older read that fails after a newer refresh never turns the cached view stale", async t => {
+  const view = await demoHost(t, async call => {
+    if (call === 0) {
+      await delay(60);
+      throw new KataError("daemon_unavailable", "selected daemon is unavailable", 7, "daemon_unavailable", { structured: true });
+    }
+    return [1];
+  });
+  const all = view("all", { filters: { state: "ready" } });
+  await delay(10);
+  const refreshed = await view("ready", { refresh: true });
+  await all;
+  const cached = await view("ready");
+  assert.deepEqual([refreshed.state, cached.state, cached.items.map(item => item.ref)], ["ok", "ok", ["demo#abc"]]);
 });

@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ACTOR_MISMATCH, certainlyNotWritten, isValidActor, kataFailure, KataClient, KataConnections, KataError, RetryAlone, writeArgs, type KataGroup, type KataSettings } from "../kata.ts";
+import { ACTOR_MISMATCH, certainlyNotWritten, isValidActor, kataFailure, KataClient, KataConnections, KataError, RetryAlone, writeArgs, type KataSettings } from "../kata.ts";
 
 const fakeKata = fileURLToPath(new URL("./fixtures/fake-kata.mjs", import.meta.url));
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -186,7 +186,7 @@ test("a connect retry runs alone ahead of the calls not started, and the fallbac
   assert.deepEqual(started, ["a:1", "b:2", "c:3", "d:4", "a again:1", "e:1", "f:1"]);
 });
 
-test("while Kata stays unreachable a client retries once, and an optional read gives up with a main read's failure", async t => {
+test("while Kata stays unreachable a client retries once", async t => {
   let attempts = 0;
   t.mock.method(KataClient.prototype as unknown as { attempt: () => Promise<unknown> }, "attempt", async () => {
     attempts += 1;
@@ -198,18 +198,4 @@ test("while Kata stays unreachable a client retries once, and an optional read g
   const signal = new AbortController().signal;
   await Promise.all([client.list({ project: "acme" }, signal).catch(() => null), client.list({ project: "tools" }, signal).catch(() => null)]);
   assert.equal(attempts, 3);
-  // With Go's own resolver configured, calls run alone: the main read tries twice and the optional
-  // read of its group gives up with that failure. Another group's optional read is not stopped.
-  attempts = 0;
-  const connections = new KataConnections();
-  const alone = settings({ GODEBUG: "netdns=go" });
-  const group: KataGroup = { down: null };
-  const other = new KataClient(alone, connections, { optional: true, group: { down: null } });
-  const gaveUp = new KataClient(alone, connections, { optional: true, group });
-  await Promise.all([
-    new KataClient(alone, connections, { group }).list({ project: "acme" }).catch(() => null),
-    gaveUp.ready().catch(() => null),
-    other.ready().catch(() => null),
-  ]);
-  assert.deepEqual([attempts, gaveUp.gaveUp, other.gaveUp], [4, true, false]);
 });

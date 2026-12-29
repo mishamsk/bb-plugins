@@ -3,7 +3,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { rpcContract, tags, type Coordinator, type DiskUsage, type MachineDisk, type MissionSnapshot, type PrStatus, type UnavailablePart } from "./contract.ts";
 import type { DiskCollector } from "./disk/collector.ts";
 import { RexDyskCollector, RexSessions } from "./disk/rex-dysk.ts";
-import { KataClient, KataConnections, KataError, type KataGroup } from "./kata.ts";
+import { KataClient, KataConnections, KataError } from "./kata.ts";
 import { ghCredential, ghExec, GithubReads, type GhCredential } from "./github.ts";
 import { emptyPrs, groupPrs, linkedPrs } from "./prs.ts";
 import { buildBoard, initiativeIndex } from "./model.ts";
@@ -65,8 +65,9 @@ class Superseded extends Error {
  * Share one in-flight load between concurrent callers and keep its result for `ttl` ms. Values
  * are kept with the scope of the settings they were read with, and a different scope is a miss.
  * A forced read waits for a non-forced load and then starts its own. Only a run
- * that is still current fills the cache. `onExpire` runs when a cached value's time is up, so an
- * open page reads it again. `lifetimeOf` may shorten one value's time below `ttl`.
+ * that is still current fills the cache, and never over what a load started after it cached, or
+ * once `clear` ran after it started. `onExpire` runs when a cached value's time is up, so an open
+ * page reads it again. `lifetimeOf` may shorten one value's time below `ttl`.
  */
 function cachedLoader<T>(options: {
   load: (force: boolean, run: Run) => Promise<T>;
@@ -78,11 +79,15 @@ function cachedLoader<T>(options: {
   let cached: (Cached<T> & { scope: string; ttl?: number }) | null = null;
   let inflight: { promise: Promise<T>; forced: boolean; scope: string } | null = null;
   let expiry: NodeJS.Timeout | undefined;
+  /** Loads started so far, and the start number of the newest load the cache may hold or held. */
+  let started = 0, written = 0;
   const start = (force: boolean, run: Run, ttl: number, after?: Promise<unknown>) => {
     const scope = options.scopeOf(run.config);
+    const order = ++started;
     const promise: Promise<T> = (after ? after.catch(() => {}).then(() => options.load(force, run)) : options.load(force, run))
       .then(value => {
-        if (options.isCurrent(run)) {
+        if (options.isCurrent(run) && order > written) {
+          written = order;
           const lifetime = options.lifetimeOf?.(value);
           cached = { value, at: Date.now(), scope, ...lifetime === undefined ? {} : { ttl: lifetime } };
           clearTimeout(expiry);
@@ -98,7 +103,7 @@ function cachedLoader<T>(options: {
     pendingFor(config: Config) { return inflight?.scope === options.scopeOf(config) ? inflight.promise : null; },
     /** The cached value when it belongs to `config`'s scope. */
     currentFor(config: Config) { return cached?.scope === options.scopeOf(config) ? cached.value : null; },
-    clear() { cached = null; inflight = null; clearTimeout(expiry); },
+    clear() { cached = null; inflight = null; written = started; clearTimeout(expiry); },
     dispose() { clearTimeout(expiry); },
     get(run: Run, ttl: number, force: boolean): Promise<T> {
       const scope = options.scopeOf(run.config);
@@ -165,6 +170,8 @@ export default async function plugin(bb: BbPluginApi) {
 
   /** The last board suitable for alert fallback, with its settings scope. */
   let lastGood: Scoped<MissionSnapshot> | null = null;
+  /** Board reads begun so far, and the one whose board `lastGood` holds: an older one never replaces it. */
+  let boardsBegun = 0, boardSaved = 0;
   /** When the coordinator states a board carried over from the last good one expire. */
   const carriedUntil = new WeakMap<MissionSnapshot, number>();
   async function readLastGood(scope: string): Promise<MissionSnapshot | null> {
@@ -182,18 +189,16 @@ export default async function plugin(bb: BbPluginApi) {
     // The whole board has a deadline, so a slow Kata cannot hold the read for minutes.
     const signal = AbortSignal.any([run.signal, AbortSignal.timeout(Math.max(RUN_DEADLINE_MS, config.kata.timeoutMs * 3))]);
     const scope = kataScope(config);
-    // The board's list and Ready read as one group: Ready gives up once the list finds Kata
-    // unavailable, as when one client read both; another read's failure never counts.
-    const group: KataGroup = { down: null };
-    const kata = new KataClient(config, kataConnections, { group });
+    const order = ++boardsBegun;
+    const kata = new KataClient(config, kataConnections);
     const warnings: string[] = [];
     try {
       // Closed work supplies done counts. Read parents and descendants across project boundaries.
       const listRead = kata.list({ all: true, status: "all" }, signal);
       // Ready starts beside the list, which decides whether the board shows it: only with a lane
       // in Now. Its failure is settled here and reported only when it is shown. It reads with its
-      // own, optional kata client, so Kata found unavailable by Ready never stops the list.
-      const readyRead = new KataClient(config, kataConnections, { optional: true, group }).ready(signal).then(value => ({ value }), (error: Error) => ({ error }));
+      // own kata client, so Kata found unavailable by Ready never stops the list.
+      const readyRead = new KataClient(config, kataConnections).ready(signal).then(value => ({ value }), (error: Error) => ({ error }));
       const list = await listRead;
       ensureCurrent(run);
       const last = await readLastGood(scope);
@@ -255,10 +260,11 @@ export default async function plugin(bb: BbPluginApi) {
       if (carryUntil !== null) carriedUntil.set(snapshot, carryUntil);
       // Ready is optional. Persist fresh alerts and their resolution even if previews failed.
       const missingParts = snapshot.unavailable.filter(part => part !== "ready" && !(part === "coordinators" && workerGapsOnly));
-      if (isCurrent(run) && missingParts.length === 0 && !snapshot.truncated) {
+      if (isCurrent(run) && missingParts.length === 0 && !snapshot.truncated && order > boardSaved) {
         const record = { scope, value: snapshot };
+        boardSaved = order;
         lastGood = record;
-        await persist(LAST_SNAPSHOT_KEY, () => isCurrent(run) ? record : undefined);
+        await persist(LAST_SNAPSHOT_KEY, () => isCurrent(run) && boardSaved === order ? record : undefined);
       }
       ensureCurrent(run);
       return snapshot;
