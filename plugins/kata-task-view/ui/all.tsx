@@ -92,7 +92,7 @@ function SearchBox({ value, onChange }: { value: string; onChange: (text: string
   }, [text]);
   return <label className="relative flex min-w-40 flex-1 items-center">
     <Glyph name="search" className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground" />
-    <input type="search" value={text} onChange={event => setText(event.target.value)} placeholder="Filter by title or ref" aria-label="Filter by title or ref"
+    <input type="search" value={text} maxLength={200} onChange={event => setText(event.target.value)} placeholder="Filter by title or ref" aria-label="Filter by title or ref"
       className={cx(control, "w-full pl-7 placeholder:text-muted-foreground/70")} />
   </label>;
 }

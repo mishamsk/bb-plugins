@@ -109,7 +109,8 @@ then most recent update, two hundred rows at a time (**Show more**).
   match; within one, any value matches, except labels, which must all be there
   (as with `kata list --label`). Lane and stage are the task's own, else its
   initiative's. An initiative filter matches the initiative's own ticket and
-  the work under it. Each picked value shows as a chip that removes it;
+  everything under it, nested initiatives and their work included. Each picked
+  value shows as a chip that removes it;
   **Clear** returns to every open task.
 - **Kept and linked**: the filters live in the page's route, so a link, a
   reload and Back show the same list. The page also keeps the last filters set

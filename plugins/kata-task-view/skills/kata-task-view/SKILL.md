@@ -47,8 +47,8 @@ Filters are `text` (words in the title or ref), `status` (`open`, `closed`,
 `closedWithin` (days). The list fields are arrays: any value matches, except
 `label`, which needs all. `"-"` matches a task without the field, and `"*"` in
 `attention` any flag. Lane and stage are the task's own, else its
-initiative's; an initiative matches its own ticket and the work under it. The
-result has the matching `items`, `facets` (the values in use), and with one
+initiative's; an initiative matches its own ticket and everything under it,
+nested initiatives included. The result has the matching `items`, `facets` (the values in use), and with one
 initiative in `filters.initiative`, that initiative's tree in `initiatives`,
 its rows filtered too.
 

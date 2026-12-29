@@ -161,8 +161,10 @@ test("a link opens one exact item: a project-qualified ref, and its UID when the
   const path = routePath(allRoute(every, "acme#a1", "uid-a1"));
   assert.deepEqual(parseRoute(path.split("/").map(encodeURIComponent).join("/")), allRoute(every, "acme#a1", "uid-a1"));
   assert.equal(routePath(allRoute({ ...none, initiative: ["acme#i1"] })), "all/initiative=acme%23i1");
-  // An unknown key, or a value a filter does not take, is left out.
-  assert.deepEqual(parseRoute("all/status=maybe/closed=x/bogus=1/label=ops"), allRoute({ ...none, label: ["ops"] }));
+  // An unknown key, an inherited one included, or a value a filter does not take, is left out.
+  assert.deepEqual(parseRoute("all/status=maybe/closed=x/bogus=1/constructor=1/__proto__=x/toString=x/label=ops"), allRoute({ ...none, label: ["ops"] }));
+  // The text keeps its spaces, so the search box reads back what it sent.
+  assert.equal(parseRoute(routePath(allRoute({ ...none, text: "foo " })).split("/").map(encodeURIComponent).join("/")).filters.text, "foo ");
 });
 
 test("threads show by their bb name, by id when bb does not name them, and names link to the thread or the initiative", () => {
@@ -269,6 +271,17 @@ test("All tasks combines its filters, each one narrowing the list, and shows one
   // Ready is Kata's ready list (none when it was not read); blocked is an open blocker.
   assert.deepEqual([refs({ state: "ready" }), refs({ state: "ready" }, null), refs({ state: "blocked" })], [["tools#r1"], [], ["home#a2"]]);
   assert.deepEqual([refs({ text: "cli FLAG" }), refs({ text: "tools#r1" }), refs({ text: "flag", status: "all" })], [["tools#t1"], ["tools#r1"], ["tools#t1", "tools#c1"]]);
+  // An initiative holds the initiatives nested in it and their work too; a close dated only by
+  // Kata's close log still falls in its window.
+  const nested = { work: { issues: [...board,
+    issue("home#two", { title: "Nested", labels: ["initiative"], priority: 3, parent: { qualified_id: "home#one" } }),
+    issue("home#b1", { priority: 4, parent: { qualified_id: "home#two" } }),
+    issue("tools#c2", { status: "closed", closed_reason: "done", priority: 4 }),
+  ], gaps: {} }, recent: { issues: [], closes: new Map([["tools#c2", { time: daysAgo(1), actor: "bo", issue: "c2", reason: "done", message: null, evidence_types: [] }]]) } };
+  const nestedRefs = (change: Partial<TaskFilters>) => allTasks(allConfig, nested, { ...DEFAULT_FILTERS, ...change }, null, now).items.map(item => item.ref);
+  assert.deepEqual([nestedRefs({ initiative: ["home#one"] }), nestedRefs({ initiative: ["home#two"] }), nestedRefs({ initiative: ["-"], project: ["home"] })],
+    [["home#one", "home#a1", "home#a2", "home#two", "home#b1"], ["home#two", "home#b1"], []]);
+  assert.deepEqual(nestedRefs({ status: "closed", closedWithin: 7 }), ["tools#c2", "tools#c1"]);
 
   // The pickers offer what the open tasks use, and every initiative.
   const { facets, initiative } = allTasks(allConfig, data, { ...DEFAULT_FILTERS, initiative: ["home#one"], status: "all" }, null, now);

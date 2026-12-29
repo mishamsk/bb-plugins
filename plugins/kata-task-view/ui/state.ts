@@ -30,8 +30,8 @@ export type Route = { tab: PageView; filters: TaskFilters; open: string | null; 
 
 const decode = (segment: string) => { try { return decodeURIComponent(segment); } catch { return segment; } };
 
-/** The route keys of the filters; `closed` is `closedWithin`. */
-const KEYS = { text: "text", status: "status", state: "state", closed: "closedWithin", ...Object.fromEntries(LIST_FILTERS.map(key => [key, key])) } as Record<string, keyof TaskFilters>;
+/** The route keys of the filters; `closed` is `closedWithin`. A Map, so a key such as `constructor` is no filter. */
+const KEYS = new Map<string, keyof TaskFilters>([["text", "text"], ["status", "status"], ["state", "state"], ["closed", "closedWithin"], ...LIST_FILTERS.map(key => [key, key] as const)]);
 
 /**
  * The filters a route spells out, each one not at its default, as `<key>=<value>[,<value>...]`
@@ -41,7 +41,8 @@ const KEYS = { text: "text", status: "status", state: "state", closed: "closedWi
 export function filterSegments(filters: TaskFilters): string[] {
   const out: string[] = [];
   const add = (key: string, values: readonly (string | number)[]) => { if (values.length > 0) out.push(`${key}=${values.map(value => encodeURIComponent(String(value))).join(",")}`); };
-  if (filters.text.trim()) add("text", [filters.text.trim()]);
+  // The text exactly as typed, spaces included, so the search box reads back what it sent.
+  if (filters.text) add("text", [filters.text]);
   if (filters.status !== DEFAULT_FILTERS.status) add("status", [filters.status]);
   for (const key of LIST_FILTERS) add(key, filters[key]);
   if (filters.state !== DEFAULT_FILTERS.state) add("state", [filters.state]);
@@ -54,10 +55,11 @@ export function parseFilters(segments: readonly string[]): TaskFilters {
   const filters: Record<string, unknown> = { ...DEFAULT_FILTERS };
   for (const segment of segments) {
     const at = segment.indexOf("=");
-    const field = KEYS[segment.slice(0, at)];
+    const field = KEYS.get(segment.slice(0, at));
     if (!field) continue;
-    const values = segment.slice(at + 1).split(",").map(decode).map(value => value.trim()).filter(Boolean);
-    const value = field === "closedWithin" ? Number(values[0]) : field === "text" || field === "status" || field === "state" ? values.join(",") : [...new Set(values)];
+    const raw = segment.slice(at + 1);
+    const values = raw.split(",").map(decode).map(value => value.trim()).filter(Boolean);
+    const value = field === "text" ? decode(raw) : field === "closedWithin" ? Number(values[0]) : field === "status" || field === "state" ? values.join(",") : [...new Set(values)];
     const parsed = filtersSchema.shape[field].safeParse(value);
     if (parsed.success) filters[field] = parsed.data;
   }

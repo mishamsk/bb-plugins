@@ -198,7 +198,8 @@ const values = z.array(z.string().min(1).max(200)).max(50).default([]);
  * except `label`, which needs every label, like `kata list --label`. In `owner`, `thread`,
  * `initiative`, `lane`, `stage`, `attention` and `priority`, `-` matches an item without one;
  * in `attention`, `*` matches any flag. `lane` and `stage` match the item's own value, else its
- * initiative's; `initiative` matches the initiative itself and the work under it.
+ * initiative's; `initiative` matches the initiative itself and everything under it, nested
+ * initiatives and their work included.
  */
 export const filtersSchema = z.object({
   /** Words in the title or ref, ignoring case. */

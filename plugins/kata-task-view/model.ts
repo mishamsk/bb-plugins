@@ -203,6 +203,12 @@ export function allTasks(config: Config, data: ViewData, filters: TaskFilters, r
   const own = (issue: KataIssue, key: string) => meta(issue, key);
   /** The task's initiative: an initiative's own ticket is in itself. */
   const initiativeOf = (item: Item) => roots.has(item.ref) ? item.ref : item.initiative?.ref ?? null;
+  /** The task's initiative and every initiative it is nested in, nearest first. */
+  const initiativesOf = (item: Item) => {
+    const chain: string[] = [];
+    for (let ref = initiativeOf(item); ref && !chain.includes(ref); ref = roots.get(ref)?.parent ?? null) chain.push(ref);
+    return chain;
+  };
   const laneOf = (issue: KataIssue, item: Item) => own(issue, config.laneKey) ?? roots.get(initiativeOf(item) ?? "")?.lane ?? null;
   const stageOf = (issue: KataIssue, item: Item) => own(issue, config.stageKey) ?? roots.get(initiativeOf(item) ?? "")?.stage ?? null;
   const any = (wanted: readonly string[], value: string | null) => wanted.length === 0 || wanted.includes(value ?? NONE);
@@ -210,7 +216,9 @@ export function allTasks(config: Config, data: ViewData, filters: TaskFilters, r
   const inScope = (issue: KataIssue, item: Item) => {
     const closed = item.status === "closed";
     if (filters.status === "open" ? closed : filters.status === "closed" ? !closed : false) return false;
-    return !(closed && filters.closedWithin !== null && (closedAtOf(issue) ?? -Infinity) < now - filters.closedWithin * DAY_MS);
+    // Kata's close time, else the one the row shows (from the close log Recent read).
+    const closedAt = closedAtOf(issue) ?? (item.close?.at ? Date.parse(item.close.at) : NaN);
+    return !(closed && filters.closedWithin !== null && !(closedAt >= now - filters.closedWithin * DAY_MS));
   };
   const matches = (issue: KataIssue, item: Item, initiative = true) => {
     if (!inScope(issue, item)) return false;
@@ -218,7 +226,10 @@ export function allTasks(config: Config, data: ViewData, filters: TaskFilters, r
     if (!words.every(word => text.includes(word))) return false;
     if (!any(filters.project, item.project) || !filters.label.every(label => item.labels.includes(label))) return false;
     if (!any(filters.owner, item.owner) || !any(filters.thread, own(issue, config.threadKey))) return false;
-    if (initiative && !any(filters.initiative, initiativeOf(item))) return false;
+    if (initiative && filters.initiative.length > 0) {
+      const chain = initiativesOf(item);
+      if (chain.length === 0 ? !filters.initiative.includes(NONE) : !chain.some(ref => filters.initiative.includes(ref))) return false;
+    }
     if (!any(filters.lane, laneOf(issue, item)) || !any(filters.stage, stageOf(issue, item))) return false;
     if (filters.attention.length > 0 && !(filters.attention.includes(ANY) && item.attention !== null) && !any(filters.attention, item.attention)) return false;
     if (!any(filters.priority, item.priority === null ? null : String(item.priority))) return false;
