@@ -185,3 +185,27 @@ test("a connect retry runs alone ahead of the calls not started, and the fallbac
   assert.deepEqual(done, ["a", "b", "c", "d", "e", "f"]);
   assert.deepEqual(started, ["a:1", "b:2", "c:3", "d:4", "a again:1", "e:1", "f:1"]);
 });
+
+test("while Kata stays unreachable a client retries once, and an optional read gives up with a main read's failure", async t => {
+  let attempts = 0;
+  t.mock.method(KataClient.prototype as unknown as { attempt: () => Promise<unknown> }, "attempt", async () => {
+    attempts += 1;
+    await delay(5);
+    throw new KataError("daemon_unavailable", "kata timed out while connecting", 7, "daemon_unavailable", { connect: "timeout", structured: true });
+  });
+  // Two reads of one client side by side, under a read's deadline: one retry with the fallback.
+  const client = new KataClient(settings(), new KataConnections());
+  const signal = new AbortController().signal;
+  await Promise.all([client.list({ project: "acme" }, signal).catch(() => null), client.list({ project: "tools" }, signal).catch(() => null)]);
+  assert.equal(attempts, 3);
+  // With Go's own resolver configured, calls run alone: the main read tries twice and the optional
+  // read queued beside it gives up with that failure.
+  attempts = 0;
+  const connections = new KataConnections();
+  const alone = settings({ GODEBUG: "netdns=go" });
+  await Promise.all([
+    new KataClient(alone, connections).list({ project: "acme" }).catch(() => null),
+    new KataClient(alone, connections, { optional: true }).ready().catch(() => null),
+  ]);
+  assert.equal(attempts, 2);
+});

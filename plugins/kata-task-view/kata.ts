@@ -451,8 +451,8 @@ type Waiting = { alone: () => boolean; rank: number; start: (alone: boolean) => 
  */
 export class KataConnections {
   private readonly fallbackKeys = new Set<string>();
-  /** When a main read's retry alone last failed to connect, per connection. */
-  private readonly retryFailures = new Map<string, { at: number; error: unknown }>();
+  /** When a main read last found Kata unavailable, per connection. */
+  private readonly unavailable = new Map<string, { at: number; error: unknown }>();
   private readonly waiting: Waiting[] = [];
   private running = 0;
   private exclusive = false;
@@ -463,10 +463,13 @@ export class KataConnections {
   rememberDnsFallback(config: KataSettings) { this.fallbackKeys.add(this.key(config)); }
   /** Whether calls on this connection run one at a time: Go's own resolver may be in use. */
   runsAlone(config: KataSettings) { return this.usesDnsFallback(config) || "GODEBUG" in config.kata.env; }
-  /** A main read's retry alone could not connect either; optional reads' retries queued before it then fail with it. */
-  rememberRetryFailure(config: KataSettings, error: unknown) { this.retryFailures.set(this.key(config), { at: Date.now(), error }); }
-  retryFailureSince(config: KataSettings, since: number): unknown {
-    const failure = this.retryFailures.get(this.key(config));
+  /**
+   * A main read found Kata unavailable: optional reads queued before then fail with it at once, as
+   * a view's later parts did when one client read the whole view. Main reads never do.
+   */
+  rememberUnavailable(config: KataSettings, error: unknown) { this.unavailable.set(this.key(config), { at: Date.now(), error }); }
+  unavailableSince(config: KataSettings, since: number): unknown {
+    const failure = this.unavailable.get(this.key(config));
     return failure && failure.at >= since ? failure.error : null;
   }
   /**
@@ -658,12 +661,11 @@ export class KataClient {
   async run(args: string[], signal?: AbortSignal): Promise<unknown> {
     const config = this.config;
     if (this.down) throw copyOf(this.down);
+    const queued = Date.now();
     try {
       // Whether the call runs alone is settled as it starts: the fallback may be found meanwhile.
-      return await this.connections.schedule(alone => {
-        if (this.down) throw this.down;
-        return this.jsonWithRetry(config, args, signal, !alone);
-      }, () => isWrite(args) || this.connections.runsAlone(config), signal);
+      return await this.connections.schedule(alone => this.guarded(config, queued, () => this.jsonWithRetry(config, args, signal, !alone, queued)),
+        () => isWrite(args) || this.connections.runsAlone(config), signal);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       const secrets = secretsOf(this.env(config, false), config);
@@ -681,15 +683,35 @@ export class KataClient {
   }
 
   /**
+   * One try of a call, in its queue slot. It never runs once this client, or (for an optional read)
+   * a main read since the call was `queued`, found Kata unavailable. A failure that finds Kata
+   * unavailable is latched before the slot frees, so the queue never starts this client's next
+   * call or retry before it knows.
+   */
+  private async guarded<T>(config: KataSettings, queued: number, attempt: () => Promise<T>): Promise<T> {
+    if (this.down) throw this.down;
+    const found = this.optional ? this.connections.unavailableSince(config, queued) : null;
+    if (found) throw found;
+    try {
+      return await attempt();
+    } catch (error) {
+      if (error instanceof KataError && error.kind === "daemon_unavailable") {
+        this.down ??= error;
+        if (!this.optional) this.connections.rememberUnavailable(config, error);
+      }
+      throw error;
+    }
+  }
+
+  /**
    * A connect timeout is retried once: with the DNS fallback unless `kataEnv` sets GODEBUG, after
    * a short pause when the fallback was already in use. A fallback that worked is remembered.
    * Retrying is safe for writes too: kata had not reached the daemon, so nothing was sent. A read
    * running `parallel` with others hands its retry to the queue to run alone, without the pause,
-   * as its first try did not use the fallback; `first` is then that try's failure. An optional
-   * read's retry that finds a main read's retry alone could not connect since it was queued fails
-   * with that failure; a main read's retry always runs.
+   * as its first try did not use the fallback; `first` is then that try's failure. Each try runs
+   * through `guarded`.
    */
-  private async jsonWithRetry(config: KataSettings, args: string[], signal: AbortSignal | undefined, parallel: boolean, first?: KataError): Promise<unknown> {
+  private async jsonWithRetry(config: KataSettings, args: string[], signal: AbortSignal | undefined, parallel: boolean, queued: number, first?: KataError): Promise<unknown> {
     const configuredGodebug = "GODEBUG" in config.kata.env;
     const useFallback = this.connections.usesDnsFallback(config) && !configuredGodebug;
     let error: unknown = first;
@@ -705,14 +727,7 @@ export class KataClient {
         && error.connect === "timeout" && !error.maybeSent;
       if (!connectTimeout) throw error;
       if (parallel) {
-        const queued = Date.now();
-        throw new RetryAlone(() => {
-          if (this.down) throw this.down;
-          // An optional read gives up once a main read's retry could not connect either.
-          const failed = this.optional ? this.connections.retryFailureSince(config, queued) : null;
-          if (failed) throw failed;
-          return this.jsonWithRetry(config, args, signal, false, error as KataError);
-        }, this.optional);
+        throw new RetryAlone(() => this.guarded(config, queued, () => this.jsonWithRetry(config, args, signal, false, queued, error as KataError)), this.optional);
       }
       if (useFallback || configuredGodebug) await pause(RETRY_PAUSE_MS, signal);
     }
@@ -720,7 +735,6 @@ export class KataClient {
     try {
       result = await this.attempt(config, args, !configuredGodebug, signal);
     } catch (retryError) {
-      if (!this.optional && retryError instanceof KataError && retryError.connect === "timeout") this.connections.rememberRetryFailure(config, retryError);
       // A failed retry tells nothing about the first try. When that one may have landed, its
       // outcome stands, so it stays unknown; a retry refused before it started does the same.
       // Otherwise the retry's own reason is the one to report (such as a token that now acts as
