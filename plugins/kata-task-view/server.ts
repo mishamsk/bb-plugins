@@ -288,17 +288,22 @@ export default async function plugin(bb: BbPluginApi) {
     ensureCurrent(run);
     if (!known.value) throw new KataError(known.error?.kind ?? "failed", known.error?.message ?? "Kata projects could not be read");
     const out: Work = { issues: [], failed: [], cut: [], truncated: false, projects: { fetchedAt: known.fetchedAt, error: known.state === "stale" ? known.error : null } };
-    for (const project of known.value) {
+    // The projects are read together, as far as Kata's queue lets, and kept in their order.
+    const lists = await Promise.all(known.value.map(async project => {
       try {
-        const list = await run.kata.list({ project: project.name, status: "all", maxRows: WORK_ROWS }, signal);
-        out.issues.push(...lean(list.issues));
-        if (list.truncated) out.cut.push(project.name);
+        return await run.kata.list({ project: project.name, status: "all", maxRows: WORK_ROWS }, signal);
       } catch (error) {
         // One project that cannot be read leaves the rest; Kata being down fails the whole read.
-        if (error instanceof KataError && error.kind !== "daemon_unavailable") out.failed.push(project.name);
-        else throw error;
+        if (error instanceof KataError && error.kind !== "daemon_unavailable") return null;
+        throw error;
       }
-    }
+    }));
+    known.value.forEach((project, index) => {
+      const list = lists[index];
+      if (!list) return void out.failed.push(project.name);
+      out.issues.push(...lean(list.issues));
+      if (list.truncated) out.cut.push(project.name);
+    });
     out.truncated = out.cut.length > 0;
     return { value: out, complete: out.failed.length === 0 && !out.truncated && out.projects.error === null };
   });
@@ -316,39 +321,50 @@ export default async function plugin(bb: BbPluginApi) {
       issues: [], closes: [], truncated: false, auditFailed: [], undated: 0, unread: [],
       projects: { fetchedAt: known.fetchedAt, error: known.state === "stale" ? known.error : null },
     };
-    for (const project of known.value.filter(item => !config.excludedProjects.includes(item.name))) {
+    /** One project's closed items and close events; the projects are read together and merged in order. */
+    const readProject = async (project: KataProject) => {
+      const closesRead = run.kata.closes(project.name, new Date(since).toISOString(), signal).then(rows => ({ rows }), (error: unknown) => ({ error }));
       const list = await run.kata.list({ project: project.name, status: "closed", maxRows: RECENT_ROWS }, signal);
       // The newest close event per item, which dates the close when the item itself does not.
       const latest = new Map<string, KataCloseRow>();
-      try {
-        for (const row of await run.kata.closes(project.name, new Date(since).toISOString(), signal)) {
+      let auditFailed = false;
+      const closes = await closesRead;
+      if ("error" in closes) {
+        if (closes.error instanceof KataError && closes.error.kind !== "daemon_unavailable") auditFailed = true;
+        else throw closes.error;
+      } else {
+        for (const row of closes.rows) {
           // An item deleted from Kata keeps its close event, without an id.
           if (!row.issue) continue;
           const ref = `${project.name}#${row.issue}`;
           const seen = latest.get(ref);
           if (!seen || Date.parse(row.time) >= Date.parse(seen.time)) latest.set(ref, row);
         }
-      } catch (error) {
-        if (error instanceof KataError && error.kind !== "daemon_unavailable") out.auditFailed.push(project.name);
-        else throw error;
       }
-      out.closes.push(...latest);
       // An item that closes while the pages are read can land ahead of kata's cursor and be on no
       // page; its close event in the window names it, so it is read on its own, with its parent
       // from the links. One Kata no longer finds was deleted, so it is left out.
-      const issues = [...list.issues];
-      const listed = new Set(issues.map(issue => issue.qualified_id));
-      for (const ref of latest.keys()) {
-        if (listed.has(ref)) continue;
+      const listed = new Set(list.issues.map(issue => issue.qualified_id));
+      const shown = await Promise.all([...latest.keys()].filter(ref => !listed.has(ref)).map(async ref => {
         try {
           const show = await run.kata.show(ref, signal);
-          if (show.issue.status !== "closed") continue;
-          issues.push(showIssue(show, ref));
+          return { ref, issue: show.issue.status === "closed" ? showIssue(show, ref) : null, unread: false };
         } catch (error) {
-          if (error instanceof KataError && (error.code === "not_found" || error.exitCode === 4)) continue;
-          if (error instanceof KataError && error.kind !== "daemon_unavailable") out.unread.push(ref);
-          else throw error;
+          if (error instanceof KataError && (error.code === "not_found" || error.exitCode === 4)) return { ref, issue: null, unread: false };
+          if (error instanceof KataError && error.kind !== "daemon_unavailable") return { ref, issue: null, unread: true };
+          throw error;
         }
+      }));
+      return { project, list, latest, auditFailed, shown };
+    };
+    const read = await Promise.all(known.value.filter(item => !config.excludedProjects.includes(item.name)).map(readProject));
+    for (const { project, list, latest, auditFailed, shown } of read) {
+      if (auditFailed) out.auditFailed.push(project.name);
+      out.closes.push(...latest);
+      const issues = [...list.issues];
+      for (const { ref, issue, unread } of shown) {
+        if (issue) issues.push(issue);
+        if (unread) out.unread.push(ref);
       }
       // An item is in the window by when it was closed, never by when it was last updated: an
       // imported close can be later than the item's last update. With no usable close time, from
@@ -485,13 +501,15 @@ export default async function plugin(bb: BbPluginApi) {
       // The open list names each ticket's initiative.
       if (tab === "decisions") { want("decisions", decisions); want("open", open); want("decisions-closed", decisionsClosed); }
       const loaded = new Map<UnavailablePart, Loaded<unknown>>();
-      for (const need of needs) {
-        const result = await need.load();
-        ensureCurrent(run);
+      // The parts load together, as far as Kata's queue lets.
+      const results = await Promise.all(needs.map(need => need.load()));
+      ensureCurrent(run);
+      needs.forEach((need, index) => {
+        const result = results[index]!;
         // The decision cards' closed history is extra: when it fails, an older copy is not shown and
         // never makes the fresh open cards look stale; only that section is unavailable.
         loaded.set(need.part, need.part === "decisions-closed" && result.state !== "ok" ? { ...result, value: null, fetchedAt: null, state: "error" } : result);
-      }
+      });
       if (refresh) invalidate([tags.view]);
       const primary = loaded.get(needs[0]!.part)!;
       const value = <T>(part: UnavailablePart) => (loaded.get(part)?.value ?? null) as T | null;

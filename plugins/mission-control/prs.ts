@@ -41,12 +41,15 @@ export function recordedPrs(issue: KataIssue) {
 export async function linkedPrs(kata: Pick<KataClient, "list">, excluded: string[], signal: AbortSignal, index?: ReturnType<typeof initiativeIndex>) {
   const issues = new Map<string, KataIssue>();
   let truncated = false, failed = 0, malformed = 0;
-  for (const key of ["work.pr_url", "pr.urls"]) {
-    let list: KataList;
-    try {
-      list = await kata.list({ all: true, status: "all", noLabels: excluded, meta: [key] }, signal);
-    } catch (error) {
+  // Both keys are read together, as far as Kata's queue lets, and merged in this order.
+  const keys = ["work.pr_url", "pr.urls"];
+  const reads = await Promise.all(keys.map(key => kata.list({ all: true, status: "all", noLabels: excluded, meta: [key] }, signal)
+    .then((list): KataList | null => list, (error: unknown) => {
       if (signal.aborted || (error instanceof KataError && error.kind === "daemon_unavailable")) throw error;
+      return null;
+    })));
+  for (const list of reads) {
+    if (!list) {
       failed++;
       continue;
     }

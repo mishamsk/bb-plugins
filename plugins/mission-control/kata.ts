@@ -109,27 +109,61 @@ const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
   signal?.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
 });
 
+/** Kata calls the plugin runs at once while kata resolves names its own default way. */
+export const PARALLEL_CALLS = 4;
+
+/** A call among parallel ones timed out while connecting; its retry waits to run alone. */
+class RetryAlone {
+  readonly first: KataError;
+  constructor(first: KataError) { this.first = first; }
+}
+
 /**
- * State shared by every kata call of the plugin. Calls run one at a time: with Go's own resolver,
- * concurrent kata calls time out while connecting, while sequential ones do not. It also keeps
- * the connections that needed the DNS fallback, keyed by everything that picks the connection,
- * so the preference never carries over to another endpoint or environment.
+ * State shared by every kata call of the plugin: one queue, and the connections that needed the
+ * DNS fallback, keyed by everything that picks the connection, so the preference never carries
+ * over to another endpoint or environment. Calls run up to PARALLEL_CALLS at once. With Go's own
+ * resolver (the DNS fallback, or a GODEBUG in kataEnv) concurrent kata calls time out while
+ * connecting while sequential ones do not, so there every call runs alone, as does the retry
+ * after a connect timeout.
  */
 export class KataConnections {
   private readonly fallbackKeys = new Set<string>();
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly waiting: { alone: boolean; start: () => void; skip: () => boolean }[] = [];
+  private running = 0;
+  private exclusive = false;
   private key(config: Config) {
     return JSON.stringify([config.kata.executable, config.kata.server, config.kata.env]);
   }
   usesDnsFallback(config: Config) { return this.fallbackKeys.has(this.key(config)); }
   rememberDnsFallback(config: Config) { this.fallbackKeys.add(this.key(config)); }
+  /** Whether calls on this connection run one at a time: Go's own resolver may be in use. */
+  runsAlone(config: Config) { return this.usesDnsFallback(config) || "GODEBUG" in config.kata.env; }
   /**
-   * Run `fn` after every call queued before it. When `signal` aborts, the caller stops waiting at
-   * once; the queue still waits for a call that already started, and skips one that had not.
+   * Run `fn` in the order queued, once a slot is free: beside up to PARALLEL_CALLS - 1 other calls,
+   * or with none when `alone`. When `signal` aborts, the caller stops waiting at once; the queue
+   * still waits for a call that already started, and skips one that had not.
    */
-  serial<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    const job = this.queue.then(() => signal?.aborted ? Promise.reject(signal.reason) : fn());
-    this.queue = job.catch(() => {});
+  schedule<T>(fn: () => Promise<T>, alone: boolean, signal?: AbortSignal): Promise<T> {
+    const job = new Promise<T>((resolve, reject) => {
+      this.waiting.push({
+        alone,
+        skip: () => {
+          if (!signal?.aborted) return false;
+          reject(signal.reason);
+          return true;
+        },
+        start: () => {
+          this.running += 1;
+          if (alone) this.exclusive = true;
+          new Promise<T>(started => started(fn())).then(resolve, reject).finally(() => {
+            this.running -= 1;
+            if (alone) this.exclusive = false;
+            this.next();
+          });
+        },
+      });
+      this.next();
+    });
     if (!signal) return job;
     return new Promise<T>((resolve, reject) => {
       const stop = () => reject(signal.reason);
@@ -137,6 +171,16 @@ export class KataConnections {
       if (signal.aborted) stop();
       else signal.addEventListener("abort", stop, { once: true });
     });
+  }
+  /** Start what may start now, in queue order. */
+  private next() {
+    while (this.waiting.length > 0 && !this.exclusive) {
+      const head = this.waiting[0]!;
+      if (head.skip()) { this.waiting.shift(); continue; }
+      if (head.alone ? this.running > 0 : this.running >= PARALLEL_CALLS) return;
+      this.waiting.shift();
+      head.start();
+    }
   }
 }
 
@@ -198,10 +242,19 @@ export class KataClient {
     const config = this.config;
     if (this.down) throw new KataError(this.down.kind, this.down.message, this.down.connectTimeout);
     try {
-      return await this.connections.serial(() => {
-        if (this.down) throw this.down;
-        return this.jsonWithRetry(config, args, signal);
-      }, signal);
+      const alone = this.connections.runsAlone(config);
+      try {
+        return await this.connections.schedule(() => {
+          if (this.down) throw this.down;
+          return this.jsonWithRetry(config, args, signal, !alone);
+        }, alone, signal);
+      } catch (error) {
+        if (!(error instanceof RetryAlone)) throw error;
+        return await this.connections.schedule(() => {
+          if (this.down) throw this.down;
+          return this.jsonWithRetry(config, args, signal, false, error.first);
+        }, true, signal);
+      }
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       const secrets = secretsOf(this.env(config, false), config);
@@ -220,21 +273,26 @@ export class KataClient {
 
   /**
    * A connect timeout is retried once: with the DNS fallback unless `kataEnv` sets GODEBUG, after
-   * a short pause when the fallback was already in use. A fallback that worked is remembered.
+   * a short pause when the fallback was already in use. A fallback that worked is remembered. A
+   * call running `parallel` with others hands its retry back to run alone; `first` is then the
+   * failure of its first try, which is not made again.
    */
-  private async jsonWithRetry(config: Config, args: string[], signal?: AbortSignal): Promise<unknown> {
+  private async jsonWithRetry(config: Config, args: string[], signal: AbortSignal | undefined, parallel: boolean, first?: KataError): Promise<unknown> {
     const configuredGodebug = "GODEBUG" in config.kata.env;
     const useFallback = this.connections.usesDnsFallback(config) && !configuredGodebug;
-    try {
-      return await this.attempt(config, args, useFallback, signal);
-    } catch (error) {
-      const connectTimeout = error instanceof KataError && error.kind === "daemon_unavailable" && error.connectTimeout;
-      if (!connectTimeout) throw error;
-      if (useFallback || configuredGodebug) await pause(RETRY_PAUSE_MS, signal);
-      const result = await this.attempt(config, args, !configuredGodebug, signal);
-      if (!configuredGodebug) this.connections.rememberDnsFallback(config);
-      return result;
+    if (!first) {
+      try {
+        return await this.attempt(config, args, useFallback, signal);
+      } catch (error) {
+        const connectTimeout = error instanceof KataError && error.kind === "daemon_unavailable" && error.connectTimeout;
+        if (!connectTimeout) throw error;
+        if (parallel) throw new RetryAlone(error);
+      }
     }
+    if (useFallback || configuredGodebug) await pause(RETRY_PAUSE_MS, signal);
+    const result = await this.attempt(config, args, !configuredGodebug, signal);
+    if (!configuredGodebug) this.connections.rememberDnsFallback(config);
+    return result;
   }
 
   private async attempt(config: Config, args: string[], dnsFallback: boolean, signal?: AbortSignal): Promise<unknown> {
