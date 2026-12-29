@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ANSWER_KEY, decisionState, rollup, type Gaps, type Initiative, type IssueLink, type IssueRecord, type Rollup } from "bb-initiative-rollup/index.ts";
-import type { Coordinator, CoordinatorStatus, Decision, DecisionGroups, DecisionLink, InitiativeNode, Item, Tab, TaskDetail, TaskView } from "./contract.ts";
+import { ANY, NONE, type Coordinator, type CoordinatorStatus, type Decision, type DecisionGroups, type DecisionLink, type Facets, type InitiativeNode, type Item, type Tab, type TaskDetail, type TaskFilters, type TaskView } from "./contract.ts";
 import { projectOf, type KataCloseRow, type KataDigest, type KataIssue, type KataPeer, type KataShow } from "./kata.ts";
 import { rulesOf, type Config } from "./settings.ts";
 
@@ -121,7 +121,7 @@ export function sortItems<T extends Pick<Item, "priority" | "updatedAt">>(items:
 export const isBlocked = (item: Item) => item.attention !== null || item.blockedBy.length > 0;
 
 /** The rows of a list tab, filtered and sorted. */
-export function tabItems(tab: Exclude<Tab, "initiatives">, config: Config, data: ViewData): Item[] | null {
+export function tabItems(tab: Exclude<Tab, "initiatives" | "all">, config: Config, data: ViewData): Item[] | null {
   const builder = new ItemBuilder(config, [...data.work?.issues ?? [], ...data.recent?.issues ?? [], ...data.ready ?? [], ...data.open ?? []], data.recent?.closes);
   const rows = (issues: KataIssue[] | undefined) => issues ? issues.filter(issue => isVisible(issue, config)).map(issue => builder.item(issue)) : null;
   let items: Item[] | null;
@@ -139,29 +139,33 @@ export function tabItems(tab: Exclude<Tab, "initiatives">, config: Config, data:
   return items ? sortItems(items) : null;
 }
 
+/** All tasks showing one initiative: its root, in any lane or none, open or closed, and the rows to list under it. */
+export type OnlyInitiative = { ref: string; keep: (issue: KataIssue) => boolean };
+
 /**
  * The initiatives in the configured lanes: lane order, then rank, then priority. Totals follow the
  * shared rules over every issue read; rows leave out hidden items, and closed ones unless `closed`
- * asks for those closed in the recent window.
+ * asks for those closed in the recent window. With `only`, just that initiative, whatever its
+ * lane, with the rows `only.keep` allows.
  */
-export function buildInitiatives(config: Config, data: ViewData, closed = false): { nodes: InitiativeNode[]; unplaced: Rollup["unplaced"] } {
+export function buildInitiatives(config: Config, data: ViewData, closed = false, only?: OnlyInitiative): { nodes: InitiativeNode[]; unplaced: Rollup["unplaced"] } {
   if (!data.work) return { nodes: [], unplaced: [] };
   const builder = new ItemBuilder(config, data.work.issues, data.recent?.closes, data.work.gaps);
   const since = Date.now() - config.recentDays * 86_400_000;
-  const current = (issue: KataIssue) => issue.status !== "closed" || (closed && (issue.closed_at ? Date.parse(issue.closed_at) : NaN) >= since);
+  const current = only ? only.keep : (issue: KataIssue) => issue.status !== "closed" || (closed && (issue.closed_at ? Date.parse(issue.closed_at) : NaN) >= since);
   const issues = (refs: string[]) => refs.map(ref => builder.issue(ref)).filter((issue): issue is KataIssue => issue !== null);
   const rows = (refs: string[]) => sortItems(issues(refs).filter(issue => isVisible(issue, config) && current(issue)).map(issue => builder.item(issue)));
   const thread = (threadId: string | null): Coordinator | null => !threadId ? null : data.threads?.get(threadId)
     ?? { threadId, title: null, status: data.threadsUnavailable || !data.threads ? "unknown" : "missing" };
   const lane = (value: string | null) => value === null ? -1 : config.laneValues.indexOf(value);
   const peer = (ref: string) => ({ ref, title: builder.title(ref) });
-  const roots = builder.rolled.initiatives.filter(initiative => initiative.open && lane(initiative.lane) >= 0)
+  const roots = builder.rolled.initiatives.filter(initiative => only ? initiative.ref === only.ref : initiative.open && lane(initiative.lane) >= 0)
     .flatMap(initiative => issues([initiative.ref]).map(issue => ({ initiative, item: builder.item(issue) })))
     .sort((a, b) => lane(a.initiative.lane) - lane(b.initiative.lane)
       || (a.initiative.rank ?? Infinity) - (b.initiative.rank ?? Infinity) || compareItems(a.item, b.item));
   const nodes = roots.map(({ initiative, item }) => ({
     item,
-    lane: initiative.lane!,
+    lane: initiative.lane,
     stage: initiative.stage,
     lead: thread(initiative.lead),
     target: initiative.target,
@@ -179,6 +183,80 @@ export function buildInitiatives(config: Config, data: ViewData, closed = false)
     nested: initiative.nested.map(peer),
   }));
   return { nodes, unplaced: builder.rolled.unplaced };
+}
+
+const DAY_MS = 86_400_000;
+const closedAtOf = (issue: KataIssue) => { const at = issue.closed_at ? Date.parse(issue.closed_at) : NaN; return Number.isFinite(at) ? at : null; };
+
+/**
+ * All tasks: every task shown (not in an excluded project, without an excluded label) that the
+ * filters allow, sorted; what the filters can pick from; and, when they name exactly one
+ * initiative, its tree with the rows the other filters allow. `ready` holds the refs in Kata's
+ * ready list, null when it was not read: then the ready filter matches nothing.
+ */
+export function allTasks(config: Config, data: ViewData, filters: TaskFilters, ready: ReadonlySet<string> | null, now = Date.now()):
+  { items: Item[]; facets: Facets; initiative: InitiativeNode | null; unplaced: Rollup["unplaced"] } {
+  const issues = latestByRef(data.work?.issues ?? []);
+  const builder = new ItemBuilder(config, issues, data.recent?.closes, data.work?.gaps);
+  const roots = new Map(builder.rolled.initiatives.map(initiative => [initiative.ref, initiative]));
+  const rows = issues.filter(issue => isVisible(issue, config)).map(issue => ({ issue, item: builder.item(issue) }));
+  const own = (issue: KataIssue, key: string) => meta(issue, key);
+  /** The task's initiative: an initiative's own ticket is in itself. */
+  const initiativeOf = (item: Item) => roots.has(item.ref) ? item.ref : item.initiative?.ref ?? null;
+  const laneOf = (issue: KataIssue, item: Item) => own(issue, config.laneKey) ?? roots.get(initiativeOf(item) ?? "")?.lane ?? null;
+  const stageOf = (issue: KataIssue, item: Item) => own(issue, config.stageKey) ?? roots.get(initiativeOf(item) ?? "")?.stage ?? null;
+  const any = (wanted: readonly string[], value: string | null) => wanted.length === 0 || wanted.includes(value ?? NONE);
+  const words = filters.text.toLowerCase().split(/\s+/).filter(Boolean);
+  const inScope = (issue: KataIssue, item: Item) => {
+    const closed = item.status === "closed";
+    if (filters.status === "open" ? closed : filters.status === "closed" ? !closed : false) return false;
+    return !(closed && filters.closedWithin !== null && (closedAtOf(issue) ?? -Infinity) < now - filters.closedWithin * DAY_MS);
+  };
+  const matches = (issue: KataIssue, item: Item, initiative = true) => {
+    if (!inScope(issue, item)) return false;
+    const text = `${item.ref} ${item.title}`.toLowerCase();
+    if (!words.every(word => text.includes(word))) return false;
+    if (!any(filters.project, item.project) || !filters.label.every(label => item.labels.includes(label))) return false;
+    if (!any(filters.owner, item.owner) || !any(filters.thread, own(issue, config.threadKey))) return false;
+    if (initiative && !any(filters.initiative, initiativeOf(item))) return false;
+    if (!any(filters.lane, laneOf(issue, item)) || !any(filters.stage, stageOf(issue, item))) return false;
+    if (filters.attention.length > 0 && !(filters.attention.includes(ANY) && item.attention !== null) && !any(filters.attention, item.attention)) return false;
+    if (!any(filters.priority, item.priority === null ? null : String(item.priority))) return false;
+    if (filters.state === "ready") return item.status !== "closed" && Boolean(ready?.has(item.ref));
+    if (filters.state === "blocked") return item.status !== "closed" && item.blockedBy.length > 0;
+    return true;
+  };
+  const scoped = rows.filter(({ issue, item }) => inScope(issue, item));
+  const distinct = (values: (string | null)[]) => [...new Set(values.filter((value): value is string => Boolean(value)))].sort((a, b) => a.localeCompare(b));
+  const lanes = distinct(scoped.map(({ issue, item }) => laneOf(issue, item)));
+  const facets: Facets = {
+    projects: distinct(scoped.map(({ item }) => item.project)),
+    labels: distinct(scoped.flatMap(({ item }) => item.labels)),
+    owners: distinct(scoped.map(({ item }) => item.owner)),
+    threads: distinct(scoped.map(({ issue }) => own(issue, config.threadKey))),
+    // Every initiative, open first, then by title. One in an excluded project still holds work shown here.
+    initiatives: [...roots.values()].map(root => ({ ref: root.ref, title: builder.title(root.ref) ?? root.ref, open: root.open, stage: root.stage }))
+      .sort((a, b) => Number(b.open) - Number(a.open) || a.title.localeCompare(b.title)),
+    // The configured lanes first, in their order.
+    lanes: [...config.laneValues.filter(lane => lanes.includes(lane)), ...lanes.filter(lane => !config.laneValues.includes(lane))],
+    stages: distinct(scoped.map(({ issue, item }) => stageOf(issue, item))),
+    attention: config.attentionValues,
+  };
+  const single = filters.initiative.length === 1 && roots.has(filters.initiative[0]!) ? filters.initiative[0]! : null;
+  const initiative = single ? buildInitiatives(config, data, false, {
+    ref: single, keep: issue => matches(issue, builder.item(issue), false),
+  }).nodes[0] ?? null : null;
+  return { items: sortItems(rows.filter(({ issue, item }) => matches(issue, item)).map(({ item }) => item)), facets, initiative, unplaced: builder.rolled.unplaced };
+}
+
+/** One copy of each issue, the most recently updated: a list read across pages can return one twice. */
+function latestByRef(issues: readonly KataIssue[]): KataIssue[] {
+  const latest = new Map<string, KataIssue>();
+  for (const issue of issues) {
+    const seen = latest.get(issue.qualified_id);
+    if (!seen || time(issue.updated_at) > time(seen.updated_at)) latest.set(issue.qualified_id, issue);
+  }
+  return [...latest.values()];
 }
 
 /** The bb threads an initiative view names: leads and delivery owners. */
@@ -261,6 +339,26 @@ export type ThreadRow = {
 };
 
 const RUNNING = new Set(["starting", "active", "stopping", "provisioning"]);
+
+/** How many thread IDs `bb.sdk.threads.list` takes in one call. */
+export const THREADS_PER_CALL = 200;
+
+/**
+ * The bb threads with these IDs, read in calls of at most 200 IDs: first the live ones, then the
+ * archived ones among those not found. A thread in neither is left out.
+ */
+export async function threadRows(ids: readonly string[], list: (threadIds: string[], archived?: boolean) => Promise<ThreadRow[]>): Promise<Map<string, ThreadRow>> {
+  const rows = new Map<string, ThreadRow>();
+  const read = async (wanted: string[], archived?: boolean) => {
+    for (let start = 0; start < wanted.length; start += THREADS_PER_CALL) {
+      for (const row of await list(wanted.slice(start, start + THREADS_PER_CALL), archived)) rows.set(row.id, row);
+    }
+  };
+  const unique = [...new Set(ids)];
+  await read(unique);
+  await read(unique.filter(id => !rows.has(id)), true);
+  return rows;
+}
 
 export function classifyThread(threadId: string, row: ThreadRow | undefined): Coordinator {
   const as = (status: CoordinatorStatus): Coordinator => ({ threadId, title: row ? row.title || row.titleFallback || null : null, status });

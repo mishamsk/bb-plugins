@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.0
+
+- **All tasks**, at the end of the tab strip, lists every Kata task on a page of its own. Filter by text, project, status, labels, owner, thread (`threadKey`), initiative, lane, stage, attention, priority, ready or blocked, and closed within; pick several values per field, remove each as a chip, or **Clear**. The filters live in the route (`all/<key>=<value>/…`), so links, reloads and Back keep them, and the page opens All tasks with the last filters you set there. Group by initiative, owner or project: groups start collapsed, with **Expand all** / **Collapse all**, and an item opened by link opens its group. Agents read it with `{"tab":"all","filters":{…}}`; the result adds `facets`.
+- **By initiative** is gone from the page. An initiative now opens on All tasks as its tree, with the same deliveries, totals, lead, site and Mission control link, whatever its lane, and the other filters apply to its rows; **List** shows it as rows instead. `initiatives/…` links, the thread Info tab's included, open All tasks on the same initiative and item. Agents still read the `initiatives` view.
+- Thread names are read from bb 200 IDs at a time, so a list naming more threads than that shows every name. An owner named like a built-in object key (`constructor`) shows as written.
+
 ## 0.15.0
 
 - Tabs are now **Decisions**, **In progress**, **Recent** and **By initiative**, and the page opens on Decisions (In progress while Decisions is not set up). The Ready and Blocked tabs are gone; agents still read those views through the `view` RPC. Links to `ready` or `blocked`, Mission control's included, open Decisions with the same item.

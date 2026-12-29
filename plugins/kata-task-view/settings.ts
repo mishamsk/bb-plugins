@@ -29,9 +29,9 @@ export const settingsDescriptors = {
 
   excludedProjects: text("Excluded projects", "Comma-separated Kata projects whose items are never shown as rows. Their items still count toward initiatives and can name a row's parent or initiative."),
   excludedLabels: text("Excluded labels", "Comma-separated labels; items with any of them are always hidden, and left out of initiative totals with everything under them."),
-  initiativeLabel: { type: "string", label: "Initiative label", description: "Label that marks an initiative's own ticket, in any Kata project. By initiative needs it.", default: DEFAULT_LABELS.initiative },
-  laneKey: text("Lane key", "Metadata key for an initiative's lane. By initiative needs it."),
-  initiativeLaneValues: text("Initiative lanes", "Comma-separated lane values whose initiatives By initiative shows, in order, such as the Now and Next values."),
+  initiativeLabel: { type: "string", label: "Initiative label", description: "Label that marks an initiative's own ticket, in any Kata project. Initiatives on All tasks need it.", default: DEFAULT_LABELS.initiative },
+  laneKey: text("Lane key", "Metadata key for an initiative's lane, which All tasks can filter by."),
+  initiativeLaneValues: text("Initiative lanes", "Comma-separated lane values, in order, such as the Now and Next values. All tasks lists them first in its lane filter; agents' initiatives view shows these lanes."),
   stageKey: text("Stage key", "Metadata key for an initiative's stage, shown on its header."),
   rankKey: text("Rank key", "Metadata key that orders initiatives within a lane, lowest first; unranked go last."),
   threadKey: text("Thread key", "Metadata key for a bb thread: an initiative's lead, a delivery's owner, or the thread that requested a decision. Reply reads it on the decision card itself."),
@@ -42,7 +42,7 @@ export const settingsDescriptors = {
   attentionValues: text("Attention values", `Comma-separated attention values that count as blocked. ${HUMAN_ATTENTION} asks you and counts toward Needs you; any other value counts as a stall.`),
   attentionMessageKey: text("Attention message key", "Metadata key with the attention reason."),
   somedayKey: text("Someday key", "Metadata key that parks an item; parked items are hidden unless you show them."),
-  recentDays: { type: "number", label: "Recent window (days)", description: "How far back Recent and the closed toggle look.", default: 7, experimental_schema: int(1, 30) },
+  recentDays: { type: "number", label: "Recent window (days)", description: "How far back Recent and an item's Activity look.", default: 7, experimental_schema: int(1, 30) },
   decisionLabel: { type: "string", label: "Decision label", description: "Label that marks decision tickets, in any Kata project. The Decisions tab lists them even when their project is excluded. Empty turns Decisions off.", default: DEFAULT_LABELS.decision },
   decisionFileHost: text("Decision file host", "bb host id that file links on decision cards open on when a link names none. Empty shows such paths as text to copy."),
   writeActor: { ...text("Write actor", "Kata actor that comments and resolves are posted as (--as). Empty keeps the page read-only. When the Kata token carries an identity, it must be this actor, or writes stay off."), experimental_schema: actorSchema },
@@ -118,7 +118,7 @@ export function missingSettings(config: Config): string[] {
   return config.kata.server ? [] : ["kataServer"];
 }
 
-/** Settings By initiative cannot work without. */
+/** Settings agents' By initiative view (`initiatives`) cannot work without. */
 export function missingInitiativeSettings(config: Config): string[] {
   return ([["initiativeLabel", config.initiativeLabel], ["laneKey", config.laneKey], ["initiativeLaneValues", config.laneValues.join(",")]] as const)
     .filter(([, value]) => !value).map(([key]) => key);

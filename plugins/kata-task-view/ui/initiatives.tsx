@@ -53,18 +53,20 @@ function TotalsLine({ totals }: { totals: Totals }) {
 }
 
 /** Each initiative with its deliveries (and the reviews and fixes under them), its other work and nested initiatives, in lane order. */
-export function InitiativeTree({ nodes, selected, compact, now, onOpen, onFilter, missionControlHref }: {
+export function InitiativeTree({ nodes, selected, compact, now, onOpen, onFilter, missionControlHref, empty }: {
   nodes: InitiativeNode[]; selected: string | null; compact: boolean; now: number;
   onOpen: (ref: string, uid?: string | null) => void;
   /** Shows only this initiative, with its detail open. */
   onFilter: (ref: string, uid?: string | null) => void;
   /** Builds the link back to Mission control; null when it is not installed. */
   missionControlHref: (() => string) | null;
+  /** What an initiative with no rows says, when filters (not the work) leave it empty. */
+  empty?: string;
 }) {
   return <div className="divide-y divide-border">
     {nodes.map(node => <section key={node.item.ref} aria-label={node.item.title}>
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5 bg-surface-recessed/40 px-4 py-3">
-        <span className="rounded border border-border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">{node.lane}</span>
+        {node.lane ? <span className="rounded border border-border px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">{node.lane}</span> : null}
         <button type="button" onClick={() => onFilter(node.item.ref, node.item.uid)} className="min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <span className="block truncate text-sm font-semibold text-foreground hover:underline">{node.item.title}</span>
         </button>
@@ -86,7 +88,7 @@ export function InitiativeTree({ nodes, selected, compact, now, onOpen, onFilter
       </header>
       {node.deliveries.length + node.members.length === 0
         ? <p className={cx("px-4 py-3 pl-9 text-xs", node.totals.partial ? "text-warning-text" : "text-muted-foreground")}>
-          {node.totals.partial ? "Nothing listed, but some work could not be read, so some may be missing." : "Nothing open is listed under this initiative."}</p>
+          {node.totals.partial ? "Nothing listed, but some work could not be read, so some may be missing." : empty ?? "Nothing open is listed under this initiative."}</p>
         : <ul className="divide-y divide-border/60">{[
           ...node.deliveries.flatMap(delivery => [
             <ItemRow key={delivery.item.ref} item={delivery.item} tab="initiatives" selected={selected === delivery.item.ref} compact={compact} now={now} onOpen={onOpen} depth={1}

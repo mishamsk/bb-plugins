@@ -15,6 +15,9 @@ const PATHS: Record<string, string[]> = {
   link: ["M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7", "M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"],
   lock: ["M7 11V7a5 5 0 0 1 10 0v4", "M5 11h14v10H5z"],
   tree: ["M4 4h6v4H4z", "M14 16h6v4h-6z", "M14 9h6v4h-6z", "M7 8v9h7", "M7 11h7"],
+  filter: ["M22 3H2l8 9.46V19l4 2v-8.54L22 3z"],
+  search: ["M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z", "m21 21-4.3-4.3"],
+  list: ["M8 6h13", "M8 12h13", "M8 18h13", "M3 6h.01", "M3 12h.01", "M3 18h.01"],
 };
 
 const BUILT_IN: Record<string, string> = {

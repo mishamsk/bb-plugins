@@ -5,7 +5,8 @@ import { z } from "zod";
 export const tags = { view: "view", detail: "detail" } as const;
 export const detailTag = (ref: string) => `detail:${ref}`;
 
-export const TABS = ["decisions", "ready", "in-progress", "blocked", "initiatives", "recent"] as const;
+/** `all` is All tasks: every task, filtered (see `filtersSchema`). */
+export const TABS = ["decisions", "ready", "in-progress", "blocked", "initiatives", "recent", "all"] as const;
 export const tabSchema = z.enum(TABS);
 export type Tab = z.infer<typeof tabSchema>;
 
@@ -80,7 +81,8 @@ export type DeliveryState = z.infer<typeof deliveryStateSchema>;
  */
 export const initiativeNodeSchema = z.object({
   item: itemSchema,
-  lane: z.string(),
+  /** Null only on an initiative All tasks shows by itself that has no lane. */
+  lane: z.string().nullable(),
   stage: z.string().nullable(),
   /** The lead: the root's thread. The Kata assignee is `item.owner`. */
   lead: coordinatorSchema.nullable(),
@@ -180,7 +182,8 @@ export type Decision = z.infer<typeof decisionSchema>;
 export type DecisionDelivery = z.infer<typeof decisionDeliverySchema>;
 
 /** Parts of a view that could not be read; the rest still shows. */
-export const unavailablePartSchema = z.enum(["open", "ready", "initiatives", "recent", "close-details", "coordinators", "decisions", "decisions-closed"]);
+/** `tasks` is All tasks' read of every issue (the one By initiative reads, as `initiatives`). */
+export const unavailablePartSchema = z.enum(["open", "ready", "initiatives", "tasks", "recent", "close-details", "coordinators", "decisions", "decisions-closed"]);
 export type UnavailablePart = z.infer<typeof unavailablePartSchema>;
 
 /** bb thread names by thread id. */
@@ -188,6 +191,62 @@ export const threadNamesSchema = z.record(z.string(), z.string());
 export type ThreadNames = z.infer<typeof threadNamesSchema>;
 
 const countSchema = z.object({ total: z.number(), someday: z.number() }).strict().nullable();
+
+const values = z.array(z.string().min(1).max(200)).max(50).default([]);
+/**
+ * All tasks' filters; every field must match (AND). Within a list field any value matches (OR),
+ * except `label`, which needs every label, like `kata list --label`. In `owner`, `thread`,
+ * `initiative`, `lane`, `stage`, `attention` and `priority`, `-` matches an item without one;
+ * in `attention`, `*` matches any flag. `lane` and `stage` match the item's own value, else its
+ * initiative's; `initiative` matches the initiative itself and the work under it.
+ */
+export const filtersSchema = z.object({
+  /** Words in the title or ref, ignoring case. */
+  text: z.string().max(200).default(""),
+  project: values,
+  status: z.enum(["open", "closed", "all"]).default("open"),
+  label: values,
+  /** The Kata owner (assignee). */
+  owner: values,
+  /** The `threadKey` metadata (`bb.thread`). */
+  thread: values,
+  initiative: values,
+  lane: values,
+  stage: values,
+  attention: values,
+  /** `0` to `4`, or `-` for unset. */
+  priority: values,
+  /** `ready`: in Kata's ready list. `blocked`: open with an open blocker. */
+  state: z.enum(["any", "ready", "blocked"]).default("any"),
+  /** Closed items only when closed within this many days; open items are unaffected. */
+  closedWithin: z.number().int().min(1).max(365).nullable().default(null),
+}).strict();
+export type TaskFilters = z.infer<typeof filtersSchema>;
+export const DEFAULT_FILTERS: TaskFilters = filtersSchema.parse({});
+/** List filters, in the order the route writes them. */
+export const LIST_FILTERS = ["project", "label", "owner", "thread", "initiative", "lane", "stage", "attention", "priority"] as const satisfies readonly (keyof TaskFilters)[];
+export type ListFilter = typeof LIST_FILTERS[number];
+/** Matches an item without the field (`owner`, `lane`, ...). */
+export const NONE = "-";
+/** In `attention`: matches any flag. */
+export const ANY = "*";
+
+/**
+ * The values All tasks can filter by, among the tasks its status and closed-within filters
+ * allow: projects, labels, owners, threads, lanes and stages in use. Initiatives are every
+ * initiative root, open or closed, in any project; attention values are the configured ones.
+ */
+export const facetsSchema = z.object({
+  projects: z.array(z.string()),
+  labels: z.array(z.string()),
+  owners: z.array(z.string()),
+  threads: z.array(z.string()),
+  initiatives: z.array(z.object({ ref: z.string(), title: z.string(), open: z.boolean(), stage: z.string().nullable() }).strict()),
+  lanes: z.array(z.string()),
+  stages: z.array(z.string()),
+  attention: z.array(z.string()),
+}).strict();
+export type Facets = z.infer<typeof facetsSchema>;
 
 export const viewSchema = z.object({
   tab: tabSchema,
@@ -221,6 +280,8 @@ export const viewSchema = z.object({
   initiatives: z.array(initiativeNodeSchema),
   /** Decisions only: the open cards split by state, and the cards closed in the recent window. */
   decisions: decisionGroupsSchema.nullable(),
+  /** All tasks only: what the filters can pick from. With one initiative in the filter, `initiatives` holds its tree, its rows filtered too. */
+  facets: facetsSchema.nullable(),
   /** Names of the bb threads the view names (owners, closers), by thread id; a thread bb does not know is left out. */
   threadNames: threadNamesSchema,
   /** Row counts of the tabs whose data is cached; someday counts the parked rows within. Decisions counts the cards that need you. */
@@ -324,7 +385,9 @@ const viewInput = z.object({
   refresh: z.boolean().default(false),
   /** By initiative only: also list work closed in the recent window. */
   closed: z.boolean().default(false),
-}).strict().nullable().transform(value => value ?? { tab: "ready" as const, refresh: false, closed: false });
+  /** All tasks only: which tasks to list; the defaults list every open task. */
+  filters: filtersSchema.default(DEFAULT_FILTERS),
+}).strict().nullable().transform(value => value ?? { tab: "ready" as const, refresh: false, closed: false, filters: DEFAULT_FILTERS });
 
 /** A write bound to the request the user reviewed. */
 const guardedInput = z.object({
@@ -338,7 +401,7 @@ export type ThreadInitiative = z.infer<typeof threadInitiativeSchema>;
 
 export const rpcContract = defineRpcContract({
   view: {
-    experimental_description: "One tab of the task view: ready, in-progress, blocked, initiatives or recent, from cached Kata reads.",
+    experimental_description: "One tab of the task view: decisions, ready, in-progress, blocked, initiatives, recent, or all (All tasks, with filters), from cached Kata reads.",
     input: viewInput,
     output: viewSchema,
     tags: () => [tags.view],

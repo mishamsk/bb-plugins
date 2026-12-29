@@ -1,6 +1,6 @@
 ---
 name: kata-task-view
-description: Read the Kata task view (decisions, in progress, recent, by initiative, plus ready and blocked) from the CLI, flag a task so it shows as needing the user, and know what the Tasks page writes to Kata, including Reply on decision cards.
+description: Read the Kata task view (decisions, in progress, recent, all tasks with filters, by initiative, plus ready and blocked) from the CLI, link the user to a filtered task list or card, flag a task so it shows as needing the user, and know what the Tasks page writes to Kata, including Reply on decision cards.
 ---
 
 The Tasks page in bb (the `kata-task-view` plugin) shows task-level Kata work
@@ -26,11 +26,31 @@ printf '{"tab":"blocked"}' > "$TMPDIR/tab.json"
 bb plugin rpc call kata-task-view view --input-file "$TMPDIR/tab.json" --json
 ```
 
-`tab` is `decisions`, `in-progress`, `recent`, `initiatives`, `ready` or `blocked`. The page
-shows only the first four as tabs; `ready` and `blocked` are CLI-only. Add
-`"refresh":true` to read Kata again instead of the short cache, and
-`"closed":true` with `initiatives` to also list work closed recently (totals
-always count it).
+`tab` is `decisions`, `in-progress`, `recent`, `all`, `initiatives`, `ready` or
+`blocked`. The page shows the first three as tabs and `all` as All tasks;
+`initiatives`, `ready` and `blocked` are CLI-only. Add `"refresh":true` to read
+Kata again instead of the short cache, and `"closed":true` with `initiatives`
+to also list work closed recently (totals always count it).
+
+`all` takes `"filters"`, every field optional; the default lists every open
+task:
+
+```sh
+printf '{"tab":"all","filters":{"initiative":["<project>#<id>"],"status":"all","label":["bug"]}}' > "$TMPDIR/all.json"
+bb plugin rpc call kata-task-view view --input-file "$TMPDIR/all.json" --json
+```
+
+Filters are `text` (words in the title or ref), `status` (`open`, `closed`,
+`all`), `project`, `label`, `owner`, `thread` (`values.threadKey`),
+`initiative`, `lane`, `stage`, `attention`, `priority` (`"0"`–`"4"`), `state`
+(`any`, `ready` for Kata's ready list, `blocked` for an open blocker) and
+`closedWithin` (days). The list fields are arrays: any value matches, except
+`label`, which needs all. `"-"` matches a task without the field, and `"*"` in
+`attention` any flag. Lane and stage are the task's own, else its
+initiative's; an initiative matches its own ticket and the work under it. The
+result has the matching `items`, `facets` (the values in use), and with one
+initiative in `filters.initiative`, that initiative's tree in `initiatives`,
+its rows filtered too.
 
 The result has `items` (rows with `ref`, `title`, `priority` where 0 is the
 highest, `owner`, `labels`, `attention`, `attentionMessage`, `blockedBy`,
@@ -84,16 +104,22 @@ bb plugin rpc call kata-task-view detail --input-file "$TMPDIR/item.json" --json
 ## Link the user to a card
 
 Tasks is where the user reviews a card. Link to the panel route, in any
-project, with or without an initiative (`#` percent-encoded as `%23`):
+project (`#` percent-encoded as `%23`):
 
 ```text
 /plugins/kata-task-view/tasks/<tab>/<project%23short>[/<uid>]
-/plugins/kata-task-view/tasks/initiatives/<initiative%23ref|all>/<project%23short>[/<uid>]
+/plugins/kata-task-view/tasks/all[/<key>=<value>[,<value>...]...][/<project%23short>[/<uid>]]
 ```
 
 Use `decisions` as `<tab>` for a decision card (`in-progress` or `recent` for
-other work), and add the issue UID whenever you have it. Older `ready` and
-`blocked` links still open the item, on Decisions. A bare short ID never opens. A ref that is missing from its
+other work), and add the issue UID whenever you have it. `all` is All tasks:
+each filter is one segment before the item, with the keys above (`closed`
+for `closedWithin`) and each value percent-encoded. For example
+`all/initiative=acme%23i1` shows that initiative's tree and
+`all/label=bug/status=all/acme%23t1/<uid>` every task labelled `bug` with one
+open. Older `ready` and `blocked` links still open the item, on Decisions, and
+`initiatives/<initiative%23ref|all>/<project%23short>[/<uid>]` links open All
+tasks on that initiative. A bare short ID never opens. A ref that is missing from its
 project, or now names another UID, shows a fallback and never another card.
 
 ## Flag that you need the user

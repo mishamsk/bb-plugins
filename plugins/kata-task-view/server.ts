@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { HUMAN_ATTENTION } from "bb-initiative-rollup/index.ts";
 import { deliverAnswer, deliveryView, dropPending, PENDING_MAX_AGE_MS, readDelivery, readPending, saveDelivery, savePending, type DeliveryContext, type PendingAnswer } from "./delivery.ts";
-import { detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskView, type ThreadInitiative, type ThreadNames, type UnavailablePart, type WriteResult } from "./contract.ts";
+import { DEFAULT_FILTERS, detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskFilters, type TaskView, type ThreadInitiative, type ThreadNames, type UnavailablePart, type WriteResult } from "./contract.ts";
 import { inheritedKataEnv, WriteScopes } from "./scope.ts";
 import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, MAX_BODY, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
-import { answerIdOf, buildInitiatives, classifyThread, decisionGroups, detailLinks, detailThreadIds, initiativesByThread, initiativeThreads, isDecision, issueActivity, ItemBuilder, namesOf, parseDecision, showIssue, tabCounts, tabItems, THREAD_ID, viewThreadIds, type ThreadRow, type ViewData } from "./model.ts";
+import { allTasks, answerIdOf, buildInitiatives, classifyThread, decisionGroups, detailLinks, detailThreadIds, initiativesByThread, initiativeThreads, isDecision, issueActivity, ItemBuilder, namesOf, parseDecision, showIssue, tabCounts, tabItems, THREAD_ID, threadIdsIn, threadRows, viewThreadIds, type ThreadRow, type ViewData } from "./model.ts";
 import { missingDecisionSettings, missingInitiativeSettings, missingSettings, parseConfig, settingsDescriptors, writesEnabled, type Config } from "./settings.ts";
 
 export { timing } from "./delivery.ts";
@@ -21,7 +21,7 @@ const DETAIL_LIMIT = 50;
 const RECENT_PAGES = 10;
 /** Pages of decision cards read (2,000 cards, open and closed); past this the list counts as cut off. */
 const DECISION_PAGES = 10;
-/** Pages of issues read per project for By initiative (2,000 rows, open and closed); past this the project counts as cut off. */
+/** Pages of issues read per project for By initiative and All tasks (2,000 rows, open and closed); past this the project counts as cut off. */
 const WORK_PAGES = 10;
 /**
  * The shape of the stored last good copies. Bump it whenever a dataset's value changes shape:
@@ -382,7 +382,7 @@ export default async function plugin(bb: BbPluginApi) {
   });
   const datasets = [projects, open, ready, work, recent, decisions, decisionsClosed];
 
-  /** Coordinator threads by id, from bb; null when bb could not be read. */
+  /** Coordinator threads by id, from bb, in calls of at most 200 ids; null when bb could not be read. */
   async function readThreads(ids: string[], signal: AbortSignal): Promise<Map<string, Coordinator> | null> {
     const unique = [...new Set(ids)];
     const found = new Map<string, Coordinator>();
@@ -390,9 +390,7 @@ export default async function plugin(bb: BbPluginApi) {
     try {
       const list = async (threadIds: string[], archived?: boolean) =>
         await bb.sdk.threads.list({ threadIds, includeHidden: true, limit: threadIds.length, ...(archived === undefined ? {} : { archived }), signal }) as ThreadRow[];
-      const rows = new Map((await list(unique)).map(row => [row.id, row]));
-      const missing = unique.filter(id => !rows.has(id));
-      if (missing.length > 0) for (const row of await list(missing, true)) rows.set(row.id, row);
+      const rows = await threadRows(unique, list);
       for (const id of unique) found.set(id, classifyThread(id, rows.get(id)));
       return found;
     } catch (error) {
@@ -414,7 +412,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   /**
    * The thread Info row: the initiatives with a site of the thread, or else of its nearest ancestor
-   * with any initiative. Reads the copy By initiative caches. The row is extra, so any failure,
+   * with any initiative. Reads the copy of every issue All tasks caches. The row is extra, so any failure,
    * older copy or incomplete read gives none: a ticket it missed could name another initiative.
    */
   async function threadInitiatives(threadId: string): Promise<ThreadInitiative[]> {
@@ -459,12 +457,12 @@ export default async function plugin(bb: BbPluginApi) {
       attentionMessageKey: config?.attentionMessageKey || null,
       recentDays: config?.recentDays ?? 7,
     },
-    items: [], initiatives: [], decisions: null, threadNames: {},
+    items: [], initiatives: [], decisions: null, facets: null, threadNames: {},
     counts: { decisions: null, ready: null, "in-progress": null, blocked: null, initiatives: null, recent: null },
     ...extra,
   });
 
-  async function view(tab: Tab, refresh: boolean, closed: boolean): Promise<TaskView> {
+  async function view(tab: Tab, refresh: boolean, closed: boolean, filters: TaskFilters = DEFAULT_FILTERS): Promise<TaskView> {
     return withRun(async run => {
       const { config } = run;
       const missing = missingSettings(config);
@@ -482,6 +480,8 @@ export default async function plugin(bb: BbPluginApi) {
       if (tab === "ready") { want("ready", ready); want("open", open); }
       if (tab === "in-progress" || tab === "blocked") want("open", open);
       if (tab === "initiatives") want("initiatives", work);
+      // Kata's ready list says which tasks are ready; read only for that filter.
+      if (tab === "all") { want("tasks", work); if (filters.state === "ready") want("ready", ready); }
       if (tab === "recent") { want("recent", recent); want("open", open); }
       // The open list names each ticket's initiative.
       if (tab === "decisions") { want("decisions", decisions); want("open", open); want("decisions-closed", decisionsClosed); }
@@ -496,8 +496,10 @@ export default async function plugin(bb: BbPluginApi) {
       if (refresh) invalidate([tags.view]);
       const primary = loaded.get(needs[0]!.part)!;
       const value = <T>(part: UnavailablePart) => (loaded.get(part)?.value ?? null) as T | null;
-      // By initiative's read of every issue, when cached, places the rows of other tabs under their initiative too.
-      const data = viewData(value<Open>("open"), value<Ready>("ready"), value<Work>("initiatives") ?? work.cached(config)?.value ?? null, value<Recent>("recent"), value<Decisions>("decisions"), value<Decisions>("decisions-closed"));
+      // By initiative's read of every issue, when cached, places the rows of other tabs under their
+      // initiative too. All tasks takes the close details of a cached Recent read.
+      const data = viewData(value<Open>("open"), value<Ready>("ready"), value<Work>("initiatives") ?? value<Work>("tasks") ?? work.cached(config)?.value ?? null,
+        value<Recent>("recent") ?? (tab === "all" ? recent.cached(config)?.value ?? null : null), value<Decisions>("decisions"), value<Decisions>("decisions-closed"));
       const unavailable = needs.filter(need => !loaded.get(need.part)!.value).map(need => need.part);
       const warnings: string[] = [];
       const recentValue = value<Recent>("recent");
@@ -505,21 +507,34 @@ export default async function plugin(bb: BbPluginApi) {
         unavailable.push("close-details");
         warnings.push(`Close details could not be read for ${recentValue.auditFailed.join(", ")}.`);
       }
-      const workValue = tab === "initiatives" ? value<Work>("initiatives") : null;
-      let initiatives = workValue ? buildInitiatives(config, data, closed) : null;
+      const workPart: UnavailablePart | null = tab === "initiatives" ? "initiatives" : tab === "all" ? "tasks" : null;
+      const workValue = workPart ? value<Work>(workPart) : null;
+      const readySet = tab === "all" && filters.state === "ready" ? new Set(value<Ready>("ready")?.issues.map(issue => issue.qualified_id) ?? []) : null;
+      // All tasks' list and, with one initiative in its filters, that initiative's tree; By initiative's trees.
+      const listed: { tasks: ReturnType<typeof allTasks> | null } = { tasks: null };
+      const build = () => {
+        if (tab !== "all") return buildInitiatives(config, data, closed);
+        const tasks = listed.tasks = allTasks(config, data, filters, readySet);
+        return { nodes: tasks.initiative ? [tasks.initiative] : [], unplaced: tasks.unplaced };
+      };
+      let initiatives = workValue ? build() : null;
+      // The trees name their lead and delivery threads, read from bb before they are built again.
       if (initiatives && config.threadKey && initiativeThreads(initiatives.nodes).length > 0) {
         const threads = await readThreads(initiativeThreads(initiatives.nodes), run.signal);
         ensureCurrent(run);
         if (threads) data.threads = threads;
         else { data.threadsUnavailable = true; unavailable.push("coordinators"); }
-        initiatives = buildInitiatives(config, data, closed);
+        initiatives = build();
       }
       if (workValue && workValue.failed.length > 0) {
-        warnings.push(`Kata could not read ${workValue.failed.join(", ")}, so every initiative's totals are partial.`);
+        warnings.push(tab === "all" ? `Kata could not read ${workValue.failed.join(", ")}, so their tasks are missing.`
+          : `Kata could not read ${workValue.failed.join(", ")}, so every initiative's totals are partial.`);
       }
       if (workValue?.projects.error) {
-        warnings.push("Kata's project list could not be read, so an older copy was used and every initiative's totals are partial.");
+        warnings.push(tab === "all" ? "Kata's project list could not be read, so an older copy was used and a new project's tasks may be missing."
+          : "Kata's project list could not be read, so an older copy was used and every initiative's totals are partial.");
       }
+      if (readySet && !value<Ready>("ready")) warnings.push("Kata's ready list could not be read, so the Ready filter matches nothing.");
       const unplaced = initiatives?.unplaced ?? [];
       if (unplaced.length > 0) {
         warnings.push(`The parent of ${unplaced.slice(0, 5).map(entry => entry.ref).join(", ")}${unplaced.length > 5 ? ` and ${unplaced.length - 5} more` : ""} could not be read, so ${unplaced.length === 1 ? "its initiative is" : "their initiatives are"} unknown.`);
@@ -541,7 +556,7 @@ export default async function plugin(bb: BbPluginApi) {
       const incomplete = needs.map(need => need.part).filter(part => cut.includes(part) || loaded.get(part)!.state === "stale"
         || (part === "recent" && Boolean(recentValue && (recentValue.undated > 0 || recentValue.unread.length > 0 || recentValue.auditFailed.length > 0
           || recentValue.projects.error)))
-        || (part === "initiatives" && Boolean(workValue && (workValue.failed.length > 0 || workValue.projects.error))));
+        || (part === workPart && Boolean(workValue && (workValue.failed.length > 0 || workValue.projects.error))));
       const truncated = cut.length > 0;
       if (truncated) warnings.push("Kata cut a list off at its row limit; some items may be missing.");
       const stale = states.find(part => part.state === "stale");
@@ -556,8 +571,11 @@ export default async function plugin(bb: BbPluginApi) {
       });
       const shown: TaskView = tab === "initiatives" ? { ...base, initiatives: initiatives?.nodes ?? [] }
         : tab === "decisions" ? { ...base, decisions: decisionGroups(config, data) }
+        : tab === "all" ? { ...base, items: listed.tasks?.items ?? [], initiatives: initiatives?.nodes ?? [], facets: listed.tasks?.facets ?? null }
         : { ...base, items: tabItems(tab, config, data) ?? [] };
-      return { ...shown, threadNames: await threadNames(run, viewThreadIds(shown), data.threads) };
+      // All tasks names the owners and threads its filters offer too.
+      const named = [...viewThreadIds(shown), ...threadIdsIn([...shown.facets?.owners ?? [], ...shown.facets?.threads ?? []])];
+      return { ...shown, threadNames: await threadNames(run, [...new Set(named)], data.threads) };
     });
   }
 
@@ -1127,7 +1145,7 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   bb.rpc.register(rpcContract, {
-    view: ({ tab, refresh, closed }) => view(tab, refresh, closed),
+    view: ({ tab, refresh, closed, filters }) => view(tab, refresh, closed, filters),
     detail: ({ ref, uid, refresh }) => detail(ref, uid, refresh),
     threadInitiatives: async ({ threadId }) => ({ initiatives: await threadInitiatives(threadId) }),
     links: async () => {

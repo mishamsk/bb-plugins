@@ -95,6 +95,27 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
     ["stale", false, [true, true, true], ["Kata's project list could not be read, so an older copy was used and every initiative's totals are partial."]]);
   await view("initiatives", { refresh: true });
 
+  // All tasks: every task shown, open by default, from the same read of every issue. The plans
+  // project is excluded, so its tickets are not rows, but plans#one still holds work shown here.
+  const allOpen = await view("all");
+  assert.deepEqual(allOpen.items.map(item => item.ref).sort(), ["acme#a1", "acme#a2", "acme#a3", "acme#a4", "tools#d8", "tools#i1", "tools#t1"]);
+  assert.deepEqual([allOpen.state, allOpen.complete, allOpen.initiatives, allOpen.facets?.projects, allOpen.facets?.owners, allOpen.facets?.threads, allOpen.facets?.lanes],
+    ["ok", true, [], ["acme", "tools"], ["ana", "bo"], ["thr_dev", "thr_one"], ["now"]]);
+  assert.deepEqual(allOpen.facets?.initiatives.map(each => [each.ref, each.title]), [["plans#two", "Billing cleanup"], ["plans#one", "Faster onboarding"], ["tools#i1", "Ship the plugin"]]);
+  // The owners and threads the filters offer are named too.
+  assert.deepEqual(allOpen.threadNames, { thr_one: "Onboarding coordinator" });
+  // Mission control's Tasks link: one initiative, as its tree with the lead and totals By initiative showed, and its tasks.
+  const onboarding = await view("all", { filters: { initiative: ["plans#one"], status: "all" } });
+  assert.deepEqual(onboarding.items.map(item => item.ref), ["tools#t1", "acme#a1", "acme#a2", "tools#late", "acme#c1"]);
+  assert.deepEqual(onboarding.initiatives.map(node => [node.item.ref, node.lane, node.lead, node.totals.deliveries, node.deliveries.map(delivery => [delivery.item.ref, delivery.members.map(item => item.ref)])]), [
+    ["plans#one", "now", lead, 4, [["tools#t1", []], ["acme#a1", ["acme#a2"]], ["tools#late", []], ["acme#c1", []]]],
+  ]);
+  // Filters combine, in the list and in the tree; Ready is Kata's ready list.
+  const flagged = await view("all", { filters: { initiative: ["plans#one"], label: ["backend"], attention: ["*"] } });
+  assert.deepEqual([flagged.items.map(item => item.ref), flagged.initiatives[0]!.deliveries.map(delivery => [delivery.item.ref, delivery.members.length])], [["acme#a1"], [["acme#a1", 0]]]);
+  assert.deepEqual((await view("all", { filters: { state: "ready" } })).items.map(item => item.ref), ["acme#a4"]);
+  assert.equal(currentView(onboarding), onboarding);
+
   // Recent dates each close by the item or its close event, never by its last update, and reads
   // every page of closed items: the import closed yesterday sits below 200 older closes, and the
   // reimported close on two pages is listed once. A close event in the window names the item that

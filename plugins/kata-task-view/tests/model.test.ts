@@ -2,10 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ANSWER_KEY, refOf } from "bb-initiative-rollup/index.ts";
 import { expected, records, root } from "bb-initiative-rollup/fixtures/four-deliveries.ts";
+import { DEFAULT_FILTERS, type TaskFilters } from "../contract.ts";
 import { issueSchema, type KataIssue } from "../kata.ts";
-import { buildInitiatives, decisionGroups, detailThreadIds, isDecision, namesOf, parseDecision, tabCounts, tabItems, viewThreadIds } from "../model.ts";
+import { allTasks, buildInitiatives, decisionGroups, detailThreadIds, isDecision, namesOf, parseDecision, tabCounts, tabItems, threadRows, viewThreadIds, type ThreadRow } from "../model.ts";
 import { groupItems, revealItem, threadLink, threadName } from "../ui/groups.ts";
-import { groupScope, isCollapsed, namesTab, parseRoute, routePath, withAll, withGroup } from "../ui/state.ts";
+import { allRoute, filterCount, foldedByDefault, groupingFor, groupScope, isCollapsed, namesTab, parseRoute, prefsOf, readPrefs, routePath, savePrefs, withAll, withGroup, withValue } from "../ui/state.ts";
 import { parseConfig } from "../settings.ts";
 
 const config = parseConfig({
@@ -131,15 +132,37 @@ test("a decision card reads with every field optional, and splits by state", () 
 });
 
 test("a link opens one exact item: a project-qualified ref, and its UID when the link names one", () => {
-  assert.deepEqual(parseRoute("decisions/plans%23d1/uid-d1"), { tab: "decisions", filter: null, open: "plans#d1", uid: "uid-d1" });
-  assert.deepEqual(parseRoute("decisions/plans%23d1"), { tab: "decisions", filter: null, open: "plans#d1", uid: null });
-  assert.deepEqual(parseRoute("initiatives/all/tools%23d8/uid-d8"), { tab: "initiatives", filter: null, open: "tools#d8", uid: "uid-d8" });
-  for (const route of ["decisions/plans#d1/uid-d1", "initiatives/plans#one/acme#a1", "in-progress"]) assert.equal(routePath(parseRoute(route)), route);
-  // No tab, or a retired one Mission control still links to, opens the default tab with the item it names.
-  assert.deepEqual(parseRoute(""), { tab: "decisions", filter: null, open: null, uid: null });
-  assert.deepEqual(parseRoute("blocked/acme%23a2/uid-a2"), { tab: "decisions", filter: null, open: "acme#a2", uid: "uid-a2" });
-  assert.deepEqual(parseRoute("ready/acme%23a4"), { tab: "decisions", filter: null, open: "acme#a4", uid: null });
-  assert.deepEqual(["", "ready/acme%23a4", "recent", "initiatives/plans%23one"].map(namesTab), [false, false, true, true]);
+  const none = DEFAULT_FILTERS;
+  assert.deepEqual(parseRoute("decisions/plans%23d1/uid-d1"), { tab: "decisions", filters: none, open: "plans#d1", uid: "uid-d1" });
+  assert.deepEqual(parseRoute("decisions/plans%23d1"), { tab: "decisions", filters: none, open: "plans#d1", uid: null });
+  for (const route of ["decisions/plans#d1/uid-d1", "all/initiative=plans%23one/acme#a1", "in-progress", "all"]) assert.equal(routePath(parseRoute(route)), route);
+  // No tab, or a retired one older links name, opens the default tab with the item it names.
+  assert.deepEqual(parseRoute(""), { tab: "decisions", filters: none, open: null, uid: null });
+  assert.deepEqual(parseRoute("blocked/acme%23a2/uid-a2"), { tab: "decisions", filters: none, open: "acme#a2", uid: "uid-a2" });
+  assert.deepEqual(parseRoute("ready/acme%23a4"), { tab: "decisions", filters: none, open: "acme#a4", uid: null });
+  assert.deepEqual(["", "ready/acme%23a4", "recent", "initiatives/plans%23one", "all/acme%23a1"].map(namesTab), [false, false, true, true, true]);
+
+  // By initiative's links, the thread Info tab's and stale ones, open All tasks with the same initiative and item.
+  assert.deepEqual(parseRoute("initiatives"), allRoute(none));
+  assert.deepEqual(parseRoute("initiatives/plans%23one"), allRoute({ ...none, initiative: ["plans#one"] }));
+  assert.deepEqual(parseRoute("initiatives/plans%23one/acme%23a1/uid-a1"), allRoute({ ...none, initiative: ["plans#one"] }, "acme#a1", "uid-a1"));
+  assert.deepEqual(parseRoute("initiatives/all/tools%23d8/uid-d8"), allRoute(none, "tools#d8", "uid-d8"));
+  // Mission control's links: an initiative's tasks, a ready task, and any other task.
+  assert.deepEqual(parseRoute("all/initiative=acme%23i1"), allRoute({ ...none, initiative: ["acme#i1"] }));
+  assert.deepEqual(parseRoute("all/state=ready/tools%23r1/uid-r1"), allRoute({ ...none, state: "ready" }, "tools#r1", "uid-r1"));
+  assert.deepEqual(parseRoute("all/tools%23d8/uid-d8"), allRoute(none, "tools#d8", "uid-d8"));
+
+  // Every filter rides in the route, a value with a slash, comma or percent sign included; bb
+  // encodes each segment once more, and the page reads it back as it was.
+  const every: TaskFilters = {
+    text: "a/b, 100%", project: ["acme", "tools"], status: "all", label: ["q,3", "ops"], owner: ["-"], thread: ["thr_one"],
+    initiative: ["plans#one"], lane: ["now"], stage: ["build"], attention: ["*"], priority: ["0", "-"], state: "blocked", closedWithin: 30,
+  };
+  const path = routePath(allRoute(every, "acme#a1", "uid-a1"));
+  assert.deepEqual(parseRoute(path.split("/").map(encodeURIComponent).join("/")), allRoute(every, "acme#a1", "uid-a1"));
+  assert.equal(routePath(allRoute({ ...none, initiative: ["acme#i1"] })), "all/initiative=acme%23i1");
+  // An unknown key, or a value a filter does not take, is left out.
+  assert.deepEqual(parseRoute("all/status=maybe/closed=x/bogus=1/label=ops"), allRoute({ ...none, label: ["ops"] }));
 });
 
 test("threads show by their bb name, by id when bb does not name them, and names link to the thread or the initiative", () => {
@@ -156,6 +179,8 @@ test("threads show by their bb name, by id when bb does not name them, and names
   const names = namesOf([{ threadId: "thr_named", title: "Onboarding lead", status: "idle" }, { threadId: "thr_gone", title: null, status: "missing" }]);
   assert.deepEqual(names, { thr_named: "Onboarding lead" });
   assert.deepEqual([threadName(names, "thr_named"), threadName(names, "thr_gone"), threadName(names, "ana")], ["Onboarding lead", "thr_gone", "ana"]);
+  // An owner named like an inherited key shows as written, never as what the map inherits.
+  assert.deepEqual(["constructor", "__proto__", "toString"].map(id => threadName(names, id)), ["constructor", "__proto__", "toString"]);
   assert.deepEqual([threadLink(names, "thr_named"), threadLink(names, "thr_gone"), threadLink(undefined, "thr_named")], ["thr_named", null, null]);
   assert.deepEqual(groupItems(items, "owner", names).map(group => [group.key, group.label, group.target, group.items.length]), [
     ["thr_named", "Onboarding lead", { kind: "thread", threadId: "thr_named" }, 2],
@@ -189,4 +214,102 @@ test("each list keeps which of its groups are collapsed, per grouping, and Expan
   assert.deepEqual(revealItem(collapsed, scope, groups, "acme#a2"), { [scope]: { ana: true, bo: false } });
   assert.equal(revealItem(withGroup(collapsed, scope, "bo", false), scope, groups, "acme#a2"), null);
   assert.equal(revealItem(collapsed, scope, groups, "acme#zz"), null);
+
+  // All tasks' groups start collapsed; an item opened from a link opens its group there too.
+  const all = groupScope("all", "owner");
+  assert.deepEqual([foldedByDefault("all"), foldedByDefault("in-progress"), isCollapsed({}, all, "ana", foldedByDefault("all"))], [true, false, true]);
+  assert.deepEqual(revealItem({}, all, groups, "acme#a2", true), { [all]: { bo: false } });
+  assert.equal(revealItem({ [all]: { bo: false } }, all, groups, "acme#a2", true), null);
+});
+
+test("bb thread names are read 200 IDs at a time, live threads first, then archived ones", async () => {
+  const ids = Array.from({ length: 450 }, (_, index) => `thr_${String(index).padStart(4, "0")}`);
+  const calls: [number, boolean | undefined][] = [];
+  const rows = await threadRows([...ids, ids[0]!], async (threadIds, archived) => {
+    calls.push([threadIds.length, archived]);
+    return threadIds.filter(id => id.endsWith("7") === Boolean(archived))
+      .map((id): ThreadRow => ({ id, title: `Name ${id}`, status: "idle", archivedAt: archived ? 1 : null, hasPendingInteraction: false }));
+  });
+  assert.deepEqual(calls, [[200, undefined], [200, undefined], [50, undefined], [45, true]]);
+  assert.deepEqual([rows.size, rows.get("thr_0449")?.title, rows.get("thr_0447")?.archivedAt], [450, "Name thr_0449", 1]);
+});
+
+const allConfig = parseConfig({
+  kataServer: "https://kata.example", excludedLabels: "scratch", laneKey: "lane", initiativeLaneValues: "now,next", stageKey: "stage", threadKey: "thread",
+  attentionKey: "attention", attentionValues: "needs-human,stuck",
+});
+const now = Date.parse("2026-02-01T00:00:00Z");
+const daysAgo = (days: number) => new Date(now - days * 86_400_000).toISOString();
+const board = [
+  issue("home#one", { title: "Faster onboarding", labels: ["initiative"], priority: 1, metadata: { lane: "now", stage: "build" } }),
+  issue("home#a1", { title: "Choose the date", owner: "thr_ana", priority: 1, labels: ["backend", "ops"], parent: { qualified_id: "home#one" }, metadata: { attention: "needs-human", thread: "thr_ana" } }),
+  issue("home#a2", { title: "Write the migration", priority: 2, labels: ["backend"], parent: { qualified_id: "home#a1" }, blocked_by: [{ qualified_id: "home#a1", status: "open" }], metadata: { thread: "thr_dev" } }),
+  issue("tools#t1", { title: "Ship the CLI flag", owner: "bo", priority: 0, labels: ["cli"] }),
+  issue("tools#t2", { title: "Scratch work", labels: ["scratch"] }),
+  issue("tools#r1", { title: "Tidy the docs", metadata: { stage: "triage" } }),
+  issue("tools#c1", { title: "Add the flag", owner: "bo", status: "closed", closed_reason: "done", closed_at: daysAgo(2), parent: { qualified_id: "home#one" } }),
+  issue("tools#c0", { title: "Old work", status: "closed", closed_reason: "done", closed_at: daysAgo(40) }),
+];
+
+test("All tasks combines its filters, each one narrowing the list, and shows one initiative as its tree", () => {
+  const data = { work: { issues: board, gaps: {} } };
+  const refs = (change: Partial<TaskFilters>, ready: Set<string> | null = new Set(["tools#r1"])) =>
+    allTasks(allConfig, data, { ...DEFAULT_FILTERS, ...change }, ready, now).items.map(item => item.ref);
+  // Every open task shown, by priority; the excluded label hides tools#t2.
+  assert.deepEqual(refs({}), ["tools#t1", "home#one", "home#a1", "home#a2", "tools#r1"]);
+  // Within a filter any value matches, except labels, which must all be there; across filters all must match.
+  assert.deepEqual(refs({ project: ["home"], label: ["backend"], owner: ["-"] }), ["home#a2"]);
+  assert.deepEqual([refs({ label: ["backend", "ops"] }), refs({ project: ["home", "tools"], priority: ["0", "2"] })], [["home#a1"], ["tools#t1", "home#a2"]]);
+  // An initiative holds its own ticket and the work under it; a closed window keeps only recent closes.
+  assert.deepEqual(refs({ initiative: ["home#one"], status: "all", closedWithin: 7 }), ["home#one", "home#a1", "home#a2", "tools#c1"]);
+  assert.deepEqual([refs({ status: "closed" }), refs({ status: "closed", closedWithin: 7 }), refs({ initiative: ["-"] })], [["tools#c1", "tools#c0"], ["tools#c1"], ["tools#t1", "tools#r1"]]);
+  // Lane and stage are the item's own, else its initiative's.
+  assert.deepEqual([refs({ lane: ["now"] }), refs({ stage: ["triage"] }), refs({ stage: ["build"], owner: ["thr_ana"] })], [["home#one", "home#a1", "home#a2"], ["tools#r1"], ["home#a1"]]);
+  assert.deepEqual([refs({ attention: ["*"] }), refs({ attention: ["-"], priority: ["-"] }), refs({ thread: ["thr_dev"] })], [["home#a1"], ["tools#r1"], ["home#a2"]]);
+  // Ready is Kata's ready list (none when it was not read); blocked is an open blocker.
+  assert.deepEqual([refs({ state: "ready" }), refs({ state: "ready" }, null), refs({ state: "blocked" })], [["tools#r1"], [], ["home#a2"]]);
+  assert.deepEqual([refs({ text: "cli FLAG" }), refs({ text: "tools#r1" }), refs({ text: "flag", status: "all" })], [["tools#t1"], ["tools#r1"], ["tools#t1", "tools#c1"]]);
+
+  // The pickers offer what the open tasks use, and every initiative.
+  const { facets, initiative } = allTasks(allConfig, data, { ...DEFAULT_FILTERS, initiative: ["home#one"], status: "all" }, null, now);
+  assert.deepEqual(allTasks(allConfig, data, DEFAULT_FILTERS, null, now).facets, {
+    projects: ["home", "tools"], labels: ["backend", "cli", "initiative", "ops"], owners: ["bo", "thr_ana"], threads: ["thr_ana", "thr_dev"],
+    initiatives: [{ ref: "home#one", title: "Faster onboarding", open: true, stage: "build" }], lanes: ["now"], stages: ["build", "triage"], attention: ["needs-human", "stuck"],
+  });
+  assert.deepEqual([facets.owners, facets.projects], [["bo", "thr_ana"], ["home", "tools"]]);
+  // One initiative: its tree, whatever its lane, with the rows the other filters allow.
+  assert.deepEqual(initiative && [initiative.item.ref, initiative.deliveries.map(delivery => [delivery.item.ref, delivery.state, delivery.members.map(item => item.ref)])],
+    ["home#one", [["home#a1", "in-progress", ["home#a2"]], ["tools#c1", "done", []]]]);
+  const flagged = allTasks(allConfig, data, { ...DEFAULT_FILTERS, initiative: ["home#one"], attention: ["*"] }, null, now).initiative!;
+  assert.deepEqual(flagged.deliveries.map(delivery => [delivery.item.ref, delivery.members.length]), [["home#a1", 0]]);
+
+  // Grouped by initiative, an initiative's own ticket sits in its group.
+  const roots = new Map(facets.initiatives.map(each => [each.ref, each]));
+  assert.deepEqual(groupItems(allTasks(allConfig, data, DEFAULT_FILTERS, null, now).items, "initiative", {}, roots).map(group => [group.label, group.hint, group.items.map(item => item.ref)]), [
+    ["Faster onboarding", "build", ["home#one", "home#a1", "home#a2"]],
+    ["No initiative", null, ["tools#t1", "tools#r1"]],
+  ]);
+  assert.equal(groupingFor(prefsOf(null), "all"), "none");
+});
+
+test("All tasks keeps the filters last set in this browser, opens with them, and Clear returns to every open task", () => {
+  const store = new Map<string, string>();
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => store.set(key, value) } });
+  try {
+    const filters = withValue({ ...DEFAULT_FILTERS, status: "all" }, "label", "bug");
+    savePrefs({ filters, density: "compact" });
+    assert.deepEqual([readPrefs().filters, readPrefs().density, filterCount(readPrefs().filters)], [filters, "compact", 2]);
+    // The All tasks entry point opens the saved filters.
+    assert.equal(routePath(allRoute(readPrefs().filters)), "all/status=all/label=bug");
+    savePrefs({ filters: withValue(filters, "label", "bug", false) });
+    assert.deepEqual(readPrefs().filters, { ...DEFAULT_FILTERS, status: "all" });
+    savePrefs({ filters: DEFAULT_FILTERS });
+    assert.deepEqual([readPrefs().filters, filterCount(readPrefs().filters), routePath(allRoute(readPrefs().filters))], [DEFAULT_FILTERS, 0, "all"]);
+    // A stored field that does not read takes its default; the rest are kept.
+    assert.deepEqual(prefsOf(JSON.stringify({ filters: { status: "maybe", label: ["bug"], closedWithin: 0 } })).filters, { ...DEFAULT_FILTERS, label: ["bug"] });
+  } finally {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
 });
