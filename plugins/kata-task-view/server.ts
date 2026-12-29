@@ -14,15 +14,14 @@ export { timing } from "./delivery.ts";
 const RUN_DEADLINE_MS = 30_000;
 const DETAIL_LIMIT = 50;
 /**
- * Pages of closed items read per project for Recent (2,000 rows). Kata cannot filter or sort by
- * close time, so Recent reads every closed item and dates each by its close; past this cap the
- * list counts as cut off.
+ * Closed items read per project for Recent. Kata cannot filter or sort by close time, so Recent
+ * reads every closed item and dates each by its close; past this cap the list counts as cut off.
  */
-const RECENT_PAGES = 10;
-/** Pages of decision cards read (2,000 cards, open and closed); past this the list counts as cut off. */
-const DECISION_PAGES = 10;
-/** Pages of issues read per project for By initiative and All tasks (2,000 rows, open and closed); past this the project counts as cut off. */
-const WORK_PAGES = 10;
+const RECENT_ROWS = 2000;
+/** Decision cards read (open and closed); past this the list counts as cut off. */
+const DECISION_ROWS = 2000;
+/** Issues read per project for By initiative and All tasks (open and closed); past this the project counts as cut off. */
+const WORK_ROWS = 2000;
 /**
  * The shape of the stored last good copies. Bump it whenever a dataset's value changes shape:
  * copies stored under another version are never read, so an outage cannot surface an old shape.
@@ -291,7 +290,7 @@ export default async function plugin(bb: BbPluginApi) {
     const out: Work = { issues: [], failed: [], cut: [], truncated: false, projects: { fetchedAt: known.fetchedAt, error: known.state === "stale" ? known.error : null } };
     for (const project of known.value) {
       try {
-        const list = await run.kata.list({ project: project.name, status: "all", maxPages: WORK_PAGES }, signal);
+        const list = await run.kata.list({ project: project.name, status: "all", maxRows: WORK_ROWS }, signal);
         out.issues.push(...lean(list.issues));
         if (list.truncated) out.cut.push(project.name);
       } catch (error) {
@@ -318,7 +317,7 @@ export default async function plugin(bb: BbPluginApi) {
       projects: { fetchedAt: known.fetchedAt, error: known.state === "stale" ? known.error : null },
     };
     for (const project of known.value.filter(item => !config.excludedProjects.includes(item.name))) {
-      const list = await run.kata.list({ project: project.name, status: "closed", maxPages: RECENT_PAGES }, signal);
+      const list = await run.kata.list({ project: project.name, status: "closed", maxRows: RECENT_ROWS }, signal);
       // The newest close event per item, which dates the close when the item itself does not.
       const latest = new Map<string, KataCloseRow>();
       try {
@@ -369,14 +368,14 @@ export default async function plugin(bb: BbPluginApi) {
   // Its own cache key: a stored copy from the build that read open and closed cards together never shows here.
   const decisions = dataset<Decisions>("decisions-open", async (run, signal) => {
     const { config } = run;
-    const list = await run.kata.list({ all: true, labels: [config.decisionLabel], status: "open", maxPages: DECISION_PAGES }, signal);
+    const list = await run.kata.list({ all: true, labels: [config.decisionLabel], status: "open", maxRows: DECISION_ROWS }, signal);
     return { value: { issues: lean(list.issues), truncated: list.truncated }, complete: !list.truncated };
   });
   const decisionsClosed = dataset<Decisions>("decisions-closed", async (run, signal) => {
     const { config } = run;
     const since = Date.now() - config.recentDays * 86_400_000;
     const closedAt = (issue: KataIssue) => { const at = issue.closed_at ? Date.parse(issue.closed_at) : NaN; return Number.isFinite(at) ? at : null; };
-    const list = await run.kata.list({ all: true, labels: [config.decisionLabel], status: "closed", maxPages: DECISION_PAGES }, signal);
+    const list = await run.kata.list({ all: true, labels: [config.decisionLabel], status: "closed", maxRows: DECISION_ROWS }, signal);
     // A closed card shows only when its close time is in the window; one without a usable close time is left out.
     return { value: { issues: lean(list.issues.filter(issue => (closedAt(issue) ?? 0) >= since)), truncated: list.truncated }, complete: !list.truncated };
   });

@@ -223,7 +223,7 @@ test("serves the board, usage and disk through the plugin's RPC methods", async 
   // Lists read bounded pages and follow the cursor.
   const nowCalls = calls.filter(call => call.args[0] === "list");
   assert.ok(nowCalls.every(call => call.args.includes("--all") && call.args.includes("all")));
-  assert.ok(nowCalls.every(call => call.args.join(" ").includes("--sort created --limit 200")));
+  assert.ok(nowCalls.every(call => call.args.join(" ").includes("--sort created --limit 1000")));
   assert.ok(nowCalls.some(call => call.args.includes("--cursor")));
 
   const usage = await harness.behavior.callRpc("providerUsage", { refresh: true }) as ProviderUsage;

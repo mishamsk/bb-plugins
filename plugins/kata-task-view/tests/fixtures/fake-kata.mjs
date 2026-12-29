@@ -309,11 +309,11 @@ if (words === "projects list") {
   } else if (status === "closed") {
     const closed = project === "acme" ? closedIn().slice(0, recentMode ? 2 : undefined) : [];
     if (project === "tools") {
-      // More old closes than one page (250, or the closed file's count), read with kata's cursor.
-      // Row 230 is an import closed yesterday but last updated a month ago. Row 100, a recent
+      // More old closes than one page (1,250, or the closed file's count), read with kata's cursor.
+      // Row 1230 is an import closed yesterday but last updated a month ago. Row 100, a recent
       // close, is reimported and so is on the second page again.
-      const count = env.FAKE_KATA_CLOSED_FILE && existsSync(env.FAKE_KATA_CLOSED_FILE) ? Number(readFileSync(env.FAKE_KATA_CLOSED_FILE, "utf8")) : 250;
-      const row = index => index === 230
+      const count = env.FAKE_KATA_CLOSED_FILE && existsSync(env.FAKE_KATA_CLOSED_FILE) ? Number(readFileSync(env.FAKE_KATA_CLOSED_FILE, "utf8")) : 1250;
+      const row = index => index === 1230
         ? issue("tools#imp", { title: "Imported close", status: "closed", closed_reason: "done", closed_at: daysAgo(1), updated_at: daysAgo(30) })
         : index === 100
           ? issue("tools#dup", { title: "Reimported close", status: "closed", closed_reason: "done", closed_at: daysAgo(2), updated_at: daysAgo(2) })
@@ -322,7 +322,7 @@ if (words === "projects list") {
       const end = Math.min(count, start + Number(flag("--limit")));
       const more = end < count;
       const rows = Array.from({ length: end - start }, (_, offset) => row(start + offset));
-      print({ issues: start === 200 ? [row(100), ...rows] : rows, truncated: more, complete: !more, next_cursor: more ? String(end) : null });
+      print({ issues: start === 1000 ? [row(100), ...rows] : rows, truncated: more, complete: !more, next_cursor: more ? String(end) : null });
     } else if (project === "extra") {
       print({ issues: [issue("extra#n1", { title: "New project close", status: "closed", closed_reason: "done", closed_at: daysAgo(1), updated_at: daysAgo(1) })], complete: true });
     } else print({ issues: closed, complete: true });

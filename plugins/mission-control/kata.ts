@@ -95,8 +95,12 @@ export function listArgs(filters: ListFilters, cursor: string | null = null): st
 }
 
 const DNS_FALLBACK = "netdns=go";
-const PAGE_SIZE = 200;
-const MAX_PAGES = 50;
+/** Rows per list page. Each kata call costs a process and a connection, so pages are large. */
+const PAGE_SIZE = 1000;
+/** Rows a list reads before it counts as cut off. */
+const MAX_ROWS = 10_000;
+/** Output a list page may print: 8 MiB per 200 rows, as when pages held 200. */
+const LIST_MAX_BYTES = 40 * 1024 * 1024;
 const RETRY_PAUSE_MS = 300;
 
 const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -156,13 +160,13 @@ export class KataClient {
   async list(filters: ListFilters, signal?: AbortSignal): Promise<KataList> {
     const issues: KataIssue[] = [];
     let cursor: string | null = null;
-    for (let pages = 0; ; pages++) {
+    for (let read = PAGE_SIZE; ; read += PAGE_SIZE) {
       const page: z.infer<typeof listPageSchema> = parseOutput(listPageSchema, await this.json(listArgs(filters, cursor), signal), "list");
       issues.push(...page.issues);
       cursor = filters.limit === undefined ? page.next_cursor : null;
       // A last page that says it is not complete, yet gives no cursor, leaves rows unread.
       if (!cursor) return { issues, truncated: page.truncated || (filters.limit === undefined && page.complete === false), total: page.total };
-      if (pages >= MAX_PAGES) return { issues, truncated: true, total: page.total };
+      if (read >= MAX_ROWS) return { issues, truncated: true, total: page.total };
     }
   }
 
@@ -239,7 +243,7 @@ export class KataClient {
     const executable = resolveExecutable(config.kata.executable, [], env.PATH);
     let result;
     try {
-      result = await runProcess(executable, args, { env, timeoutMs: config.kata.timeoutMs, signal });
+      result = await runProcess(executable, args, { env, timeoutMs: config.kata.timeoutMs, signal, ...args[0] === "list" ? { maxBytes: LIST_MAX_BYTES } : {} });
     } catch (error) {
       if (error instanceof ExecutableMissingError) {
         // The plugin's own message is never withheld; every secret in the path is redacted, however short.

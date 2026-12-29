@@ -238,11 +238,11 @@ export type ListFilters = {
   status?: "open" | "closed" | "all";
   meta?: string[];
   includeTotal?: boolean;
-  /** Pages of PAGE_SIZE rows to read, in creation order following kata's cursor, before the list counts as cut off. */
-  maxPages?: number;
+  /** Rows to read, in pages of PAGE_SIZE in creation order following kata's cursor, before the list counts as cut off. */
+  maxRows?: number;
 };
 
-export function listArgs(filters: ListFilters, cursor: string | null = null): string[] {
+export function listArgs(filters: ListFilters, cursor: string | null = null, limit = PAGE_SIZE): string[] {
   const args = ["list"];
   if (filters.all) args.push("--all");
   else if (filters.project) args.push("--project", filters.project);
@@ -251,7 +251,7 @@ export function listArgs(filters: ListFilters, cursor: string | null = null): st
   if (filters.status) args.push("--status", filters.status);
   for (const meta of filters.meta ?? []) args.push("--meta", meta);
   if (filters.includeTotal) args.push("--include-total");
-  args.push("--sort", "created", "--limit", String(PAGE_SIZE));
+  args.push("--sort", "created", "--limit", String(limit));
   if (cursor) args.push("--cursor", cursor);
   args.push("--json");
   return args;
@@ -410,8 +410,12 @@ export function revisionOf(raw: unknown): number | null {
 const DNS_FALLBACK = "netdns=go";
 /** kata variables that name an actor, author or session (from kata 0.24). */
 const INHERITED_IDENTITY = ["KATA_ACTOR", "KATA_AUTHOR", "KATA_TEAMMATE", "KATA_MCP_ACTOR", "KATA_ALIAS_IDENTITY", "KATA_INBOX_USER", "KATA_SESSION_ID", "KATA_TRANSCRIPT_AGENT", "KATA_TRANSCRIPT_SESSION_ID"];
-const PAGE_SIZE = 200;
-const MAX_PAGES = 50;
+/** Rows per list page. Each kata call costs a process and a connection, so pages are large. */
+const PAGE_SIZE = 1000;
+/** A list's row cap when the caller sets none. */
+const MAX_ROWS = 10_000;
+/** Output a list page may print: 8 MiB per 200 rows, as when pages held 200. */
+const LIST_MAX_BYTES = 40 * 1024 * 1024;
 const RETRY_PAUSE_MS = 300;
 
 const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -471,21 +475,24 @@ export class KataClient {
   }
 
   /**
-   * List issues. Every page is read before returning, up to `maxPages`, so callers can sort the
+   * List issues. Every page is read before returning, up to `maxRows`, so callers can sort the
    * whole set. An issue on two pages (a reimport can move its creation time) is listed once, as
    * last read.
    */
   async list(filters: ListFilters, signal?: AbortSignal): Promise<KataList> {
     const byId = new Map<string, KataIssue>();
     const done = (truncated: boolean, total: number | null) => ({ issues: [...byId.values()], truncated, total });
+    const maxRows = filters.maxRows ?? MAX_ROWS;
     let cursor: string | null = null;
-    for (let pages = 1; ; pages++) {
-      const page: z.infer<typeof listPageSchema> = parseOutput(listPageSchema, await this.run(listArgs(filters, cursor), signal), "list");
+    for (let read = 0; ;) {
+      const limit = Math.min(PAGE_SIZE, maxRows - read);
+      const page: z.infer<typeof listPageSchema> = parseOutput(listPageSchema, await this.run(listArgs(filters, cursor, limit), signal), "list");
+      read += limit;
       for (const issue of page.issues) byId.set(issue.uid ?? issue.qualified_id, issue);
       cursor = page.next_cursor;
       // A last page that says it is not complete, yet gives no cursor, leaves rows unread.
       if (!cursor) return done(page.truncated || page.complete === false, page.total);
-      if (pages >= (filters.maxPages ?? MAX_PAGES)) return done(true, page.total);
+      if (read >= maxRows) return done(true, page.total);
     }
   }
 
@@ -675,7 +682,7 @@ export class KataClient {
     }
     let result;
     try {
-      result = await runProcess(executable, args, { env, timeoutMs: config.kata.timeoutMs, signal });
+      result = await runProcess(executable, args, { env, timeoutMs: config.kata.timeoutMs, signal, ...args[0] === "list" ? { maxBytes: LIST_MAX_BYTES } : {} });
     } catch (error) {
       if (error instanceof ExecutableMissingError) {
         // The plugin's own message is never withheld; every secret in the path is redacted, however short.

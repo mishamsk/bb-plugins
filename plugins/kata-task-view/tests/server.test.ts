@@ -117,14 +117,14 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   assert.equal(currentView(onboarding), onboarding);
 
   // Recent dates each close by the item or its close event, never by its last update, and reads
-  // every page of closed items: the import closed yesterday sits below 200 older closes, and the
+  // every page of closed items: the import closed yesterday sits below 1,000 older closes, and the
   // reimported close on two pages is listed once. A close event in the window names the item that
   // closed behind kata's cursor while the pages were read, which is then read on its own.
   const recent = await view("recent");
   assert.deepEqual(recent.items.map(item => item.ref), ["tools#late", "acme#c2", "tools#dup", "acme#c1", "tools#imp"]);
   assert.deepEqual(recent.items[3]!.close, { reason: "done", message: "Shipped behind a flag.", evidence: ["commit", "test"], actor: "ana", at: recent.items[3]!.close!.at });
   // Only the items without a usable close time, and the logged close that could not be read,
-  // make it incomplete: the 250 old closes do not, nor does the logged close of a deleted item.
+  // make it incomplete: the 1,250 old closes do not, nor does the logged close of a deleted item.
   const recentWarnings = [
     "2 closed items have no usable close time in Kata, so Recent leaves them out.",
     "Kata logged a recent close for tools#broken, but that item could not be read, so Recent may miss it.",
