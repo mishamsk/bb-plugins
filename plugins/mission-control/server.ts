@@ -16,6 +16,8 @@ const DISK_CACHE_KEY = "disk-cache";
 const INSTALLATION_KEY = "installation-id";
 const USAGE_SALT_KEY = "usage-salt";
 const SUGGESTIONS_TTL_MS = 5 * 60_000;
+/** The oldest board the 5-minute badge refresh keeps; under 5 minutes, so a long `cacheSeconds` never skips a run. */
+const BADGE_MAX_AGE_MS = 4 * 60_000;
 /** The least time one board read may take; three kata timeouts when that is longer. */
 const RUN_DEADLINE_MS = 30_000;
 /** How long disposal waits for rex sessions to be killed. */
@@ -286,6 +288,14 @@ export default async function plugin(bb: BbPluginApi) {
       return snapshot;
     });
   }
+
+  // Keep the navigation badge current while the page is closed. The shared loader joins a page's
+  // read in progress and invalidates the badge itself; bb never overlaps runs and stops them on unload.
+  bb.background.schedule("refresh-badge", "*/5 * * * *", () => withRun(async run => {
+    if (missingKataSettings(run.config).length > 0) return;
+    await snapshots.get(run, Math.min(run.config.cacheMs, BADGE_MAX_AGE_MS), false);
+    invalidate([tags.snapshot]);
+  }));
 
   // Keep private rows in memory only. A changed gh executable or login retires the entire loader,
   // including its in-flight reads, without disturbing the board or its persisted snapshot.

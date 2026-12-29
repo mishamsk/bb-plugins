@@ -9,7 +9,8 @@ One page in BB's navigation for what is in flight and what needs you:
 - **[Needs you](#needs-you)** groups unanswered questions, ordinary requests
   and pending bb interactions. Answered decisions wait for their creator separately.
 - **Blocked** shows explicit stalls and failed owner threads. The badge
-  counts each issue or thread once across Blocked and Needs you.
+  counts each issue or thread once across Blocked and Needs you. It
+  refreshes every 5 minutes, even when the page is closed.
 - **Standalone and unplaced work** lists open tickets outside initiatives
   and shows missing parents.
 - **[Inactive threads](#inactive-threads)** lists idle Now leads and delivery
@@ -249,7 +250,7 @@ to match Tasks and your ticket metadata.
 | `ghExecutable` | `gh` | Path to the GitHub CLI on the bb server, logged in with `gh auth login`. A bare name is looked up on PATH, then in Homebrew's locations. Empty turns pull requests off. |
 | `prLimit` | 10 | Positive integer, shared between Active and Merged. |
 | `prMaxAgeDays` | 7 | Positive integer, rolling days of activity. |
-| `cacheSeconds` | 60 | How long Kata, GitHub, bb and usage data are cached. |
+| `cacheSeconds` | 60 | How long Kata, GitHub, bb and usage data are cached. The 5-minute badge refresh reads the board again when it is older than this or than 4 minutes. |
 | `rexExecutable` | `rex` | Path to rex. |
 | `rexEnv` | | Secret. Extra `KEY=VALUE` entries for rex, separated by `;`, such as the `REX_HOME` your shell sets. |
 | `diskMachines` | `[]` | JSON list of `{"label", "rexHost", "mounts"?}`. |

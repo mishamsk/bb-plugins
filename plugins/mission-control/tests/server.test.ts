@@ -410,6 +410,41 @@ test("Ready exhausting the board deadline preserves a failed coordinator and its
   assert.deepEqual(await harness.behavior.callRpc("badge", {}), { count: 1 });
 });
 
+test("the badge schedule reloads the board without the page and shares its reads", async t => {
+  const issues = [issueSchema.parse({ qualified_id: "acme#work", short_id: "work", labels: ["initiative"], metadata: { lane: "now" } })];
+  const list = t.mock.method(KataClient.prototype, "list", async () => ({ issues: [...issues], truncated: false }));
+  t.mock.method(KataClient.prototype, "ready", async () => ({ issues: [], truncated: false }));
+  // The longest cache must not hold the badge back.
+  const { bb, harness } = createFakePluginHost({ pluginId: "mission-control", settings: {
+    laneKey: "lane", laneNowValue: "now", attentionKey: "attention", attentionValues: "needs-human", cacheSeconds: 3600,
+  } });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+  assert.deepEqual(harness.inspection.registrations.schedules.map(({ name, cron }) => [name, cron]), [["refresh-badge", "*/5 * * * *"]]);
+  const tick = () => harness.behavior.runSchedule("refresh-badge");
+  const badge = () => harness.behavior.callRpc("badge", {});
+
+  // Without the required settings, Kata is never read.
+  await tick();
+  assert.equal(list.mock.callCount(), 0);
+  await harness.behavior.setSettings({ kataServer: "https://kata.example" });
+
+  // A page's read is shared, whether running or just finished.
+  await Promise.all([harness.behavior.callRpc("missionSnapshot", null), tick()]);
+  await tick();
+  assert.equal(list.mock.callCount(), 1);
+  assert.deepEqual(await badge(), { count: 0 });
+
+  issues.push(issueSchema.parse({ qualified_id: "acme#ask", short_id: "ask", labels: ["decision"], metadata: { attention: "needs-human" } }));
+  const later = Date.now() + 5 * 60_000;
+  t.mock.method(Date, "now", () => later);
+  const seen = harness.inspection.experimental_rpcInvalidations.length;
+  await tick();
+  assert.equal(list.mock.callCount(), 2);
+  assert.ok(harness.inspection.experimental_rpcInvalidations.slice(seen).some(tags => tags?.includes("badge")));
+  assert.deepEqual(await badge(), { count: 1 });
+});
+
 test("local gaps and incomplete Ready reads preserve newly raised and resolved alerts through reload", async t => {
   let flags: "none" | "open" | "error" = "none";
   let preview: "ok" | "error" | "partial" = "ok";

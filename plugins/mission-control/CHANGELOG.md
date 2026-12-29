@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.0
+
+- The navigation badge refreshes every 5 minutes on its own, without opening Mission control. The bb server reads the board on that schedule unless a recent read is still cached, also when `cacheSeconds` is longer than 5 minutes.
+
 ## 0.17.0
 
 - With Kata task view 0.16.0, **Tasks →** and a pull request's initiative open Tasks' All tasks page on that initiative's tree (`all/initiative=<ref>`), a Now initiative's ready task opens there among the ready tasks (`all/state=ready/<ref>/<uid>`), and the other ticket links (deliveries, work, Blocked cards, pull requests) open the task on All tasks (`all/<ref>/<uid>`). **Review in Tasks** and awaiting-creator cards still open on Decisions.
