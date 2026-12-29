@@ -157,8 +157,10 @@ test("Needs you links each request to its exact ticket, even with the same short
     "/plugins/kata-task-view/tasks/blocked/tools%23ask/uid-tools",
   ]);
   assert.deepEqual(board.standalone.map(item => links.item?.(item.ref, item.uid)), [null, null]);
-  assert.equal(links.tasks?.("acme#i1"), "/plugins/kata-task-view/tasks/initiatives/acme%23i1");
-  assert.equal(links.ready?.("tools#r1", "uid-ready"), "/plugins/kata-task-view/tasks/ready/tools%23r1/uid-ready");
+  // An initiative opens All tasks filtered to it, as its tree; a ready task opens there among the ready ones; other work by itself.
+  assert.equal(links.tasks?.("acme#i1"), "/plugins/kata-task-view/tasks/all/initiative=acme%23i1");
+  assert.equal(links.ready?.("tools#r1", "uid-ready"), "/plugins/kata-task-view/tasks/all/state=ready/tools%23r1/uid-ready");
+  assert.equal(links.item?.("tools#d2", "uid-d2"), "/plugins/kata-task-view/tasks/all/tools%23d2/uid-d2");
 
   for (const entry of entries) {
     const missing = tasksLinks([], entries).review(entry);

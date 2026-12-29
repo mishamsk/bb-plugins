@@ -73,6 +73,12 @@ const requestRef = (entry: RequestEntry) => "ref" in entry ? entry.ref : entry.i
 const tasksPath = "/plugins/kata-task-view/tasks";
 const itemPath = (tab: string, ref: string, uid?: string | null) =>
   `${tasksPath}/${tab}/${encodeURIComponent(ref)}${uid ? "/" + encodeURIComponent(uid) : ""}`;
+/**
+ * Tasks' All tasks page: `all`, then filters as `<key>=<value>` segments, then the item. An
+ * initiative shows as its tree; a task opens its detail.
+ */
+const allTasksPath = (filters: string[], ref?: string, uid?: string | null) =>
+  [tasksPath, "all", ...filters, ...ref ? [encodeURIComponent(ref), ...uid ? [encodeURIComponent(uid)] : []] : []].join("/");
 
 /** Needs you owns the single review link. Other lists still show the ticket as context. */
 export function tasksLinks(methods: readonly string[] | null, entries: readonly RequestEntry[]) {
@@ -90,10 +96,10 @@ export function tasksLinks(methods: readonly string[] | null, entries: readonly 
   };
   return {
     review,
-    tasks: available ? (ref: string) => itemPath("initiatives", ref) : null,
-    ready: available ? (ref: string, uid?: string | null) => itemPath("ready", ref, uid) : null,
+    tasks: available ? (ref: string) => allTasksPath([`initiative=${encodeURIComponent(ref)}`]) : null,
+    ready: available ? (ref: string, uid?: string | null) => allTasksPath(["state=ready"], ref, uid) : null,
     card: available ? (ref: string, uid?: string | null) => itemPath("decisions", ref, uid) : null,
-    item: available ? (ref: string, uid?: string | null) => requests.has(ref) ? null : itemPath("blocked", ref, uid) : null,
+    item: available ? (ref: string, uid?: string | null) => requests.has(ref) ? null : allTasksPath([], ref, uid) : null,
   };
 }
 

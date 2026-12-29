@@ -72,7 +72,7 @@ function BlockedTag() {
   </span>;
 }
 
-/** The task view's By initiative tab for one initiative, when that plugin is installed. */
+/** The task view's All tasks page for one initiative (its tree), when that plugin is installed. */
 export type TasksLink = ((ref: string) => string) | null;
 
 function ReadyTasks({ item, href }: { item: Initiative; href: RefLink }) {

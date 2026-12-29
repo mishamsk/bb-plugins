@@ -42,6 +42,9 @@ refresh, pass a file containing `{"refresh":true}` with `--input-file`.
   suggests up to two available Kata tasks, including subtasks.
 - `standalone` includes open work without an initiative and rows with
   an unreadable parent. `missingParent` identifies the gap.
+- On the board, **Tasks →** opens the Kata task view's All tasks page on
+  that initiative's tree (`/plugins/kata-task-view/tasks/all/initiative=<project%23id>`);
+  ticket links open the task there.
 
 ## Interpret requests
 

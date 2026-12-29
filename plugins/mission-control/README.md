@@ -32,8 +32,8 @@ One page in BB's navigation for what is in flight and what needs you:
 - **Disk**: free space on each machine's own disk, collected through Rex and dysk.
 
 With [Kata task view](../kata-task-view) installed, **Tasks →** opens the
-initiative and ticket links open details there. Kata web links work without Tasks.
-Hover a ticket ID, or tab to it, for a button that copies the qualified ID
+initiative's tree on its All tasks page, and ticket links open details there.
+Kata web links work without Tasks. Hover a ticket ID, or tab to it, for a button that copies the qualified ID
 (`project#ref`).
 
 Each widget loads on its own, so a slow Kata or Rex call never holds up the
