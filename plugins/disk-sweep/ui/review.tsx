@@ -11,7 +11,7 @@ import {
   isForceAction, isRiskyAction, applyRequest, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes, gainText, formatDuration, formatSigned, machineLabel, outcomeFreed, runSummary,
   type ApplyRequest, type Confirmation, type PlanView, type SelectionTotals, type Sum,
 } from "./logic.ts";
-import { wrapAnywhere, Banner, Eyebrow, Mono, Panel, Spinner, Stat, Tag } from "./primitives.tsx";
+import { wrapAnywhere, Banner, Eyebrow, Mono, Panel, Spinner, Stat, Tag, useHelp } from "./primitives.tsx";
 
 // ── Selection summary ─────────────────────────────────────────────────────────────────────────
 
@@ -33,12 +33,14 @@ export function SelectionSummary({ totals, count, canDryRun, dryRunBlocker, busy
   totals: SelectionTotals; count: number; canDryRun: boolean; dryRunBlocker: string | null; busy: boolean; error: string | null;
   onDryRun: () => void; onClear: () => void;
 }) {
+  const help = useHelp("the selection estimate", <p>Exact, about and up to are never added together. Estimates come from the scan; the dry run states each operation exactly. Nothing is ever selected for you.</p>);
   return <Panel as="aside" className="space-y-4 p-4" labelledBy="disk-sweep-selection">
     <div className="flex items-baseline justify-between gap-2">
-      <h2 id="disk-sweep-selection" className="text-base font-semibold text-foreground">Selection</h2>
+      <div className="flex items-center gap-2"><h2 id="disk-sweep-selection" className="text-base font-semibold text-foreground">Selection</h2>{help.button}</div>
       <span className="font-mono text-sm tabular-nums text-muted-foreground" aria-live="polite">{count} selected</span>
     </div>
-    {count === 0 ? <p className="text-xs text-muted-foreground">Nothing is selected. Tick rows or use a shortcut; nothing is selected for you.</p> : <>
+    {help.text}
+    {count === 0 ? null : <>
       <div className="space-y-1.5">
         <Eyebrow>Can apply · {totals.apply.count}</Eyebrow>
         <SumLines sum={totals.apply} />
@@ -51,7 +53,6 @@ export function SelectionSummary({ totals, count, canDryRun, dryRunBlocker, busy
         {totals.covered > 0 ? <li>{totals.covered} inside another selection, counted once.</li> : null}
         {totals.contested > 0 ? <li className="text-warning-text">{totals.contested} share paths with another selection; their bytes are left out as unknown.</li> : null}
       </ul> : null}
-      <p className="text-[11px] text-muted-foreground">Kinds are never added together. Estimates come from the scan; the dry run states each operation exactly.</p>
     </>}
     {totals.forced > 0 ? <p className="text-xs text-destructive-text">{totals.forced} forced removal{totals.forced === 1 ? "" : "s"}, not included in these estimates.</p> : null}
     {totals.risky > 0 ? <Tag tone="critical">{totals.risky} risky</Tag> : null}

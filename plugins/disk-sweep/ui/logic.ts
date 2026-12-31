@@ -72,9 +72,9 @@ export type SectionId = Exclude<SourceId, "snapshots">;
 
 export const sectionOrder: readonly { id: SectionId; title: string; blurb: string }[] = [
   { id: "caches", title: "Tool caches", blurb: "Caches the tools on this machine report for themselves. Each action is the tool's own cleanup command or an exact list of paths." },
-  { id: "versions", title: "Old tool versions", blurb: "Older CLI and server releases. Current, linked and newest releases always stay. A row that is blocked says why; Force remove appears only on a recognized older release." },
-  { id: "worktrees", title: "Worktrees", blurb: "bb worktrees with every linked thread, and worktrees gt Worktrees kept for a decision." },
-  { id: "thread-storage", title: "Thread storage", blurb: "Saved files of each thread. They may be the only copy; the conversation stays. Largest first." },
+  { id: "versions", title: "Old tool versions", blurb: "Older CLI and server releases. Current, linked and newest releases always stay. Force remove appears only on a recognized older release that is in use or could not be checked. Select a risky row with its own checkbox; Select all never includes it, and Apply asks you to confirm the risk." },
+  { id: "worktrees", title: "Worktrees", blurb: "bb worktrees with every linked thread, and worktrees gt Worktrees kept for a decision. A worktree with an open thread cannot be removed until that thread is archived, so it is hidden at first." },
+  { id: "thread-storage", title: "Thread storage", blurb: "Saved files of each thread. They may be the only copy; the conversation stays. Largest first. Select all picks archived threads, except in the Idle view, which picks open threads that are stopped. A thread that starts working is skipped." },
   { id: "artifacts", title: "Developer artifacts and app caches", blurb: "What else takes space and what it is for. Report only: clear these in the app, tool or project they belong to." },
   { id: "trash", title: "Trash", blurb: "Files already in the Trash." },
 ];
@@ -120,6 +120,13 @@ export const riskyActions: ReadonlySet<string> = new Set(["remove-unverified"]);
 export const isRiskyAction = (actionId: string) => riskyActions.has(actionId);
 /** The row offers a risky action, so bulk selection leaves it out entirely. */
 export const isRisky = (item: Item) => item.actions.some(action => isRiskyAction(action.id));
+
+/** Notes that say the same on every scan, or repeat another line of the row, go into the row's details. */
+export function splitNotes(item: Item): { state: string[]; fixed: string[] } {
+  const fixed = (note: string) => item.source === "caches" ? !note.startsWith("Not fully measured")
+    : /^(Already counted in |Report only\. |No thread runs in or links |Archived \d{4}-)/.test(note);
+  return { state: item.notes.filter(note => !fixed(note)), fixed: item.notes.filter(fixed) };
+}
 
 export const isForceAction = (actionId: string) => actionId === forceActionId;
 /** Why a release is blocked although it offers Force remove, or null. */
@@ -429,7 +436,7 @@ export function headline(sum: Sum): { value: string; hint: string | null } {
   const measured = sum.exactBytes + sum.aboutBytes;
   if (sum.upToBytes > 0) return {
     value: `Up to ${formatBytes(measured + sum.upToBytes)}`,
-    hint: `${formatBytes(measured)} estimated, plus at most ${formatBytes(sum.upToBytes)} where the tool decides what it removes`,
+    hint: `${formatBytes(measured)} estimated, plus at most ${formatBytes(sum.upToBytes)}`,
   };
   if (measured > 0) return { value: `${sum.aboutBytes > 0 ? "About " : ""}${formatBytes(measured)}`, hint: null };
   return { value: sum.unknownCount > 0 ? "Unknown" : "0 B", hint: null };

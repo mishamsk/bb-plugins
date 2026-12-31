@@ -4,7 +4,7 @@ import { Icon } from "../components/ui/icon.tsx";
 import { cn } from "../lib/utils.ts";
 import type { Machine, MachineState } from "../src/shared/model.ts";
 import { ago, formatDuration, isMacPlatform, platformName, scanView } from "./logic.ts";
-import { Banner, Eyebrow, Panel, Spinner, Tag } from "./primitives.tsx";
+import { Banner, Eyebrow, Panel, Spinner, Tag, useHelp } from "./primitives.tsx";
 
 export function MachinePicker({ machines, loading, error, selected, onSelect }: {
   machines: Machine[] | undefined; loading: boolean; error: string | null; selected: string | null; onSelect: (id: string) => void;
@@ -43,6 +43,10 @@ export function ScanControl({ buttonRef, machine, state, busy, now, onScan, onCa
   const report = state?.report ?? null;
   const running = view.kind === "running";
   const disabledReason = !machine ? "Choose a machine first." : !machine.connected ? "This machine is offline. Reconnect it to scan." : null;
+  const help = useHelp("scanning", <>
+    <p>Measures this machine's disk, caches, old versions, worktrees, thread storage, developer artifacts, Docker and Trash. Nothing is scanned automatically.</p>
+    <p>Scanning deletes nothing you can select here, but asking each tool for its paths can let it write its own logs, and gt Worktrees may drop its own expired records.</p>
+  </>);
   return <div className="space-y-3">
     <div className="flex flex-wrap items-center gap-3">
       {running
@@ -52,10 +56,12 @@ export function ScanControl({ buttonRef, machine, state, busy, now, onScan, onCa
         </Button>}
       <p id="disk-sweep-scan-hint" className="text-xs text-muted-foreground">
         {disabledReason ?? (report
-          ? <>Last scan {ago(report.finishedAt, now)} · took {formatDuration(report.finishedAt - report.startedAt)}. Scanning deletes nothing; a new scan discards the selection and any dry run.</>
-          : "Measures this machine's disk, caches, old versions, worktrees, thread storage, developer artifacts, Docker and Trash. Scanning deletes nothing you can select here, but asking each tool for its paths can let it write its own logs, and gt Worktrees may drop its own expired records.")}
+          ? <>Last scan {ago(report.finishedAt, now)} · took {formatDuration(report.finishedAt - report.startedAt)}. A new scan discards the selection and any dry run.</>
+          : "Not scanned yet")}
       </p>
+      {help.button}
     </div>
+    {help.text}
     {running ? <ScanProgress progress={view.progress} startedAt={view.startedAt} now={now} hasPrevious={view.hasPrevious} /> : null}
     {view.kind === "failed" ? <Banner tone="critical" title="The scan failed">{view.error ?? "No reason was given."}{view.hasPrevious ? " The results below are from the previous scan." : ""}</Banner> : null}
     {view.kind === "cancelled" ? <Banner tone="info" title="Scan cancelled">{view.hasPrevious ? "The results below are from the previous scan." : "Nothing was measured."}</Banner> : null}

@@ -8,6 +8,7 @@
 - Say why an old release is blocked. A process that only mentions Codex or VS Code no longer blocks one. An older release in use offers **Force remove**, chosen one by one with its own confirmation.
 - Hide worktrees with open threads behind a count.
 - Report developer artifacts and app caches with their purpose, without actions.
+- Read less text: fixed explanations moved behind a **?** button or into a row's **Details**. Block reasons, warnings and confirmations stay in view.
 - Report images, containers, volumes and build cache of a running local Docker or OrbStack engine, apart from the engine's disk.
 
 ## 0.2.1

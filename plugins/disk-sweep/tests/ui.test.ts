@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Item, MachineState, Report, ReviewedPlan, Run, ThreadLink } from "../src/shared/model.ts";
 import {
-  adoptPlanSelection, activeShortcut, availableCleanup, headline, inStorageView, isLiveWorktree, planTotals, selectView, applyArchivedShortcut, applyRequest, archivedCounts, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes,
+  adoptPlanSelection, activeShortcut, availableCleanup, headline, inStorageView, isLiveWorktree, planTotals, selectView, splitNotes, applyArchivedShortcut, applyRequest, archivedCounts, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes,
   clearItems, gainText, reconcileSelection, platformName, planView, runSummary, sections, selectAll, selectionTotals, stateForVisit, threadState, toggleItem,
 } from "../ui/logic.ts";
 
@@ -132,6 +132,15 @@ test("the available estimate covers routine cleanup only and says what it leaves
   assert.equal(totals.apply.exactBytes, 1000);
   const operation = { id: "x", itemId: forced.id, source: "versions" as const, actionId: "force-remove", title: "", effects: "", steps: [], gain: { kind: "exact" as const, bytes: 500 }, measurePaths: ["/fixture/x"], extraConfirm: "Breaks it", fingerprint: "f", digest: "d" };
   assert.deepEqual([planTotals([operation]).sum.exactBytes, planTotals([operation]).forced], [0, 1]);
+});
+
+test("a row shows notes about its state and keeps fixed explanations in its details", () => {
+  const partial = "Not fully measured, so no estimate: /fixture/a: unreadable";
+  assert.deepEqual(splitNotes(item("caches", "go", { notes: ["The module cache is never touched.", partial] })), { state: [partial], fixed: ["The module cache is never touched."] });
+  const notes = ["Has commits not merged into its base branch.", "3 uncommitted or untracked files."];
+  assert.deepEqual(splitNotes(item("worktrees", "a", { notes: [...notes, "No thread runs in or links this worktree."] })).state, notes);
+  const risk = "The version is unknown. Removing it may break remote connections.";
+  assert.deepEqual(splitNotes(item("versions", "b", { notes: [risk] })).state, [risk], "a risk stays in view");
 });
 
 test("unverified releases require individual selection in every scope", () => {

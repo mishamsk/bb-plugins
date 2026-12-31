@@ -244,7 +244,6 @@ export function DiskSweepView(props: DiskSweepViewProps) {
         <header className="space-y-3">
           <div className="space-y-1">
             <h1 className="text-xl font-semibold tracking-tight text-foreground">Disk Sweep</h1>
-            <p className="max-w-2xl text-sm text-muted-foreground">See what takes space on one machine, choose what to clean, and review the exact dry run before anything runs.</p>
           </div>
           <Steps current={step} />
         </header>
@@ -280,7 +279,6 @@ export function DiskSweepView(props: DiskSweepViewProps) {
 function EmptyScan() {
   return <div className="rounded-xl border border-dashed border-border px-6 py-10 text-center">
     <p className="text-sm font-medium text-foreground">Ready to scan</p>
-    <p className="mt-1 text-xs text-muted-foreground">Press Scan when you are ready. Nothing is scanned automatically.</p>
   </div>;
 }
 

@@ -2,7 +2,7 @@
 import { useMemo } from "react";
 import type { Report } from "../src/shared/model.ts";
 import { allocatedTotal, availableCleanup, compactSum, formatBytes, headline, type Available, groupLabel, scanProblems, sectionOrder } from "./logic.ts";
-import { Banner, Eyebrow, Meter, Mono, Panel, Stat, Tag } from "./primitives.tsx";
+import { Banner, Eyebrow, Meter, Mono, Panel, Stat, Tag, useHelp } from "./primitives.tsx";
 
 export function Overview({ report, stale }: { report: Report; stale: boolean }) {
   return <div className="space-y-4">
@@ -34,9 +34,9 @@ function Coverage({ report, stale }: { report: Report; stale: boolean }) {
 }
 
 const excludedText: Record<Available["excluded"][number]["key"], string> = {
-  idle: "storage of idle open threads, selected in the Idle view of Thread storage",
-  individual: "to decide one by one, such as worktrees you keep and unverified releases",
-  force: "older releases that need Force remove",
+  idle: "storage of idle open threads",
+  individual: "to decide one by one",
+  force: "need Force remove",
   blocked: "in use or protected",
   report: "report only",
 };
@@ -45,11 +45,16 @@ function AvailablePanel({ report }: { report: Report }) {
   const available = useMemo(() => availableCleanup(report), [report]);
   const { total } = available;
   const { value, hint } = headline(total);
+  const help = useHelp("available cleanup", <>
+    <p>An estimate of what Select all eligible would free, whatever is selected now. "Up to" and ≤ mean the tool decides what it removes. Free space may change by less, for example while snapshots still hold the files.</p>
+    <p>Rows listed as not in this estimate are never added to it. Idle threads are selected in the Idle view of Thread storage. Rows to decide one by one include worktrees you keep and unverified releases.</p>
+  </>);
   return <Panel className="space-y-4 p-4 @min-[40rem]:p-5" labelledBy="disk-sweep-available">
     <div className="space-y-1">
-      <h2 id="disk-sweep-available" className="text-base font-semibold text-foreground">Available cleanup</h2>
+      <div className="flex items-center gap-2"><h2 id="disk-sweep-available" className="text-base font-semibold text-foreground">Available cleanup</h2>{help.button}</div>
       <p className="font-mono text-3xl font-semibold tabular-nums leading-tight text-foreground">{value}</p>
-      <p className="text-xs text-muted-foreground">{hint ? `${hint}. ` : ""}An estimate of what Select all eligible would free, whatever is selected now. Free space may change by less, for example while snapshots still hold the files.</p>
+      {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
+      {help.text}
     </div>
     {available.categories.length > 0 ? <dl className="space-y-1 text-sm">
       {available.categories.map(({ id, title, sum }) => <div key={id} className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -74,11 +79,16 @@ function VolumePanel({ report }: { report: Report }) {
   const trashTotal = allocatedTotal(trash);
   const inventoried = uncovered?.inventoriedBytes ?? 0;
   const outside = uncovered?.uncoveredBytes ?? null;
+  const help = useHelp("the main volume", <>
+    <p>Available is what dysk reports for your user. Trash is report only: empty it in Finder or your file manager.</p>
+    <p>The snapshot size is a lower bound: space only the snapshots hold. macOS can reclaim it, so it is not added to Available.</p>
+  </>);
   return <Panel className="space-y-4 p-4 @min-[40rem]:p-5" labelledBy="disk-sweep-volume">
     <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <h2 id="disk-sweep-volume" className="text-base font-semibold text-foreground">Main volume</h2>
+      <div className="flex items-center gap-2"><h2 id="disk-sweep-volume" className="text-base font-semibold text-foreground">Main volume</h2>{help.button}</div>
       {volume ? <span className="text-xs text-muted-foreground"><Mono>{volume.mount}</Mono> · {volume.filesystem}</span> : null}
     </div>
+    {help.text}
     {volume ? <>
       <Meter total={volume.totalBytes} label={`${formatBytes(volume.usedBytes)} used of ${formatBytes(volume.totalBytes)}`} segments={[
         { key: "inventoried", bytes: Math.min(inventoried, volume.usedBytes), className: "bg-foreground/70", label: `Inventoried ${formatBytes(inventoried)}` },
@@ -91,9 +101,9 @@ function VolumePanel({ report }: { report: Report }) {
       </div>
       <div className="grid gap-4 @min-[32rem]:grid-cols-2 @min-[56rem]:grid-cols-4">
         <Stat label="Used" value={formatBytes(volume.usedBytes)} hint={`of ${formatBytes(volume.totalBytes)}`} />
-        <Stat label="Available" value={formatBytes(volume.availableBytes)} hint="To this user, as dysk reports it" />
+        <Stat label="Available" value={formatBytes(volume.availableBytes)} />
         <Stat label="Trash" value={trash.length === 0 ? "Not read" : trashTotal.unmeasured === trash.length ? "Unknown" : formatBytes(trashTotal.bytes)}
-          hint={trash.length === 0 ? "No Trash was reported" : trashTotal.unmeasured > 0 ? `${trashTotal.unmeasured} unreadable, not counted` : "Report only. Empty it in Finder or your file manager"} />
+          hint={trash.length === 0 ? "No Trash was reported" : trashTotal.unmeasured > 0 ? `${trashTotal.unmeasured} unreadable, not counted` : undefined} />
         <SnapshotStat snapshots={snapshots} />
       </div>
     </> : <p className="text-sm text-muted-foreground">dysk could not read the volume holding the home folder.</p>}
@@ -106,7 +116,7 @@ function SnapshotStat({ snapshots }: { snapshots: Report["snapshots"] }) {
   const count = snapshots.count === null ? "Unknown count" : `${snapshots.count} snapshot${snapshots.count === 1 ? "" : "s"}`;
   if (snapshots.privateBytes === null) return <Stat label="Local snapshots" value="Unknown" hint={<>{count}. Size not readable{snapshots.message ? `: ${snapshots.message}` : ""}</>} />;
   return <Stat label="Local snapshots" value={`≥ ${formatBytes(snapshots.privateBytes)}`}
-    hint={<>{count}. A lower bound only snapshots hold; macOS can reclaim it, so it is not added to Available.</>} />;
+    hint={`${count} · lower bound`} />;
 }
 
 function LegendDot({ className, label }: { className: string; label: string }) {
@@ -115,16 +125,17 @@ function LegendDot({ className, label }: { className: string; label: string }) {
 
 function UncoveredPanel({ report }: { report: Report }) {
   const { uncovered } = report;
+  const help = useHelp("uncovered space", <p>Used space outside everything listed below. It is not a cleanup estimate; it is shown so nothing large stays hidden. Inventoried counts shared paths once.</p>);
   if (!uncovered) return null;
   const largestTop = uncovered.largest[0]?.bytes ?? 0;
   return <Panel className="space-y-4 p-4 @min-[40rem]:p-5" labelledBy="disk-sweep-uncovered">
     <div className="space-y-1">
-      <h2 id="disk-sweep-uncovered" className="text-base font-semibold text-foreground">Uncovered space</h2>
-      <p className="text-xs text-muted-foreground">Used space outside everything listed below. Not a cleanup estimate: shown so nothing large stays hidden.</p>
+      <div className="flex items-center gap-2"><h2 id="disk-sweep-uncovered" className="text-base font-semibold text-foreground">Uncovered space</h2>{help.button}</div>
+      {help.text}
     </div>
     <div className="grid gap-4 @min-[32rem]:grid-cols-3">
       <Stat label="Used" value={formatBytes(uncovered.usedBytes)} />
-      <Stat label="Inventoried" value={formatBytes(uncovered.inventoriedBytes)} hint="Distinct bytes, shared paths counted once" />
+      <Stat label="Inventoried" value={formatBytes(uncovered.inventoriedBytes)} />
       {uncovered.uncoveredBytes === null
         ? <Stat label="Uncovered" value="Unavailable" tone="warning" hint="Inventory exceeds used space, so the balance is not shown" />
         : <Stat label="Uncovered" value={formatBytes(uncovered.uncoveredBytes)} />}

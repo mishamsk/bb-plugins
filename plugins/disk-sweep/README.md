@@ -2,7 +2,7 @@
 
 Manual disk review for one bb machine (persistent machines only). Pick a machine, scan it, select what to remove, review the exact dry run, and confirm. Nothing runs on its own: no schedules, free-space triggers or automatic cleanup.
 
-Fold sections or individual groups to keep their counts and controls in view. Select all eligible items across the inventory, within a section, or for one tool. Measured empty items are hidden. Unknown sizes and items with zero estimated gain stay visible.
+Fold sections or individual groups to keep their counts and controls in view. Select all eligible items across the inventory, within a section, or for one tool. Select **?** for what a section or figure means, and **Details** for what a row is and where it was found. Measured empty items are hidden. Unknown sizes and items with zero estimated gain stay visible.
 
 **Upgrading to 0.3.0** — Run a fresh scan before choosing actions. Saved reports keep the older rows and reasons, without developer artifacts, Docker usage, idle thread storage or Force remove.
 

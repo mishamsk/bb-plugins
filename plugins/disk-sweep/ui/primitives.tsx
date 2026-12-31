@@ -1,5 +1,5 @@
 // Owner: C. Small themed building blocks shared by the page's views.
-import type { ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { Icon } from "../components/ui/icon.tsx";
 import { cn } from "../lib/utils.ts";
 
@@ -21,6 +21,21 @@ const toneText: Record<Tone, string> = {
 
 export function Panel({ children, className, labelledBy, as: As = "section" }: { children: ReactNode; className?: string; labelledBy?: string; as?: "section" | "div" | "aside" }) {
   return <As aria-labelledby={labelledBy} className={cn("rounded-xl border border-border bg-card", className)}>{children}</As>;
+}
+
+/**
+ * A `?` button and the explanation it shows on click, for text that never changes. Place the two
+ * parts where the layout needs them. Anything about the current state belongs in plain view.
+ */
+export function useHelp(about: string, children: ReactNode): { open: boolean; button: ReactNode; text: ReactNode } {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return {
+    open,
+    button: <button type="button" aria-label={`About ${about}`} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}
+      className={cn("relative inline-flex size-5 shrink-0 items-center justify-center rounded-full border border-border text-[11px] font-medium leading-none text-muted-foreground after:absolute after:-inset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", open && "bg-state-active text-foreground")}>?</button>,
+    text: <div id={id} hidden={!open} className="max-w-prose space-y-1.5 text-xs text-muted-foreground">{children}</div>,
+  };
 }
 
 export function Eyebrow({ children, className }: { children: ReactNode; className?: string }) {

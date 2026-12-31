@@ -7,9 +7,9 @@ import { cn } from "../lib/utils.ts";
 import { isBranchDecision, type Item, type Report, type ThreadLink } from "../src/shared/model.ts";
 import {
   activeShortcut, allocatedTotal, archivedCounts, blockedReason, enabledActions, estimateKindLabel, formatBytes, gainText,
-  defaultAction, forcedReason, inStorageView, isForceAction, isGtPending, isLiveWorktree, isReportOnly, isRisky, isRiskyAction, isUserHeld, relationLabel, sections, threadName, threadState, type ArchivedShortcut, type Overlap, type Section, type SelectionMap, type StorageView, viewAction,
+  defaultAction, forcedReason, inStorageView, isForceAction, isGtPending, isLiveWorktree, isReportOnly, isRisky, isRiskyAction, isUserHeld, relationLabel, sections, threadName, threadState, type ArchivedShortcut, type Overlap, type Section, type SelectionMap, type StorageView, splitNotes, viewAction,
 } from "./logic.ts";
-import { Mono, Panel, Tag } from "./primitives.tsx";
+import { Mono, Panel, Tag, useHelp } from "./primitives.tsx";
 
 export type ItemHandlers = {
   onToggle: (item: Item, on: boolean) => void;
@@ -44,10 +44,11 @@ function ArchivedShortcuts({ report, selection, disabled, onShortcut }: { report
     { key: "storage", label: "Storage only", count: counts.storage.eligible },
     { key: "both", label: "Both", count: counts.worktree.eligible + counts.storage.eligible },
   ];
+  const help = useHelp("the archived shortcuts", <p>Select rows whose linked threads are all archived, to remove worktrees or clear thread storage. Worktrees you keep, worktrees without a linked thread, Recover, risky actions and gt Worktrees decisions are never picked. Each shortcut replaces only the archived part of the selection; one scope never selects the other.</p>);
   return <Panel className="space-y-3 p-4 @min-[40rem]:p-5" labelledBy="disk-sweep-archived">
     <div className="space-y-1">
-      <h2 id="disk-sweep-archived" className="text-base font-semibold text-foreground">Archived threads</h2>
-      <p className="text-xs text-muted-foreground">Select rows whose linked threads are all archived, to remove worktrees or clear thread storage. Worktrees you keep, worktrees without a linked thread, Recover, risky actions and gt Worktrees decisions are never picked. Each shortcut replaces only the archived part of the selection; one scope never selects the other.</p>
+      <div className="flex items-center gap-2"><h2 id="disk-sweep-archived" className="text-base font-semibold text-foreground">Archived threads</h2>{help.button}</div>
+      {help.text}
     </div>
     <div role="group" aria-label="Archived shortcut" className="flex flex-wrap gap-2">
       {options.map(option => <Button key={option.key} variant="outline" size="sm" aria-pressed={active === option.key}
@@ -77,7 +78,7 @@ function SectionPanel({ section, selection, overlap, disabled, handlers }: {
   return <Panel labelledBy={headingId}>
     <InventoryBlock headingId={headingId} title={title} items={items} blurb={section.blurb} {...controls}>
       {live.length > 0 ? <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2 text-xs text-muted-foreground @min-[40rem]:px-5">
-        <span>{live.length} worktree{live.length === 1 ? "" : "s"} with open threads {showLive ? "shown" : "hidden"} · {formatBytes(allocatedTotal(live).bytes)}. They cannot be removed until those threads are archived.</span>
+        <span>{live.length} worktree{live.length === 1 ? "" : "s"} with open threads {showLive ? "shown" : "hidden"} · {formatBytes(allocatedTotal(live).bytes)}</span>
         <Button variant="outline" size="sm" aria-pressed={showLive} onClick={() => setShowLive(!showLive)}>{showLive ? "Hide" : "Show"}</Button>
       </div> : null}
       {section.id === "thread-storage" ? <StorageViews items={section.items} view={view} selection={selection} onView={setView} /> : null}
@@ -105,10 +106,7 @@ function StorageViews({ items, view, selection, onView }: { items: Item[]; view:
       </Button>)}
       {outside > 0 ? <span>{outside} selected outside this view</span> : null}
     </div>
-    <p>{view === "idle"
-      ? "Open threads that are stopped now. Clearing deletes their saved files, which may be the only copy, and a thread you continue will not find them. A thread that starts working is skipped."
-      : view === "archived" ? "Archived threads. Clearing deletes their saved files, which may be the only copy."
-      : "Select all eligible picks archived threads only. Use Idle to select open threads that are stopped."}</p>
+    <p className="text-warning-text">Clearing deletes saved files, which may be the only copy.{view === "idle" ? " A thread you continue will not find them." : ""}</p>
   </div>;
 }
 
@@ -132,6 +130,7 @@ function InventoryBlock({ headingId, title, blurb, children, ...scope }: ScopePr
 }) {
   const [open, setOpen] = useState(true);
   const bodyId = useId();
+  const help = useHelp(title, blurb);
   const Heading = headingId ? "h2" : "h3";
   const storage = headingId ? scope.items.filter(item => !isBranchDecision(item) && item.group !== "bb-artifact") : [];
   const total = storage.length ? allocatedTotal(storage) : null;
@@ -139,20 +138,20 @@ function InventoryBlock({ headingId, title, blurb, children, ...scope }: ScopePr
   return <>
     <div className={cn("flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border px-4 @min-[40rem]:px-5",
       headingId ? "py-3" : "bg-surface-recessed/50 py-1.5", pending && "bg-warning/5")}>
-      <Heading id={headingId} className={cn("min-w-0 font-semibold", headingId ? "text-base" : "text-sm", pending && "text-warning-text")}>
+      <div className="flex min-w-0 items-center gap-2"><Heading id={headingId} className={cn("min-w-0 font-semibold", headingId ? "text-base" : "text-sm", pending && "text-warning-text")}>
         <button type="button" className="flex items-center gap-2 rounded py-1 text-left hover:underline focus-visible:ring-2 focus-visible:ring-ring"
           aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(!open)}>
           <span aria-hidden="true" className={cn("size-2 shrink-0 rotate-45 border-r-2 border-t-2", open && "rotate-135")}/>
           {title}
         </button>
-      </Heading>
+      </Heading>{blurb ? help.button : null}</div>
       <BulkControls label={title} {...scope} />
       {total ? <span className="w-full font-mono text-xs tabular-nums text-muted-foreground">
         {formatBytes(total.bytes)} allocated{total.unmeasured > 0 ? " · " + total.unmeasured + " unmeasured" : ""}{total.contested > 0 ? " · " + total.contested + " overlapping" : ""}
       </span> : null}
     </div>
+    {blurb ? <div hidden={!help.open} className="border-b border-border px-4 py-2 @min-[40rem]:px-5">{help.text}</div> : null}
     <div id={bodyId} hidden={!open}>
-      {blurb ? <p className="border-b border-border px-4 py-2 text-xs text-muted-foreground @min-[40rem]:px-5">{blurb}</p> : null}
       {children}
     </div>
   </>;
@@ -171,7 +170,10 @@ function ItemRow({ item, actionId, overlap, disabled, handlers }: {
   const pending = isGtPending(item);
   const branch = isBranchDecision(item);
   const risky = isRisky(item);
-  const riskyAction = item.actions.find(action => isRiskyAction(action.id)) ?? null;
+  const notes = splitNotes(item);
+  // An artifact's detail says what the folder is for, on every scan alike.
+  const purpose = item.source === "artifacts" ? item.detail : null;
+  const more = [...purpose ? [purpose] : [], ...notes.fixed, ...item.provenance];
   return <li className={cn("grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-3 gap-y-2 px-4 py-3 @min-[40rem]:px-5 @min-[48rem]:grid-cols-[1.25rem_minmax(0,1fr)_auto]",
     selected && "bg-state-active/40", risky && "border-l-2 border-l-destructive/60")}>
     <Checkbox id={`${id}-check`} checked={selected} disabled={disabled || blocked !== null || (!selected && defaultAction(item) === null)}
@@ -181,26 +183,22 @@ function ItemRow({ item, actionId, overlap, disabled, handlers }: {
         <label htmlFor={`${id}-check`} className={cn("text-sm font-medium text-foreground", blocked === null && !disabled && defaultAction(item) !== null && "cursor-pointer")}>{item.label}</label>
         {risky ? <Tag tone="critical"><Icon name="TriangleAlert" className="size-3 shrink-0" />Risky</Tag> : null}
         {pending ? <Tag tone="warning">{branch ? "Branch decision" : "Needs a decision"}</Tag> : null}
-        {reportOnly ? <Tag>Report only</Tag> : null}
+        {reportOnly && item.source !== "artifacts" ? <Tag>Report only</Tag> : null}
         {isUserHeld(item) ? <Tag tone="info">You keep this</Tag> : null}
         {item.source === "worktrees" && !pending && item.threads.length === 0 ? <Tag>No linked thread</Tag> : null}
         {chosen?.mode === "preview" ? <Tag tone="info">Preview only</Tag> : null}
         {overlap === "covered" ? <Tag>Inside another selection · counted once</Tag> : overlap === "partial" ? <Tag tone="warning">Overlaps another selection</Tag> : null}
       </div>
-      {item.detail ? <p className="whitespace-pre-wrap text-xs text-muted-foreground">{item.detail}</p> : null}
+      {item.detail && !purpose && !item.paths.includes(item.detail) ? <p className="whitespace-pre-wrap text-xs text-muted-foreground">{item.detail}</p> : null}
       {item.parts ? <PartList parts={item.parts} /> : item.paths.length > 0 ? <ul className="space-y-0.5">{item.paths.map(path => <li key={path}><Mono>{path}</Mono></li>)}</ul> : null}
       {item.threads.length > 0 ? <ThreadList threads={item.threads} onOpen={handlers.onOpenThread} /> : null}
-      {risky && riskyAction && blocked === null ? <p className="flex items-start gap-1.5 rounded-md border border-destructive/40 bg-surface-destructive px-2 py-1.5 text-xs text-destructive-text">
-        <Icon name="TriangleAlert" className="mt-0.5 size-3 shrink-0" />
-        <span><b className="font-medium">{riskyAction.label}.</b> Select it with its own checkbox; Select all never includes it. Apply asks you to confirm the risk.</span>
-      </p> : null}
       {reason ? <p className="flex items-start gap-1.5 whitespace-pre-wrap text-xs text-warning-text"><Icon name="Ban" className="mt-0.5 size-3 shrink-0" />{reason}</p> : null}
       {actions.length > 1 || (actions.length === 1 && item.actions.length > 1) ? <ActionChoice item={item} actionId={actionId} disabled={disabled} onAction={handlers.onAction} /> : null}
       {chosen?.extraConfirm && !item.notes.includes(chosen.extraConfirm) ? <p className="whitespace-pre-wrap text-xs text-warning-text">Asks for a second confirmation: {chosen.extraConfirm}</p> : null}
-      {item.notes.length > 0 ? <ul className={cn("list-disc space-y-0.5 whitespace-pre-wrap pl-4 text-xs", risky ? "text-destructive-text" : "text-muted-foreground")}>{item.notes.map((note, index) => <li key={index}>{note}</li>)}</ul> : null}
-      {item.provenance.length > 0 ? <details className="text-xs text-muted-foreground">
-        <summary className="cursor-pointer select-none hover:text-foreground">Where this was found</summary>
-        <ul className="mt-1 space-y-0.5 pl-1">{item.provenance.map((line, index) => <li key={index}>{line}</li>)}</ul>
+      {notes.state.length > 0 ? <ul className={cn("list-disc space-y-0.5 whitespace-pre-wrap pl-4 text-xs", risky ? "text-destructive-text" : "text-muted-foreground")}>{notes.state.map((note, index) => <li key={index}>{note}</li>)}</ul> : null}
+      {more.length > 0 ? <details className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer select-none hover:text-foreground">Details</summary>
+        <ul className="mt-1 space-y-0.5 pl-1">{more.map((line, index) => <li key={index}>{line}</li>)}</ul>
       </details> : null}
     </div>
     {branch ? null : <div id={`${id}-gain`} className="col-start-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs @min-[48rem]:col-start-3 @min-[48rem]:row-start-1 @min-[48rem]:flex-col @min-[48rem]:items-end">
