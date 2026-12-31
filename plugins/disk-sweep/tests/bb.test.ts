@@ -74,7 +74,7 @@ function fakeBb(location: Location = ownFolder) {
       },
       async get(args: { threadId: string }) {
         const row = threads.find(entry => entry.id === args.threadId)!;
-        return { ...row, activeBackgroundAgentCount: 0, ...finalRead[args.threadId] };
+        return { ...row, activeBackgroundAgentCount: 0, queuedMessageCount: 0, ...finalRead[args.threadId] };
       },
       async storageLocation(args: { threadId: string }) {
         calls.push({ method: "storageLocation", input: args.threadId });
@@ -284,9 +284,14 @@ test("an idle open thread clears only through its own action, and never once it 
     Object.assign(live, before);
   }
   // Work that starts after the full read is caught by the read right before the call.
-  for (const change of [{ status: "active" }, { activeBackgroundAgentCount: 1 }, { archivedAt: 1000 }]) {
+  for (const [change, reason] of [
+    [{ status: "active" }, /still active/], [{ activeBackgroundAgentCount: 1 }, /background work/],
+    [{ queuedMessageCount: 1 }, /queued message/], [{ archivedAt: 1000 }, /archive state changed/],
+  ] as const) {
     finalRead["thr-live"] = change;
-    assert.equal((await threadStorageSource.execute(ctx, reviewed)).status, "skipped");
+    const outcome = await threadStorageSource.execute(ctx, reviewed);
+    assert.equal(outcome.status, "skipped");
+    assert.match(outcome.reason!, reason);
   }
   assert.ok(!calls.some(call => call.method === "bb--storage-retention.clearThread"));
   delete finalRead["thr-live"];

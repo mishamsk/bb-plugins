@@ -196,10 +196,11 @@ export const threadStorageSource: ServerSource = {
         if (step.action !== "clear-thread") return { status: "failed" as const, reason: `Unknown step ${step.action}`, output: "" };
         if (step.target.hostId !== ctx.hostId) return { status: "skipped" as const, reason: `It belongs to machine ${step.target.hostId}, not ${ctx.hostId}.`, output: "" };
         // Reading every thread takes a while: ask bb for this one again, right before the call.
-        // This read has no queue; the one just above did.
+        // This read reports its queue as a count. Archived threads keep the check above.
         const now = await ctx.sdk.threads.get({ threadId: step.target.threadId!, signal: ctx.signal });
         const stopped = stoppedBlock({ archivedAt: now.archivedAt, status: now.status, queuedWork: "none", background: now.activeBackgroundAgentCount ?? 0 });
         if (stopped) return { status: "skipped" as const, reason: stopped.reason, output: "" };
+        if (now.archivedAt === null && now.queuedMessageCount > 0) return { status: "skipped" as const, reason: "The thread is not archived and has a queued message.", output: "" };
         if ((now.archivedAt === null) !== (operation.actionId === actionIds.idle)) return { status: "skipped" as const, reason: "The thread's archive state changed since the dry run.", output: "" };
         clearResultSchema.parse(await ctx.callPluginRpc(storagePluginId, "clearThread", { threadId: step.target.threadId }));
         output.push(`Storage & retention cleared the storage of thread ${step.target.threadId}.`);
