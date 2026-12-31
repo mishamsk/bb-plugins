@@ -27,6 +27,9 @@ const sizeResultSchema = z.object({
 }).strict();
 export type SizeResult = z.infer<typeof sizeResultSchema>;
 
+const folderCheckSchema = z.object({ path: z.string(), identity: z.string().nullable(), changedAt: z.number().nullable(), problem: z.string().nullable() }).strict();
+export type FolderCheck = z.infer<typeof folderCheckSchema>;
+
 /** What one host scan returns; the server merges server-source items and builds the Report. */
 export const hostScanSchema = z.object({
   platform: z.string(),
@@ -109,6 +112,15 @@ export const hostContract = defineRpcContract({
   worktreeBranch: {
     input: z.object({ machine, path: z.string() }).strict(),
     output: z.object({ branch: z.string().nullable(), error: z.string().nullable() }).strict(),
+    experimental_retryable: true,
+  },
+  /**
+   * Leftover folders right before a review or removal. `identity` changes when a folder is replaced
+   * or used; `problem` says why it must stay. Nothing is followed, opened or changed.
+   */
+  inspectFolders: {
+    input: z.object({ machine, paths: z.array(z.string()).max(5000) }).strict(),
+    output: z.object({ folders: z.array(folderCheckSchema) }).strict(),
     experimental_retryable: true,
   },
   /** Direct children of `root` with their sizes; a missing root returns `exists: false`. */

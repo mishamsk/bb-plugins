@@ -2,7 +2,7 @@
  * The only deletion code in the plugin. Removes exact paths strictly inside a root, without
  * following symlinks or crossing into another filesystem. A symlink is removed as a link.
  */
-import { lstat, readdir, realpath, rm, unlink } from "node:fs/promises";
+import { chmod, lstat, readdir, realpath, rm, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const inside = (root: string, path: string) => {
@@ -31,6 +31,20 @@ async function crossesDevice(path: string, device: number): Promise<boolean> {
   return false;
 }
 
+/** Folders at or below `path` their owner cannot change, parents first. Lists only; links are not followed. */
+export async function lockedFolders(path: string): Promise<{ path: string; mode: number }[]> {
+  const locked: { path: string; mode: number }[] = [];
+  const pending = [path];
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    const info = await lstat(current).catch(() => null);
+    if (!info?.isDirectory()) continue;
+    if ((info.mode & 0o700) !== 0o700) locked.push({ path: current, mode: info.mode & 0o777 });
+    for (const entry of await readdir(current, { withFileTypes: true }).catch(() => [])) if (entry.isDirectory()) pending.push(join(current, entry.name));
+  }
+  return locked;
+}
+
 // Go refreshes mtime on use. Also catch a replacement with a backdated mtime.
 function entryIdentity(info: import("node:fs").Stats) {
   return [info.dev, info.ino, info.birthtimeMs, info.ctimeMs, info.mtimeMs].join(":");
@@ -47,7 +61,7 @@ export async function snapshotEntries(paths: readonly string[]) {
 
 export type RemoveResult = { path: string; status: "removed" | "changed" | "missing" | "refused" | "failed"; reason: string | null };
 
-export async function removeInside(root: string, paths: readonly string[], identities?: readonly (string | null)[]): Promise<RemoveResult[]> {
+export async function removeInside(root: string, paths: readonly string[], identities?: readonly (string | null)[], unlock = false): Promise<RemoveResult[]> {
   const refuseAll = (reason: string) => paths.map((path): RemoveResult => ({ path, status: "refused", reason }));
   if (!isAbsolute(root) || resolve(root) !== root || root === sep) return refuseAll("The root is not a normalized absolute folder");
   let realRoot: string, rootDevice: number;
@@ -73,6 +87,7 @@ export async function removeInside(root: string, paths: readonly string[], ident
       }
       if (info.isDirectory()) {
         if (await crossesDevice(target, rootDevice)) { results.push({ path, status: "refused", reason: "Contains another mounted filesystem" }); continue; }
+        if (unlock) for (const folder of await lockedFolders(target)) await chmod(folder.path, folder.mode | 0o700);
         await rm(target, { recursive: true, force: false });
       } else {
         await unlink(target);

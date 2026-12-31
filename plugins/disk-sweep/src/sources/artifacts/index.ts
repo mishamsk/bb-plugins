@@ -1,16 +1,19 @@
 /**
  * Developer artifacts and app caches (lead), report only: known folders from ./catalog.ts and
  * generated folders found by ./walk.ts in the home, bb and temporary folders. No row offers an
- * action. Paths another source lists are left out, and folders inside a bb worktree or thread
+ * action, and each says why. Tool caches a tool can clean itself are rows of the caches source.
+ * Paths another source lists are left out, and folders inside a bb worktree or thread
  * storage get their own group, because those bytes are already counted there.
  */
-import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { itemId, type Item } from "../../shared/model.ts";
-import { outermost, within } from "../../shared/overlap.ts";
+import { within } from "../../shared/overlap.ts";
 import type { HostContext, HostSource } from "../../shared/source.ts";
 import { catalog } from "./catalog.ts";
-import { findArtifacts, type ArtifactKind, type Root } from "./walk.ts";
+import { cacheToolMessage } from "../caches/index.ts";
+import type { CacheTool } from "../caches/tools.ts";
+import { searchFolders } from "./search.ts";
+import type { ArtifactKind } from "./walk.ts";
 
 /** Time for measuring; folders left over are named as unmeasured instead of losing the scan. */
 const sizingMs = 4 * 60_000;
@@ -26,8 +29,26 @@ const kinds: Record<ArtifactKind, { label: string; purpose: string }> = {
   "web-build": { label: "Web build caches", purpose: "Output of Next.js, Nuxt, SvelteKit, Angular, Turborepo and Parcel, recreated by the next build." },
   "uv-cache": { label: "Separate uv caches", purpose: "uv caches outside the shared one, often left by an isolated agent or test run." },
   "go-build": { label: "Separate Go build caches", purpose: "Go build caches outside the shared one, often left by an isolated agent or test run." },
+  "go-mod": { label: "Separate Go module caches", purpose: "Go modules downloaded outside the shared cache, often by an isolated agent or test run." },
+  "npm-cache": { label: "Separate npm caches", purpose: "npm downloads outside the shared cache." },
+  "pnpm-store": { label: "Separate pnpm stores", purpose: "pnpm packages outside the shared store." },
   tagged: { label: "Other tagged caches", purpose: "Folders whose own CACHEDIR.TAG file marks them as a cache." },
 };
+
+/** The tool whose own command clears a kind of cache. These rows are left only when that tool cannot be used. */
+const cleanedBy: Partial<Record<string, CacheTool>> = {
+  "uv-cache": "uv", uv: "uv", "go-build": "go", "go-modules": "go", "go-mod": "go", "npm-cache": "npm", npm: "npm", "pnpm-store": "pnpm", pip: "pip", homebrew: "brew",
+};
+
+/** Why no action is offered. Kept short: it is always in view. */
+async function reasonFor(ctx: HostContext, key: string, own?: string): Promise<string | null> {
+  const tool = cleanedBy[key];
+  if (!tool) return own ? `No action: ${own}` : null;
+  if (ctx.isDisabled(tool)) return `No action: ${tool} is turned off in this machine's settings.`;
+  if ((await ctx.tools.resolve(tool).catch(() => null))?.state !== "found") return `No action: ${tool} was not found on this machine.`;
+  const message = cacheToolMessage(ctx, tool);
+  return `No action: ${message ?? own ?? `${tool} does not use this folder`}.`.replace(/\.\.$/, ".");
+}
 
 type Entry = { key: string; group: string; label: string; purpose: string; provenance: string; paths: string[]; notes: string[] };
 
@@ -36,32 +57,27 @@ async function entries(ctx: HostContext): Promise<{ list: Entry[]; complete: boo
   const listed = (path: string) => host.some(other => within(path, other));
   const claimed: string[] = [];
   const list: Entry[] = [];
-  for (const { key, group, label, purpose, paths } of catalog) {
+  for (const { key, group, label, purpose, paths, why } of catalog) {
     const full = paths.map(path => join(ctx.home, path));
     claimed.push(...full);
     const own = full.filter(path => !listed(path));
     const shared = host.some(other => own.some(path => within(other, path)));
-    list.push({ key, group, label, purpose, provenance: "Known folder in your home folder", paths: own, notes: shared ? ["Another section also lists part of this folder."] : [] });
+    // Every store below this folder already has its own row.
+    if (shared && key === "pnpm-store") continue;
+    const reason = await reasonFor(ctx, key, why);
+    list.push({ key, group, label, purpose, provenance: "Known folder in your home folder", paths: own, notes: [...reason ? [reason] : [], ...shared ? ["Another section also lists part of this folder."] : []] });
   }
-  const temporary = await Promise.all(ctx.tempRoots.map(path => realpath(path).catch(() => path)));
-  // Home last: it is the largest, so a limit never hides leftovers in the smaller folders.
-  const roots: Root[] = [
-    // Shallow: tools keep extra caches right next to the shared ones.
-    ...["Library/Caches", ".cache"].map(path => ({ path: join(ctx.home, path), depth: 2 })),
-    ...outermost(temporary).map(path => ({ path })),
-    ...outermost(bb).map(path => ({ path })),
-    { path: ctx.home, home: true },
-  ];
-  const { found, complete } = await findArtifacts(roots, { skip: new Set([...host, ...claimed]), signal: ctx.signal, now: () => ctx.now() });
+  const { found, complete } = await searchFolders(ctx);
   const groups = new Map<string, Entry>();
   for (const { kind, path } of found) {
     if (listed(path) || claimed.some(other => within(path, other))) continue;
     const inBb = bb.some(other => within(path, other));
     const key = inBb ? `${kind}-bb` : kind;
+    const reason = groups.has(key) ? null : await reasonFor(ctx, kind);
     const entry = groups.get(key) ?? {
       key, group: inBb ? "bb-artifact" : "artifact", label: kinds[kind].label, purpose: kinds[kind].purpose, paths: [],
       provenance: "Folder names and cache markers below your home, bb and temporary folders",
-      notes: inBb ? ["Already counted in Worktrees or Thread storage."] : [],
+      notes: [...reason ? [reason] : [], ...inBb ? ["Already counted in Worktrees or Thread storage."] : []],
     };
     entry.paths.push(path);
     groups.set(key, entry);

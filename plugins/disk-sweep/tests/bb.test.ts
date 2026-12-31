@@ -249,6 +249,42 @@ test("thread storage clears one archived thread through Storage & retention and 
   assert.deepEqual(calls.find(call => call.method === "bb--storage-retention.clearThread")?.input, { threadId: "thr-a" });
 });
 
+test("leftover storage folders are planned one exact path at a time, and any doubt blocks them", async () => {
+  const orphan = "thr_gone1", trash = ".bb-trash-thr_gone2-0a1b2c3d-1111-4222-8333-444455556666";
+  const names = [orphan, trash, ".bb-trash-other"];
+  const { ctx: base, environments } = fakeBb();
+  let answer: unknown = Object.assign(new Error("Thread not found"), { code: "thread_not_found" });
+  let check: { identity: string | null; changedAt: number | null; problem: string | null } = { identity: "1:2:3", changedAt: 0, problem: null };
+  const threads = { ...base.sdk.threads, async get() { throw answer; } };
+  const ctxOf = (): ServerContext => ({ ...base, sdk: { ...base.sdk, threads } as unknown as ServerContext["sdk"], host: { ...base.host,
+    async sizePaths(paths) { return paths.map(path => ({ id: path.id, bytes: 700, error: null })); },
+    async sizeChildren() { return { exists: true, error: null, children: names.map(name => ({ name, path: `${root}/${name}`, directory: true, bytes: 700 })) }; },
+    async inspectFolders(paths) { return paths.map(path => ({ path, ...check })); },
+  } });
+  const { items } = await threadStorageSource.inventory(ctxOf());
+  assert.deepEqual(items.map(item => item.actions.map(offer => [offer.id, offer.individual, offer.disabledReason])), [[["remove-orphan", true, null]], [["remove-trash", true, null]], []]);
+  assert.equal(selectAll(new Map(), items).size, 0);
+  const plan = (key: string, actionId: string) => threadStorageSource.plan(ctxOf(), { item: byKey(items, key), actionId });
+  for (const [key, actionId] of [[orphan, "remove-orphan"], [trash, "remove-trash"]] as const) {
+    const planned = await plan(key, actionId);
+    assert.ok(planned.ok, planned.ok ? "" : planned.refusal.reason);
+    assert.deepEqual(planned.operation.steps, [{ type: "remove", root, paths: [`${root}/${key}`], identities: ["1:2:3"], unlock: true }]);
+    assert.ok(planned.operation.extraConfirm);
+  }
+  assert.ok(!(await plan(orphan, "clear")).ok);
+  // Only bb's own answer that the thread does not exist counts.
+  answer = new Error("bb is restarting");
+  assert.ok(!(await plan(orphan, "remove-orphan")).ok);
+  answer = Object.assign(new Error("Thread not found"), { code: "thread_not_found" });
+  check = { identity: null, changedAt: null, problem: "Process 7 uses it" };
+  assert.ok(!(await plan(trash, "remove-trash")).ok);
+  check = { identity: "1:2:3", changedAt: base.now(), problem: null };
+  assert.ok(!(await plan(trash, "remove-trash")).ok, "bb may still be deleting it");
+  check = { identity: "1:2:3", changedAt: 0, problem: null };
+  environments.push(environment("env-inside", { path: `${root}/${orphan}/checkout` }));
+  assert.ok(!(await plan(orphan, "remove-orphan")).ok);
+});
+
 test("a storage clear re-reads bb before the call and skips a thread that came back", async () => {
   const { ctx, calls, threads } = fakeBb();
   const planned = await threadStorageSource.plan(ctx, { item: byKey((await threadStorageSource.inventory(ctx)).items, "thr-a"), actionId: "clear" });

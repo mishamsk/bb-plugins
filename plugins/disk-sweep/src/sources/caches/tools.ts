@@ -9,14 +9,32 @@ import { lstat, readdir, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { Estimate, ToolId, ToolStatus } from "../../shared/model.ts";
 import type { HostContext, ProcessInfo } from "../../shared/source.ts";
-import { goCacheProblem, goCutoff, goTrim, oldGoEntries } from "./gocache.ts";
+import { goCacheProblem, goCutoff, goModCacheProblem, goTrim, oldGoEntries } from "./gocache.ts";
 import { anyOf, busyReason, invocations, naming, usingPaths } from "./procs.ts";
 
 export type StepPlan =
   | { type: "command"; args: string[]; env: Record<string, string>; timeoutMs: number }
   | { type: "remove"; root: string; paths: string[] };
 
-/** A cache that exists on this machine, with its one action. */
+/** What one action does. */
+export type Work = {
+  title: string;
+  effects: string;
+  step: StepPlan;
+  /** Bytes only when the plan itself fixes them (Go's exact list); lead fills the rest from the row. */
+  gain: Estimate;
+  measurePaths: string[];
+  /**
+   * State that must be unchanged at apply. Stable across time and sizes, but always with the
+   * tool version: an in-place upgrade behind the same launcher path means a new review.
+   */
+  fingerprint: Record<string, string>;
+};
+
+/** A further action, such as clearing a whole cache. Always picked on its own row, with its own warning. */
+export type Extra = { id: string; label: string; warning: string; blocked: string | null; gain(allocated: number | null): Estimate; operation: Work };
+
+/** A cache that exists on this machine, with its action and any further ones. */
 export type Found = {
   label: string;
   detail: string | null;
@@ -32,15 +50,10 @@ export type Found = {
   /** Why the action cannot run now (nothing old enough, an unsafe location, an old tool). */
   blocked: string | null;
   busy(processes: readonly ProcessInfo[]): string | null;
-  operation: {
-    title: string;
-    effects: string;
-    step: StepPlan;
-    /** Bytes only when the plan itself fixes them (Go's exact list); lead fills the rest from the row. */
-    gain: Estimate;
-    measurePaths: string[];
-    fingerprint: Record<string, string>;
-  };
+  operation: Work;
+  /** The main action needs its own confirmation and is never picked in bulk. */
+  warning?: string;
+  more?: Extra[];
 };
 
 /** The tool is installed but has nothing to show here; the message goes on its tool status. */
@@ -48,22 +61,22 @@ export type Absent = { absent: string };
 
 /** A cache tool is both a runnable tool and a feature the machine settings can disable. */
 export type CacheTool = Exclude<ToolId, "dust" | "dysk">;
-export type Adapter = { tool: CacheTool; discover(ctx: HostContext, status: ToolStatus): Promise<Found | Absent> };
+export type Adapter = { tool: CacheTool; /** The row's key when a tool has more than one row. */ key?: string; discover(ctx: HostContext, status: ToolStatus): Promise<Found | Absent> };
 
 /** A discovery failure whose message is safe to show and keep: no tool output, no process arguments. */
 export class ToolError extends Error {}
 
-const minutes = (count: number) => count * 60_000;
+export const minutes = (count: number) => count * 60_000;
 
-async function isDir(path: string) {
+export async function isDir(path: string) {
   return (await stat(path).catch(() => null))?.isDirectory() ?? false;
 }
 
-function lastLine(text: string) {
+export function lastLine(text: string) {
   return text.split("\n").map(line => line.trim()).filter(Boolean).at(-1) ?? "";
 }
 
-function absolute(path: string, what: string) {
+export function absolute(path: string, what: string) {
   if (!path.startsWith("/") || path === "/") throw new ToolError(`${what} did not print an absolute path`);
   return path.replace(/\/+$/, "");
 }
@@ -85,11 +98,11 @@ export async function query(ctx: HostContext, tool: ToolId, args: readonly strin
  * The tool's own version, bound into each fingerprint so an in-place upgrade invalidates a reviewed
  * plan. Best effort: "unknown" when the tool does not answer, and capability checks then fail closed.
  */
-async function versionOf(ctx: HostContext, tool: ToolId, args: readonly string[], pattern: RegExp, env: Record<string, string> = {}) {
+export async function versionOf(ctx: HostContext, tool: ToolId, args: readonly string[], pattern: RegExp, env: Record<string, string> = {}) {
   return query(ctx, tool, args, env).then(text => pattern.exec(text)?.[1] ?? "unknown", () => "unknown");
 }
 
-function atLeast(found: string, minimum: string) {
+export function atLeast(found: string, minimum: string) {
   const parts = (value: string) => value.split(/[.+-]/).map(part => Number.parseInt(part, 10) || 0);
   const [left, right] = [parts(found), parts(minimum)];
   for (let index = 0; index < right.length; index++) {
@@ -99,7 +112,7 @@ function atLeast(found: string, minimum: string) {
 }
 
 /** "npm 11.2.0 · npm config get cache → /path (login shell)". */
-function via(ctx: HostContext, status: ToolStatus, toolVersion: string, call: string, value: string) {
+export function via(ctx: HostContext, status: ToolStatus, toolVersion: string, call: string, value: string) {
   const shell = status.source === "override" ? "configured launcher"
     : ctx.machine.shell === "login" ? "login shell"
     : ctx.machine.shell === "none" ? "bb worker environment"
@@ -107,14 +120,14 @@ function via(ctx: HostContext, status: ToolStatus, toolVersion: string, call: st
   return `${status.tool}${toolVersion === "unknown" ? "" : ` ${toolVersion}`} · ${call} → ${value} (${shell})`;
 }
 
-const sized = (kind: Estimate["kind"]) => (bytes: number | null): Estimate => ({ kind: bytes === null ? "unknown" : kind, bytes });
-const unknownGain = (): Estimate => ({ kind: "unknown", bytes: null });
+export const sized = (kind: Estimate["kind"]) => (bytes: number | null): Estimate => ({ kind: bytes === null ? "unknown" : kind, bytes });
+export const unknownGain = (): Estimate => ({ kind: "unknown", bytes: null });
 const hash = (values: readonly string[]) => createHash("sha256").update(values.join("\n")).digest("hex");
 
 // ── npm ───────────────────────────────────────────────────────────────────────────────────────
 
 /** npm subcommands (and aliases) that write the package cache. `run`, `exec` and npx servers do not. */
-const npmWrites = new Set(["install", "i", "in", "isntall", "add", "ci", "clean-install", "ic", "install-test", "it", "install-ci-test", "cit",
+export const npmWrites = new Set(["install", "i", "in", "isntall", "add", "ci", "clean-install", "ic", "install-test", "it", "install-ci-test", "cit",
   "update", "up", "upgrade", "dedupe", "ddp", "rebuild", "rb", "uninstall", "un", "remove", "rm", "r", "link", "ln", "cache", "pack", "publish", "prune"]);
 
 /**
@@ -158,10 +171,10 @@ const npm: Adapter = {
 
 // ── pnpm ──────────────────────────────────────────────────────────────────────────────────────
 
-const pnpmWrites = new Set(["install", "i", "add", "update", "up", "upgrade", "remove", "rm", "uninstall", "un", "store", "fetch", "import",
+export const pnpmWrites = new Set(["install", "i", "add", "update", "up", "upgrade", "remove", "rm", "uninstall", "un", "store", "fetch", "import",
   "prune", "dedupe", "rebuild", "rb", "link", "ln", "unlink", "patch-commit", "install-test", "it", "self-update"]);
 /** pnpm reads settings from npm_config_* (up to 10) and pnpm_config_* (11+); unknown names are ignored. */
-const pnpmQuietEnv = { npm_config_update_notifier: "false", pnpm_config_update_notifier: "false" };
+export const pnpmQuietEnv = { npm_config_update_notifier: "false", pnpm_config_update_notifier: "false" };
 
 const pnpm: Adapter = {
   tool: "pnpm",
@@ -265,12 +278,66 @@ const ccache: Adapter = {
 
 // ── Go build cache ────────────────────────────────────────────────────────────────────────────
 
+export type GoEnv = Partial<Record<"GOVERSION" | "GOCACHE" | "GOMODCACHE" | "GOROOT" | "GOPATH", string>>;
+
+/** GOTOOLCHAIN=local: never download or switch toolchains just to answer. */
+export const readGoEnv = async (ctx: HostContext) => parseJson<GoEnv>(
+  await query(ctx, "go", ["env", "-json", "GOVERSION", "GOCACHE", "GOMODCACHE", "GOROOT", "GOPATH"], { GOTOOLCHAIN: "local" }), "go env");
+
+/** Busy unless clearly `go run`, which stays alive while the program runs; Go treats a removed entry as a miss. */
+export const goBusy = (processes: readonly ProcessInfo[]) => busyReason("go", invocations(processes, ["go"])
+  .filter(match => match.args.find(arg => !arg.startsWith("-")) !== "run")
+  .map(match => ({ pid: match.pid, name: "go" })));
+
+const goRebuild = "Go builds and tests that use this cache compile everything again.";
+/** `go clean -cache` for exactly one folder: GOCACHE is pinned, and Go keeps the folder and its README. */
+export const goClean = (cache: string, version: string, fingerprint: Record<string, string> = {}): Omit<Extra, "blocked"> => ({
+  id: "clean-all", label: "Clear all with go clean -cache", warning: goRebuild, gain: sized("upTo"),
+  operation: {
+    title: "Clear a whole Go build cache",
+    effects: `Runs go clean -cache with GOCACHE=${cache}: removes every compiled package and test result in that folder, whatever its age. `
+      + "Keeps the folder, the module cache, GOROOT, GOPATH and every other Go cache. The next build takes longer.",
+    step: { type: "command", args: ["clean", "-cache"], env: { GOCACHE: cache, GOTOOLCHAIN: "local" }, timeoutMs: minutes(10) },
+    gain: { kind: "upTo", bytes: null }, measurePaths: [cache], fingerprint: { version, cache, ...fingerprint },
+  },
+});
+
+export const goModWarning = "Every project that uses this cache downloads its Go modules again. A module that is no longer published, or needs access you no longer have, cannot be downloaded.";
+export const goModClean = (cache: string, version: string, fingerprint: Record<string, string>) => ({
+  action: { id: "clean-modules", label: "Clear all with go clean -modcache" },
+  operation: {
+    title: "Clear a Go module cache",
+    effects: `Runs go clean -modcache with GOMODCACHE=${cache}: removes that whole folder with every downloaded module and toolchain in it. `
+      + "Keeps build caches, GOROOT and the rest of GOPATH. Go downloads what a build needs.",
+    step: { type: "command" as const, args: ["clean", "-modcache"], env: { GOMODCACHE: cache, GOTOOLCHAIN: "local" }, timeoutMs: minutes(10) },
+    gain: { kind: "exact" as const, bytes: null }, measurePaths: [cache], fingerprint: { version, cache, ...fingerprint },
+  },
+});
+/** Programs that run from the module cache, such as a downloaded toolchain, block it too. */
+export const goModBusy = (cache: string) => (processes: readonly ProcessInfo[]) =>
+  goBusy(processes) ?? busyReason("Go module cache", usingPaths(processes, [{ path: cache, label: "this module cache" }]));
+
+const goModules: Adapter = {
+  tool: "go", key: "go-modules",
+  async discover(ctx, status) {
+    const env = await readGoEnv(ctx);
+    const cache = (env.GOMODCACHE ?? "").replace(/\/+$/, "");
+    if (!cache.startsWith("/") || !await isDir(cache)) return { absent: "No Go module cache" };
+    const { problem, identity } = await goModCacheProblem(cache, env, ctx.home);
+    return {
+      label: "Go module cache", detail: cache, paths: [cache],
+      provenance: [via(ctx, status, env.GOVERSION || "unknown", "go env GOMODCACHE", cache)],
+      notes: ["Downloaded Go dependencies, shared by every Go project."],
+      gain: sized("exact"), blocked: problem, warning: goModWarning, busy: goModBusy(cache),
+      ...goModClean(cache, env.GOVERSION || "unknown", { identity }),
+    };
+  },
+};
+
 const go: Adapter = {
   tool: "go",
   async discover(ctx, status) {
-    // GOTOOLCHAIN=local: never download or switch toolchains just to answer.
-    const env = parseJson<Record<string, string>>(
-      await query(ctx, "go", ["env", "-json", "GOVERSION", "GOCACHE", "GOMODCACHE", "GOROOT", "GOPATH"], { GOTOOLCHAIN: "local" }), "go env");
+    const env = await readGoEnv(ctx);
     const toolVersion = env.GOVERSION || "unknown";
     const cache = (env.GOCACHE ?? "").replace(/\/+$/, "");
     if (!cache.startsWith("/") || !await isDir(cache)) return { absent: cache === "off" ? "GOCACHE is off" : `No Go build cache at ${cache || "(unset)"}` };
@@ -287,10 +354,8 @@ const go: Adapter = {
       gain: () => problem ? unknownGain() : { kind: "exact", bytes: entries.bytes },
       action: { id: "trim-2d", label: "Trim entries unused for 2 days" },
       blocked: problem ?? (entries.paths.length ? null : "No build cache entries unused for 2+ days"),
-      // Busy unless clearly `go run`, which stays alive while the program runs; Go treats a removed entry as a miss.
-      busy: processes => busyReason("go", invocations(processes, ["go"])
-        .filter(match => match.args.find(arg => !arg.startsWith("-")) !== "run")
-        .map(match => ({ pid: match.pid, name: "go" }))),
+      busy: goBusy,
+      more: [{ ...goClean(cache, toolVersion), blocked: problem }],
       operation: {
         title: "Trim the Go build cache",
         effects: `Deletes ${entries.paths.length} build cache entries in ${cache} last used before ${since} `
@@ -565,5 +630,34 @@ const mise: Adapter = {
   },
 };
 
-/** In scan order. Each yields at most one item, keyed by its tool id. */
-export const adapters: readonly Adapter[] = [npm, pnpm, uv, ccache, go, docker, brew, mise];
+// ── pip ───────────────────────────────────────────────────────────────────────────────────────
+
+const pip: Adapter = {
+  tool: "pip",
+  async discover(ctx, status) {
+    const quiet = ["--disable-pip-version-check", "--no-input"];
+    const toolVersion = await versionOf(ctx, "pip", ["--version"], /^pip (\d+\.\d+(?:\.\d+)?)/m);
+    const root = absolute(lastLine(await query(ctx, "pip", [...quiet, "cache", "dir"])), "pip cache dir");
+    if (!await isDir(root)) return { absent: `No pip cache at ${root}` };
+    return {
+      label: "pip cache", detail: root, paths: [root],
+      provenance: [via(ctx, status, toolVersion, "pip cache dir", root)],
+      notes: ["Other Python installations of yours share this cache."],
+      gain: sized("upTo"),
+      action: { id: "purge", label: "Purge pip cache" },
+      warning: "Python packages download or build again when an environment needs them.",
+      blocked: null,
+      busy: processes => busyReason("pip", anyOf(invocations(processes, ["pip", "pip3"]))),
+      operation: {
+        title: "Purge the pip cache",
+        effects: `Runs pip cache purge on ${root}: removes downloaded packages and locally built wheels. Installed packages and environments stay. Ignores pip's configuration (--isolated).`,
+        step: { type: "command", args: ["--isolated", ...quiet, "--cache-dir", root, "cache", "purge"], env: {}, timeoutMs: minutes(5) },
+        gain: { kind: "upTo", bytes: null }, measurePaths: [root], fingerprint: { version: toolVersion, cache: root },
+      },
+    };
+  },
+};
+
+/** In scan order. Each yields at most one item, keyed by its tool id unless it names another key. */
+export const adapters: readonly Adapter[] = [npm, pnpm, uv, ccache, go, goModules, docker, brew, mise, pip];
+export const adapterKey = (adapter: Adapter) => adapter.key ?? adapter.tool;

@@ -34,6 +34,7 @@ export default experimental_defineHostEntry({
     runSteps: (input, context) => serviceFor(context.experimental_paths.dataDir).runSteps(input, context.signal),
     volume: ({ machine }, context) => serviceFor(context.experimental_paths.dataDir).volume(machine, context.signal),
     sizePaths: (input, context) => serviceFor(context.experimental_paths.dataDir).sizePaths(input, context.signal),
+    inspectFolders: (input, context) => serviceFor(context.experimental_paths.dataDir).inspectFolders(input, context.signal),
     worktreeBranch: ({ path }) => readWorktreeBranch(path),
     sizeChildren: (input, context) => serviceFor(context.experimental_paths.dataDir).sizeChildren(input, context.signal),
   },

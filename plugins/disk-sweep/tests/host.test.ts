@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lstat, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { parseCapacity, readExtraCapacity } from "../src/host/capacity.ts";
 import { dustChildren, dustSize, parseDustJson, parseDyskVolume } from "../src/host/measure.ts";
 import { readWorktreeBranch } from "../src/host/service.ts";
-import { removeInside } from "../src/host/remove.ts";
-import { computeUncovered, parseLsof, parsePs } from "../src/host/reports.ts";
+import { lockedFolders, removeInside } from "../src/host/remove.ts";
+import { computeUncovered, parseLsof, parseOpenPaths, parsePs } from "../src/host/reports.ts";
 import { outermost } from "../src/shared/overlap.ts";
 import { helperSource, parseHelperOutput, parsePurgeable, readSnapshots, summarize } from "../src/host/snapshots.ts";
 import { captureShellEnv, MachineTools, parseEnvOutput } from "../src/host/tools.ts";
@@ -59,6 +59,21 @@ test("dust and dysk JSON in the shapes the real tools print", () => {
 
 test("lsof program files are read per process", () => {
   assert.deepEqual([...parseLsof("p42\nftxt\nn/apps/1.0 beta/bin/tool\nftxt\nn/usr/lib/dyld\np7\nftxt\nntype=unknown\n")], [[42, ["/apps/1.0 beta/bin/tool", "/usr/lib/dyld"]]]);
+});
+
+test("open files and working folders are read per process, without other names", () => {
+  assert.deepEqual(parseOpenPaths("p42\nfcwd\nn/work/shop\nf3\nn/tmp/a b\nf4\nn127.0.0.1:80\np7\nf1\nntype=unknown\n"),
+    [{ pid: 42, path: "/work/shop", cwd: true }, { pid: 42, path: "/tmp/a b", cwd: false }]);
+});
+
+test("read-only folders inside a target are found without following links", async t => {
+  const fixture = await fixtureRoot();
+  const locked = join(fixture.root, "target/mod/pkg@v1");
+  t.after(async () => { await chmod(locked, 0o700); await fixture.cleanup(); });
+  await mkdir(locked, { recursive: true });
+  await symlink("/", join(fixture.root, "target/link"));
+  await chmod(locked, 0o555);
+  assert.deepEqual(await lockedFolders(join(fixture.root, "target")), [{ path: locked, mode: 0o555 }]);
 });
 
 test("uncovered space subtracts inventory once and ranks the largest outside leaves", () => {

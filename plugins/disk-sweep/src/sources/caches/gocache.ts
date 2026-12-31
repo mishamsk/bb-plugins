@@ -5,7 +5,7 @@
  * qualify; `-d` folders are cached executables. Read-only: this module only lists and measures.
  */
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 
 export const goTrim = {
   /** Unused for this long, plus Go's one-hour mtime refresh margin. */
@@ -54,6 +54,43 @@ export async function goCacheProblem(env: { GOCACHE?: string; GOMODCACHE?: strin
   const readme = await readFile(join(cache, "README"), "utf8").catch(() => "");
   if (!readme.startsWith(goTrim.readme)) return "GOCACHE has no Go build cache README";
   return null;
+}
+
+/** One folder's own identity: another folder at the same path has another one. Sizes and use do not change it. */
+export async function folderIdentity(path: string): Promise<string> {
+  const stats = await lstat(path);
+  return [stats.dev, stats.ino, Math.round(stats.birthtimeMs)].join(":");
+}
+
+/** Why a folder is not plainly yours at exactly this path, or null. */
+export async function ownFolderProblem(path: string, home: string): Promise<string | null> {
+  if (!isAbsolute(path) || resolve(path) !== path || path === "/") return "Not a normalized folder path";
+  const stats = await lstat(path).catch(() => null);
+  if (!stats?.isDirectory()) return "Not a folder";
+  if (await realpath(path) !== path) return "Reached through a symbolic link";
+  if (stats.uid !== process.getuid?.()) return "Belongs to another user";
+  if (home === path || home.startsWith(`${path}/`)) return "Contains your home folder";
+  return null;
+}
+
+/**
+ * `go clean -modcache` deletes the whole folder, so everything in it must look like Go's: the
+ * download folder and lock, and module folders named after a host or `module@version`.
+ */
+export async function goModCacheProblem(cache: string, env: { GOROOT?: string; GOCACHE?: string; GOPATH?: string }, home = ""): Promise<{ problem: string | null; identity: string }> {
+  const identity = await folderIdentity(cache).catch(() => "gone");
+  const stop = (problem: string) => ({ problem, identity });
+  const own = await ownFolderProblem(cache, home);
+  if (own) return stop(own);
+  const inside = (child: string, parent: string) => child === parent || child.startsWith(`${parent}/`);
+  if (env.GOROOT && (inside(env.GOROOT, cache) || inside(cache, env.GOROOT))) return stop("The installed Go runs from this folder");
+  if ([env.GOCACHE, ...(env.GOPATH ?? "").split(":")].some(root => root && inside(root, cache))) return stop("Contains GOPATH or the build cache");
+  if (!(await lstat(join(cache, "cache/download")).catch(() => null))?.isDirectory()) return stop("Has no Go module download folder");
+  for (const entry of await readdir(cache, { withFileTypes: true })) {
+    if (entry.name === ".DS_Store" || entry.isDirectory() && (entry.name === "cache" || /[.@]/.test(entry.name.slice(1)))) continue;
+    return stop(`Holds something that is not a Go module: ${entry.name}`);
+  }
+  return { problem: null, identity };
 }
 
 /** Entries last used before `cutoff`, oldest first, capped. Symlinks and other names are skipped. */

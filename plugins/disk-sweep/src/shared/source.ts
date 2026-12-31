@@ -13,7 +13,7 @@
  * versions, link sets), never values that drift on their own such as cache size.
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import type { SizeResult } from "./contract.ts";
+import type { FolderCheck, SizeResult } from "./contract.ts";
 import type { CommandSpec, DraftOperation, FeatureId, Operation, Item, Refusal, SourceId, SourceStatus, ToolId, ToolStatus } from "./model.ts";
 import type { ResolvedMachine } from "./settings.ts";
 
@@ -70,6 +70,8 @@ export interface ToolEnv {
 
 export type ProcessInfo = { pid: number; ppid: number; user: string; command: string; args: string };
 
+export type OpenPath = { pid: number; path: string; /** The process's working folder. */ cwd: boolean };
+
 export interface HostContext {
   machine: ResolvedMachine;
   platform: NodeJS.Platform;
@@ -84,7 +86,12 @@ export interface HostContext {
    * read is missing from the map: treat it as unknown, never as unrelated.
    */
   executables(pids: readonly number[]): Promise<Map<number, string[]>>;
-  /** Folders for temporary files on this machine, for the artifacts inventory. */
+  /**
+   * Files and working folders inside `roots` that your processes hold open. Null when that could not
+   * be read: treat every folder as possibly in use then.
+   */
+  openPaths(roots: readonly string[]): Promise<OpenPath[] | null>;
+  /** Folders for temporary files on this machine, for the artifacts and agent folder inventories. */
   tempRoots: readonly string[];
   /** Paths other sources already list in this scan, so a later source does not count them again. */
   inventoried: { host: string[]; bb: string[] };
@@ -115,6 +122,8 @@ export interface HostReads {
    * Worktrees pending path), or null when it is not a worktree or HEAD is detached.
    */
   worktreeBranch?(path: string): Promise<string | null>;
+  /** Identity, owner and use of leftover folders; see `FolderCheck`. */
+  inspectFolders?(paths: readonly string[]): Promise<FolderCheck[]>;
   sizeChildren(root: string): Promise<{ exists: boolean; children: { name: string; path: string; directory: boolean; bytes: number | null }[]; error: string | null }>;
 }
 

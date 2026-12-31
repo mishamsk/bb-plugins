@@ -13,15 +13,16 @@ import { z } from "zod";
  * - A (host, src/sources/caches, src/sources/versions): `caches`, `versions`
  * - lead (host, src/sources/images): `docker-images`, shown in the Docker panel, removed one by one
  * - lead (host, src/sources/artifacts): `artifacts`, report only
+ * - lead (host, src/sources/agents): `agent-temp`, Claude Code's temporary folders, chosen one by one
  * - B (server, src/sources/bb): `worktrees`, `thread-storage`
  */
-export const sourceIdSchema = z.enum(["trash", "snapshots", "caches", "versions", "docker-images", "artifacts", "worktrees", "thread-storage"]);
+export const sourceIdSchema = z.enum(["trash", "snapshots", "caches", "versions", "docker-images", "artifacts", "agent-temp", "worktrees", "thread-storage"]);
 export type SourceId = z.infer<typeof sourceIdSchema>;
-export const hostSourceIds = ["trash", "snapshots", "caches", "versions", "docker-images", "artifacts"] as const satisfies readonly SourceId[];
+export const hostSourceIds = ["trash", "snapshots", "caches", "versions", "docker-images", "artifacts", "agent-temp"] as const satisfies readonly SourceId[];
 export const serverSourceIds = ["worktrees", "thread-storage"] as const satisfies readonly SourceId[];
 
 /** External executables the host may run. A tool not found on the machine is hidden from the page. */
-export const toolIdSchema = z.enum(["dust", "dysk", "npm", "pnpm", "uv", "ccache", "go", "docker", "brew", "mise"]);
+export const toolIdSchema = z.enum(["dust", "dysk", "npm", "pnpm", "uv", "ccache", "go", "docker", "brew", "mise", "pip"]);
 export type ToolId = z.infer<typeof toolIdSchema>;
 
 /** Version inventories (A) that are not a single tool call. */
@@ -71,6 +72,12 @@ export const actionOfferSchema = z.object({
   extraConfirm: z.string().nullable(),
   /** Set when this action cannot be selected now. */
   disabledReason: z.string().nullable(),
+  /** The tool's own command, for display only. The dry run derives the one that runs. */
+  command: z.string().optional(),
+  /** What this action gives back, when it differs from the row's estimate. */
+  gain: estimateSchema.optional(),
+  /** Picked only on its own row. Select all and the archived shortcuts leave it out. */
+  individual: z.boolean().optional(),
 }).strict();
 export type ActionOffer = z.infer<typeof actionOfferSchema>;
 
@@ -250,8 +257,10 @@ export const stepSchema = z.discriminatedUnion("type", [
     /** Every path must sit strictly inside `root`, on the same filesystem; symlinks are removed, not followed. */
     root: z.string(),
     paths: z.array(z.string()).min(1),
-    /** Go trim only, in path order. A missing snapshot never authorizes removal. */
+    /** Reviewed folder identities, in path order. A missing one never authorizes removal. */
     identities: z.array(z.string().nullable()).optional(),
+    /** Make read-only folders inside the paths writable first. Go module caches are read-only. */
+    unlock: z.boolean().optional(),
   }).strict(),
   z.object({
     type: z.literal("server"),
@@ -374,8 +383,10 @@ export function fillGain(gain: Estimate, allocatedBytes: number | null): Estimat
   return allocatedBytes === null ? { kind: "unknown", bytes: null } : { kind: gain.kind, bytes: allocatedBytes };
 }
 
-/** Removes a recognized old release despite a block. Chosen by name only, and left out of every total. */
+/** Removes an old release or a live agent folder despite a block. Chosen by name only, and left out of every total. */
 export const forceActionId = "force-remove";
+/** Removes the listed temporary folders of one project's ended agent sessions. */
+export const removeEndedActionId = "remove-ended";
 /** Removes one unused Docker image. Chosen by its own checkbox only, and left out of the available estimate. */
 export const removeImageActionId = "remove-image";
 

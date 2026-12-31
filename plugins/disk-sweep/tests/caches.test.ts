@@ -76,7 +76,7 @@ async function machine(root: string) {
 const answer = (script: ScriptedCall[], ...first: ScriptedCall[]) => [...first, ...script];
 
 function context(script: ScriptedCall[], options: { disabled?: FeatureId[]; missing?: ToolId[]; processes?: ProcessInfo[]; sizes?: Record<string, number> } = {}) {
-  const { tools, calls } = fakeTools(script, { missing: options.missing });
+  const { tools, calls } = fakeTools(script, { missing: ["pip", ...options.missing ?? []] });
   const ctx: HostContext = fakeHostContext({
     tools, now: () => now, sizes: options.sizes, processList: options.processes,
     isDisabled: feature => options.disabled?.includes(feature) ?? false,
@@ -100,7 +100,7 @@ test("inventory resolves each cache through the tool environment and hides missi
 
     assert.deepEqual(inventory.items.map(entry => entry.key), ["npm", "pnpm", "uv", "go", "mise"]);
     assert.deepEqual(Object.fromEntries(inventory.tools.map(status => [status.tool, status.state])),
-      { npm: "found", pnpm: "found", uv: "found", ccache: "found", go: "found", docker: "missing", brew: "disabled", mise: "found" });
+      { npm: "found", pnpm: "found", uv: "found", ccache: "found", go: "found", docker: "missing", brew: "disabled", mise: "found", pip: "missing" });
     assert.match(inventory.tools.find(status => status.tool === "ccache")!.message ?? "", /No ccache cache/);
     assert.equal(inventory.status.state, "ok");
 
@@ -179,6 +179,44 @@ test("plans are exact, pinned to the discovered roots and versions, and unchange
     const replanned = await cachesSource.plan(upgraded, { item: item(scanned.items, "npm"), actionId: "clean" });
     assert.ok(replanned.ok);
     assert.notEqual(sealOperation(replanned.operation).digest, operations.get("npm")!.digest);
+  } finally { await fixture.cleanup(); }
+});
+
+test("whole and separate caches show their native command, pinned to the folder that was found", async () => {
+  const fixture = await fixtureRoot();
+  try {
+    const root = await realpath(fixture.root);
+    const { at, goCache, script } = await machine(root);
+    const [separateGo, separateUv] = [at("temp", "probe-cache"), at("temp", "agent", "uv")];
+    for (const dir of [join(separateGo, "00"), join(separateGo, "ff"), join(separateUv, "archive-v0")]) await mkdir(dir, { recursive: true });
+    await writeFile(join(separateGo, "README"), "This directory holds cached build artifacts from the Go build system.\n");
+    await writeFile(join(separateUv, "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n");
+    const { ctx, calls } = context(script, { missing: ["docker", "ccache", "brew", "mise"] });
+    ctx.tempRoots = [at("temp")];
+    const { items } = await cachesSource.inventory(ctx);
+    const go = item(items, "go");
+    assert.deepEqual(go.actions.map(action => [action.id, action.command ?? null, action.individual ?? false]),
+      [["trim-2d", null, false], ["clean-all", `GOCACHE=${goCache} go clean -cache`, true]]);
+
+    for (const [key, path, actionId, argv, variable] of [
+      [`go-build@${separateGo}`, separateGo, "clean-all", ["/fake/bin/go", "clean", "-cache"], separateGo],
+      [`uv-cache@${separateUv}`, separateUv, "clean-all", ["/fake/bin/uv", "cache", "clean", "--cache-dir", separateUv, "--no-config"], undefined],
+    ] as const) {
+      const row = item(items, key);
+      assert.deepEqual(row.paths, [path]);
+      assert.ok(row.actions.every(action => action.individual && action.extraConfirm && action.command));
+      const planned = await cachesSource.plan(ctx, { item: row, actionId });
+      assert.ok(planned.ok, planned.ok ? "" : planned.refusal.reason);
+      const step = planned.operation.steps[0]!;
+      assert.ok(step.type === "command");
+      assert.deepEqual(step.command.argv, argv);
+      assert.equal(step.command.env.GOCACHE, variable);
+      assert.deepEqual(planned.operation.measurePaths, [path]);
+    }
+    // A folder that lost its markers is not a cache any more.
+    const gone = { ...item(items, `go-build@${separateGo}`), key: `go-build@${at("npm")}`, id: `caches:go-build@${at("npm")}` };
+    assert.ok(!(await cachesSource.plan(ctx, { item: gone, actionId: "clean-all" })).ok);
+    assert.ok(!calls.some(call => ["clean", "prune"].some(word => call.args.includes(word))), "planning ran a cleanup command");
   } finally { await fixture.cleanup(); }
 });
 

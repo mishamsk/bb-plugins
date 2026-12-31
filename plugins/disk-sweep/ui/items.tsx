@@ -6,7 +6,7 @@ import { Icon } from "../components/ui/icon.tsx";
 import { cn } from "../lib/utils.ts";
 import { isBranchDecision, type Item, type Report, type ThreadLink } from "../src/shared/model.ts";
 import {
-  activeShortcut, allocatedTotal, archivedCounts, blockedReason, enabledActions, estimateKindLabel, formatBytes,
+  activeShortcut, allocatedTotal, archivedCounts, blockedReason, enabledActions, estimateKindLabel, formatBytes, gainText,
   defaultAction, forcedReason, inStorageView, isForceAction, isGtPending, isLiveWorktree, isReportOnly, isRisky, isRiskyAction, isUserHeld, relationLabel, rowGain, sections, threadName, threadState, type ArchivedShortcut, type Overlap, type Section, type SelectionMap, type StorageView, splitNotes, viewAction,
 } from "./logic.ts";
 import { Mono, Panel, Tag, useHelp } from "./primitives.tsx";
@@ -94,13 +94,13 @@ function SectionPanel({ section, selection, overlap, disabled, handlers }: {
   </Panel>;
 }
 
-const viewNames: { key: StorageView; label: string }[] = [{ key: "all", label: "All" }, { key: "idle", label: "Idle" }, { key: "archived", label: "Archived" }];
+const viewNames: { key: StorageView; label: string }[] = [{ key: "all", label: "All" }, { key: "idle", label: "Idle" }, { key: "archived", label: "Archived" }, { key: "leftover", label: "Leftover" }];
 
 function StorageViews({ items, view, selection, onView }: { items: Item[]; view: StorageView; selection: SelectionMap; onView: (view: StorageView) => void }) {
   const outside = items.filter(item => selection.has(item.id) && !inStorageView(item, view)).length;
   return <div className="space-y-1.5 border-b border-border px-4 py-2 text-xs text-muted-foreground @min-[40rem]:px-5">
     <div role="group" aria-label="Show thread storage" className="flex flex-wrap items-center gap-2">
-      {viewNames.map(option => <Button key={option.key} variant="outline" size="sm" aria-pressed={view === option.key} onClick={() => onView(option.key)}
+      {viewNames.filter(option => option.key !== "leftover" || view === "leftover" || items.some(item => inStorageView(item, "leftover"))).map(option => <Button key={option.key} variant="outline" size="sm" aria-pressed={view === option.key} onClick={() => onView(option.key)}
         className={cn(view === option.key && "border-foreground/60 bg-state-active")}>
         {option.label}<span className="font-mono tabular-nums text-muted-foreground">{items.filter(item => inStorageView(item, option.key)).length}</span>
       </Button>)}
@@ -194,6 +194,10 @@ function ItemRow({ item, actionId, overlap, disabled, handlers }: {
       {item.parts ? <PartList parts={item.parts} /> : item.paths.length > 0 ? <ul className="space-y-0.5">{item.paths.map(path => <li key={path}><Mono>{path}</Mono></li>)}</ul> : null}
       {item.threads.length > 0 ? <ThreadList threads={item.threads} onOpen={handlers.onOpenThread} /> : null}
       {reason ? <p className="flex items-start gap-1.5 whitespace-pre-wrap text-xs text-warning-text"><Icon name="Ban" className="mt-0.5 size-3 shrink-0" />{reason}</p> : null}
+      {actions.length === 1 && item.actions.length === 1 ? <div className="space-y-0.5 text-xs">
+        <p className="text-muted-foreground"><span className="sr-only">Action: </span><span className="font-medium text-foreground">{actions[0]!.label}</span>{actions[0]!.individual ? " · only picked here, never by Select all" : ""}</p>
+        {actions[0]!.command ? <Command text={actions[0]!.command} /> : null}
+      </div> : null}
       {actions.length > 1 || (actions.length === 1 && item.actions.length > 1) ? <ActionChoice item={item} actionId={actionId} disabled={disabled} onAction={handlers.onAction} /> : null}
       {chosen?.extraConfirm && !item.notes.includes(chosen.extraConfirm) ? <p className="whitespace-pre-wrap text-xs text-warning-text">Asks for a second confirmation: {chosen.extraConfirm}</p> : null}
       {notes.state.length > 0 ? <ul className={cn("list-disc space-y-0.5 whitespace-pre-wrap pl-4 text-xs", risky ? "text-destructive-text" : "text-muted-foreground")}>{notes.state.map((note, index) => <li key={index}>{note}</li>)}</ul> : null}
@@ -226,7 +230,12 @@ function PartList({ parts }: { parts: NonNullable<Item["parts"]> }) {
   </>;
 }
 
-function ActionChoice({ item, actionId, disabled, onAction }: { item: Item; actionId: string | null; disabled: boolean; onAction: (item: Item, actionId: string) => void }) {
+/** A tool's own command, wrapped so it never widens a phone screen. */
+export function Command({ text }: { text: string }) {
+  return <p className="rounded-md bg-surface-recessed px-2 py-1"><span className="sr-only">Command: </span><Mono>{text}</Mono></p>;
+}
+
+export function ActionChoice({ item, actionId, disabled, onAction }: { item: Item; actionId: string | null; disabled: boolean; onAction: (item: Item, actionId: string) => void }) {
   const name = useId();
   return <fieldset className="space-y-1">
     <legend className="sr-only">Action for {item.label}</legend>
@@ -244,6 +253,10 @@ function ActionChoice({ item, actionId, disabled, onAction }: { item: Item; acti
         </label>;
       })}
     </div>
+    {item.disabledReason ? null : item.actions.filter(action => action.command && !action.disabledReason).map(action => <div key={action.id} className="space-y-0.5 text-xs">
+      <p className="text-muted-foreground">{action.label}{action.individual ? " · only picked here, never by Select all" : ""}{action.gain ? ` · ${gainText(action.gain)}` : ""}</p>
+      <Command text={action.command!} />
+    </div>)}
     {forcedReason(item) ? null : item.actions.filter(action => action.disabledReason).map(action => <p key={action.id} className="text-[11px] text-muted-foreground">{action.label}: {action.disabledReason}</p>)}
   </fieldset>;
 }

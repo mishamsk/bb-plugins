@@ -7,7 +7,7 @@ import { lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { goTrim } from "../caches/gocache.ts";
 
-export type ArtifactKind = "venv" | "node-modules" | "rust-target" | "mypy" | "python-cache" | "tox" | "web-build" | "uv-cache" | "go-build" | "tagged";
+export type ArtifactKind = "venv" | "node-modules" | "rust-target" | "mypy" | "python-cache" | "tox" | "web-build" | "uv-cache" | "go-build" | "go-mod" | "npm-cache" | "pnpm-store" | "tagged";
 
 export const walkLimits = { depth: 10, folders: 150_000, matches: 800, timeMs: 60_000, batch: 32 } as const;
 
@@ -21,6 +21,8 @@ const tagSignature = "Signature: 8a477f597d28d172789f06886806bc55";
 /** Folders directly in home that hold no projects: app data, and media macOS asks permission for. */
 const skippedInHome = new Set(["Library", "Applications", "Movies", "Music", "Pictures", "Public"]);
 
+const isFolder = async (path: string) => (await lstat(path).catch(() => null))?.isDirectory() ?? false;
+
 async function startsWith(path: string, prefix: string): Promise<boolean> {
   try {
     if (!(await lstat(path)).isFile()) return false;
@@ -32,10 +34,14 @@ async function startsWith(path: string, prefix: string): Promise<boolean> {
   } catch { return false; }
 }
 
-async function classify(path: string, name: string, names: ReadonlySet<string>): Promise<ArtifactKind | null> {
+/** What a folder is by the names and markers in it. Also used to check one folder again before a change. */
+export async function classify(path: string, name: string, names: ReadonlySet<string>): Promise<ArtifactKind | null> {
   if (names.has("pyvenv.cfg")) return "venv";
   if (name === "target" && names.has(".rustc_info.json")) return "rust-target";
   if (names.has("00") && names.has("ff") && names.has("README") && await startsWith(join(path, "README"), goTrim.readme)) return "go-build";
+  if (names.has("cache") && await isFolder(join(path, "cache/download")) && (await lstat(join(path, "cache/lock")).catch(() => null))?.isFile()) return "go-mod";
+  if (name === "_cacache" && names.has("index-v5") && names.has("content-v2")) return "npm-cache";
+  if (/^v\d+$/.test(name) && names.has("files") && (names.has("index") || names.has("index.db"))) return "pnpm-store";
   if (!names.has("CACHEDIR.TAG") || !await startsWith(join(path, "CACHEDIR.TAG"), tagSignature)) return null;
   return [...names].some(entry => uvBucket.test(entry)) ? "uv-cache" : name === "target" ? "rust-target" : "tagged";
 }

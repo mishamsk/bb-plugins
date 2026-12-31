@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { SizeResult } from "../shared/contract.ts";
 import { itemId, type Item, type Uncovered } from "../shared/model.ts";
 import { outermost } from "../shared/overlap.ts";
-import type { ProcessInfo, Runner } from "../shared/source.ts";
+import type { OpenPath, ProcessInfo, Runner } from "../shared/source.ts";
 import type { DustNode } from "./measure.ts";
 import { within } from "./remove.ts";
 
@@ -69,7 +69,10 @@ export function parseLsof(stdout: string): Map<number, string[]> {
   let pid: number | null = null;
   for (const line of stdout.split("\n")) {
     if (/^p\d+$/.test(line)) pid = Number(line.slice(1));
-    else if (pid !== null && line.startsWith("n/")) files.set(pid, [...files.get(pid) ?? [], line.slice(1)]);
+    else if (pid !== null && line.startsWith("n/")) {
+      const held = files.get(pid);
+      if (held) held.push(line.slice(1)); else files.set(pid, [line.slice(1)]);
+    }
   }
   return files;
 }
@@ -90,6 +93,49 @@ export async function listExecutables(runner: Runner, pids: readonly number[], o
   // lsof exits 1 when any one process is gone or unreadable; what it printed for the others is still good.
   const result = await runner(["/usr/sbin/lsof", "-nP", "-w", "-a", "-d", "txt", "-p", pids.join(","), "-Fpn"], { cwd, env, signal, timeoutMs: 15000, maxOutputBytes: 8 << 20 }).catch(() => null);
   return result && !result.timedOut ? parseLsof(result.stdout) : new Map();
+}
+
+/** `lsof -Fpfn` output: each open path, and whether it is the process's working folder. */
+export function parseOpenPaths(stdout: string): OpenPath[] {
+  const open: OpenPath[] = [];
+  let pid = 0, cwd = false;
+  for (const line of stdout.split("\n")) {
+    if (/^p\d+$/.test(line)) { pid = Number(line.slice(1)); cwd = false; } else if (line.startsWith("f")) cwd = line === "fcwd";
+    else if (pid && line.startsWith("n/")) open.push({ pid, path: line.slice(1), cwd });
+  }
+  return open;
+}
+
+/**
+ * Open files and working folders of this user's processes inside `roots`, by process id. Null when
+ * they could not be read. File names are only compared here; callers show process ids.
+ */
+export async function listOpenPaths(runner: Runner, roots: readonly string[], options: { platform: NodeJS.Platform; cwd: string; env: Record<string, string>; signal: AbortSignal }): Promise<OpenPath[] | null> {
+  const uid = process.getuid?.();
+  if (uid === undefined || roots.length === 0) return uid === undefined ? null : [];
+  const inside = (path: string) => roots.some(root => within(root, path));
+  if (options.platform === "linux") {
+    const pids = await readdir("/proc").then(names => names.filter(name => /^\d+$/.test(name)), () => null);
+    if (!pids) return null;
+    const open: OpenPath[] = [];
+    for (const pid of pids) {
+      if ((await stat(`/proc/${pid}`).catch(() => null))?.uid !== uid) continue;
+      const files = await readdir(`/proc/${pid}/fd`).catch(() => null);
+      // A process that ended meanwhile holds nothing; one that cannot be read leaves the answer open.
+      if (!files) { if (await stat(`/proc/${pid}`).catch(() => null)) return null; continue; }
+      for (const link of ["cwd", ...files.map(name => `fd/${name}`)]) {
+        const path = await readlink(`/proc/${pid}/${link}`).catch(() => null);
+        if (path?.startsWith("/") && inside(path)) open.push({ pid: Number(pid), path, cwd: link === "cwd" });
+      }
+    }
+    return open;
+  }
+  if (options.platform !== "darwin") return null;
+  const { cwd, env, signal } = options;
+  const result = await runner(["/usr/sbin/lsof", "-nP", "-w", "-a", "-u", String(uid), "-Fpfn"], { cwd, env, signal, timeoutMs: 60000, maxOutputBytes: 64 << 20 }).catch(() => null);
+  // lsof exits 1 when one process is gone. This worker itself must be in the list, else it saw too little.
+  const open = result && !result.timedOut ? parseOpenPaths(result.stdout) : [];
+  return open.some(entry => entry.pid === process.pid) ? open.filter(entry => inside(entry.path)) : null;
 }
 
 /** Outermost inventoried paths that live on the same filesystem as `home`. */

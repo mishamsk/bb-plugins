@@ -13,7 +13,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { HostScan, SizeResult } from "../shared/contract.ts";
 import { canonicalJson, digestOperation, sealOperation } from "../shared/digest.ts";
 import {
-  fillGain, itemSchema, operationId, toolIdSchema, type Item, type Operation, type Outcome, type Refusal, type SourceStatus, type Step, type ToolStatus,
+  fillGain, itemSchema, operationId, removeEndedActionId, toolIdSchema, type Item, type Operation, type Outcome, type Refusal, type SourceStatus, type Step, type ToolStatus,
 } from "../shared/model.ts";
 import { limits, type ResolvedMachine } from "../shared/settings.ts";
 import type { HostContext, HostSource, Runner } from "../shared/source.ts";
@@ -22,7 +22,8 @@ import { readDocker } from "./docker.ts";
 import { tail } from "./exec.ts";
 import { dustChildren, dustSize, dustTree, dyskVolume } from "./measure.ts";
 import { removeInside, snapshotEntries, within } from "./remove.ts";
-import { computeUncovered, listExecutables, listProcesses, sameVolume, trashItem, trashPath } from "./reports.ts";
+import { computeUncovered, listExecutables, listOpenPaths, listProcesses, sameVolume, trashItem, trashPath } from "./reports.ts";
+import { inspectFolder } from "./inspect.ts";
 import { readSnapshots } from "./snapshots.ts";
 import { captureShellEnv, MachineTools, type ShellEnv } from "./tools.ts";
 
@@ -100,6 +101,7 @@ export class HostService {
       isDisabled: feature => (machine.disabled as string[]).includes(feature),
       tempRoots: this.deps.tempRoots ?? [], inventoried: { host: [], bb: [] },
       executables: pids => listExecutables(this.deps.runner, pids, { platform: this.deps.platform, cwd: neutralCwd, env: { ...shell.env }, signal }),
+      openPaths: roots => listOpenPaths(this.deps.runner, roots, { platform: this.deps.platform, cwd: neutralCwd, env: { ...shell.env }, signal }),
       processes: () => listProcesses(this.deps.runner, { cwd: neutralCwd, env: { ...shell.env }, signal }),
       async size(paths) {
         const unique = [...new Set(paths)];
@@ -236,7 +238,7 @@ export class HostService {
     if (!result.ok) return result;
     const problem = await this.validate(result.operation, fresh, target.actionId, session);
     if (problem) return refuse("unsupported", `Refused: ${problem}`);
-    const trim = goRemoval(result.operation);
+    const trim = trimRemoval(result.operation);
     if (carry && trim) trim.identities = await snapshotEntries(trim.paths);
     const operation = sealOperation({ ...result.operation, gain: fillGain(result.operation.gain, fresh.allocatedBytes) });
     if (offer.mode === "preview") return refuse("preview-only", `Preview only. ${operation.effects} ${describeSteps(operation.steps)}`);
@@ -303,15 +305,16 @@ export class HostService {
       return fresh;
     }
 
-    const trim = goRemoval(reviewed);
-    const current = goRemoval(fresh);
+    const trim = trimRemoval(reviewed);
+    const current = trimRemoval(fresh);
     if (!trim || !current) return fresh.digest === reviewed.digest ? fresh : changed;
     if (trim.root !== current.root || !trim.identities) return changed;
     // Intersect even after the cutoff rolls forward. Check identity at the point of deletion.
     const approved = new Map(trim.paths.map((path, index) => [path, trim.identities?.[index]]));
     current.paths = current.paths.filter(path => approved.has(path));
-    if (!current.paths.length) return "No reviewed Go cache entries remain eligible.";
+    if (!current.paths.length) return "Nothing that was reviewed is still eligible.";
     current.identities = current.paths.map(path => approved.get(path) ?? null);
+    if (fresh.source === "agent-temp") fresh.measurePaths = [...current.paths];
     return fresh;
   }
 
@@ -335,7 +338,7 @@ export class HostService {
         output.push(`$ ${step.command.argv.join(" ")}`, result.stdout, result.stderr);
         if (result.timedOut || result.exitCode !== 0) { failure = result.timedOut ? "Timed out" : `Exited with ${result.exitCode ?? result.signal}`; break; }
       } else {
-        const results = await removeInside(step.root, step.paths, step.identities);
+        const results = await removeInside(step.root, step.paths, step.identities, step.unlock);
         output.push(...results.map(entry => `${entry.status}: ${entry.path}${entry.reason ? ` (${entry.reason})` : ""}`));
         const bad = results.filter(entry => entry.status === "refused" || entry.status === "failed");
         if (bad.length > 0) { failure = `${bad.length} of ${results.length} paths were not removed`; break; }
@@ -358,6 +361,13 @@ export class HostService {
     return { sizes: await Promise.all(input.paths.map(async entry => ({ ...await dustSize(tools, entry.path, dustTimeoutMs), id: entry.id }))) };
   }
 
+  /** Whether leftover folders may be removed: identity, owner, links and what still uses them. Read-only. */
+  async inspectFolders(input: { machine: ResolvedMachine; paths: string[] }, signal: AbortSignal) {
+    const { ctx } = await this.session(input.machine, signal);
+    const [open, processes] = await Promise.all([ctx.openPaths(input.paths), ctx.processes().catch(() => null)]);
+    return { folders: await Promise.all(input.paths.map(path => inspectFolder(path, open, processes))) };
+  }
+
   async sizeChildren(input: { machine: ResolvedMachine; root: string }, signal: AbortSignal) {
     const { tools } = await this.session(input.machine, signal);
     return dustChildren(tools, input.root, dustTimeoutMs);
@@ -367,13 +377,15 @@ export class HostService {
 // The launcher alone does not identify the installation, cache or store.
 // Keep these adapter fingerprint fields bound independently of candidate lists.
 function cacheTarget(operation: Operation) {
-  return operation.fingerprint.split("\n").filter(line => /^(prefix|cache|store|miseRoots)=/.test(line)).join("\n");
+  return operation.fingerprint.split("\n").filter(line => /^(prefix|cache|store|miseRoots|identity)=/.test(line)).join("\n");
 }
 
-function goRemoval(operation: Omit<Operation, "digest">) {
+/** Removals whose list may shrink after the review: Go's old entries, and one project's ended agent sessions. */
+function trimRemoval(operation: Omit<Operation, "digest">) {
   const [step] = operation.steps;
-  return operation.source === "caches" && operation.itemId === "caches:go" && operation.actionId === "trim-2d"
-    && operation.steps.length === 1 && step?.type === "remove" ? step : null;
+  const shrinks = operation.itemId === "caches:go" && operation.actionId === "trim-2d"
+    || operation.source === "agent-temp" && operation.actionId === removeEndedActionId;
+  return shrinks && operation.steps.length === 1 && step?.type === "remove" ? step : null;
 }
 
 export function describeSteps(steps: readonly Step[]): string {

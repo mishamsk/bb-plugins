@@ -183,6 +183,24 @@ test("a blocked release does not say it frees its size until Force remove is cho
   assert.deepEqual([rowGain(forced, null), rowGain(forced, "force-remove"), rowGain(item("versions", "old"), null)], [null, "Frees 1.0 KB", "Frees 1.0 KB"]);
 });
 
+test("clearing a whole cache is picked only on its own row, and blocked rows promise no space", () => {
+  const offer = (id: string, overrides = {}) => ({ id, label: id, mode: "apply" as const, extraConfirm: "Sure?", disabledReason: null, individual: true, ...overrides });
+  const go = item("caches", "go", { actions: [offer("trim-2d", { individual: undefined, disabledReason: "Nothing is old enough" }), offer("clean-all", { command: "go clean -cache", gain: { kind: "exact", bytes: 900 } })] });
+  const uv = item("caches", "uv", { actions: [offer("prune", { individual: undefined }), offer("clean-all")] });
+  const separate = item("caches", "uv-cache@/fixture/uv", { actions: [offer("prune"), offer("clean-all")] });
+  const orphan = item("thread-storage", "thr_gone", { actions: [offer("remove-orphan")] });
+  const agent = item("agent-temp", "ended@/fixture", { actions: [offer("remove-ended")] });
+  const scan = report([go, uv, separate, orphan, agent]);
+  assert.deepEqual([...selectAll(new Map(), scan.items)], [["caches:uv", "prune"]]);
+  assert.equal(toggleItem(new Map(), go, true).get(go.id), "clean-all");
+  assert.equal(toggleItem(new Map(), separate, true).size, 0, "two one-by-one actions need a choice");
+  assert.equal(rowGain(go, null), "Frees 900 B");
+  assert.equal(selectionTotals(scan, new Map([[go.id, "clean-all"]])).apply.exactBytes, 900);
+  assert.equal(rowGain(item("thread-storage", "thr_held", { actions: [offer("remove-orphan", { disabledReason: "In use" })] }), null), null);
+  assert.deepEqual(scan.items.filter(entry => inStorageView(entry, "leftover")), [orphan]);
+  assert.deepEqual(sections(scan).map(section => section.id), ["caches", "thread-storage", "agent-temp"]);
+});
+
 test("an empty first response cannot expose late stale inventory or errors on refresh or failed rescans", () => {
   const previous: MachineState = {
     machineId: "machine-a", report: report([]), plan: null, run: null,

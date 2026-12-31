@@ -63,6 +63,7 @@ export function fakeHostContext(overrides: Partial<HostContext> & { sizes?: Reco
     },
     async processes() { return processList; },
     async executables() { return new Map(); },
+    async openPaths() { return []; },
     tempRoots: [],
     inventoried: { host: [], bb: [] },
     isDisabled: feature => testMachine.disabled.includes(feature),

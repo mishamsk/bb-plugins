@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0
+
+- Scan again after upgrading to see the new rows and commands.
+- See the tool's own command on each cache row. Rows with a single action now name it.
+- Clear all of Go's build cache or its module cache, prune or clear caches that agents and test runs left elsewhere (Go, uv, npm, pnpm), and purge pip's cache. Each command is pinned to the reviewed folder. These are chosen one by one with their own confirmation. Caches without an action say why.
+- Remove leftover thread storage folders, one by one: folders without a bb thread and trash of a delete bb did not finish. bb and the machine are asked again before each removal.
+- Review Claude Code's temporary files: ended sessions per project, running sessions only with **Force remove**, and scratch folders. Folders with a Git repository are never removed, and no session is stopped.
+- Docker images are listed in view on phones and desktop, each with **Remove this image**. Before, they were inside a closed list.
+- Blocked rows no longer say they free space, in every section.
+
 ## 0.4.0
 
 - Scan again after upgrading to see the new figure and to select Docker images.

@@ -43,10 +43,7 @@ export const estimateKindLabel: Record<Estimate["kind"], string> = {
   exact: "Exact", about: "About", upTo: "Up to", unknown: "Unknown",
 };
 
-/** Display-only shell quoting of an argv; commands never run through a shell. */
-export function commandLine(argv: readonly string[]): string {
-  return argv.map(arg => /^[A-Za-z0-9_./=:,@%+-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`).join(" ");
-}
+export { commandLine } from "../src/shared/command.ts";
 
 export function formatDuration(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
@@ -72,16 +69,18 @@ export function ago(at: number, now: number): string {
 export type SectionId = Exclude<SourceId, "snapshots" | "docker-images">;
 
 export const sectionOrder: readonly { id: SectionId; title: string; blurb: string }[] = [
-  { id: "caches", title: "Tool caches", blurb: "Caches the tools on this machine report for themselves. Each action is the tool's own cleanup command or an exact list of paths." },
+  { id: "caches", title: "Tool caches", blurb: "Caches the tools on this machine report for themselves. Each action is the tool's own cleanup command, shown on its row, or an exact list of paths. Separate caches, such as one an agent made for itself, have their own row bound to that folder. Select all picks each tool's routine cleanup. Clearing all of a Go cache, pip's cache or a separate cache is picked on its own row and asks you to confirm." },
   { id: "versions", title: "Old tool versions", blurb: "Older CLI and server releases. Current, linked and newest releases always stay. Force remove appears only on a recognized older release that is in use or could not be checked. Select a risky row with its own checkbox; Select all never includes it, and Apply asks you to confirm the risk." },
   { id: "worktrees", title: "Worktrees", blurb: "bb worktrees with every linked thread, and worktrees gt Worktrees kept for a decision. A worktree with an open thread cannot be removed until that thread is archived, so it is hidden at first." },
-  { id: "thread-storage", title: "Thread storage", blurb: "Saved files of each thread. They may be the only copy; the conversation stays. Largest first. Select all picks archived threads, except in the Idle view, which picks open threads that are stopped. A thread that starts working is skipped." },
-  { id: "artifacts", title: "Developer artifacts and app caches", blurb: "What else takes space and what it is for. Report only: clear these in the app, tool or project they belong to." },
+  { id: "thread-storage", title: "Thread storage", blurb: "Saved files of each thread. They may be the only copy; the conversation stays. Largest first. Select all picks archived threads, except in the Idle view, which picks open threads that are stopped. A thread that starts working is skipped. Leftover folders have no thread any more: each is removed only by its own checkbox, after bb and the machine confirm that nothing uses it." },
+  { id: "artifacts", title: "Developer artifacts and app caches", blurb: "What else takes space and what it is for. Report only: each row says why no action is offered here." },
+  { id: "agent-temp", title: "Agent temporary files", blurb: "Claude Code's temporary folder: task output and scratch files of its sessions, and folders their commands made. Conversations are not in here. Select all never picks these. A session that runs, or may run, needs Force remove. Disk Sweep never stops a session." },
   { id: "trash", title: "Trash", blurb: "Files already in the Trash." },
 ];
 
 const groupLabels: Record<string, string> = {
-  npm: "npm", pnpm: "pnpm", uv: "uv", ccache: "ccache", go: "Go", docker: "Docker build cache", "docker-images": "Docker images", artifact: "Project folders and leftover caches", "package-cache": "Package and tool downloads", "app-cache": "Apps", "bb-artifact": "Inside bb worktrees and thread storage (already counted there)", brew: "Homebrew", mise: "mise",
+  "ended-sessions": "Ended sessions", "live-sessions": "Sessions in use or not removable", scratch: "Scratch folders",
+  npm: "npm", pnpm: "pnpm", uv: "uv", pip: "pip", ccache: "ccache", go: "Go", docker: "Docker build cache", "docker-images": "Docker images", artifact: "Project folders and leftover caches", "package-cache": "Package and tool downloads", "app-cache": "Apps", "bb-artifact": "Inside bb worktrees and thread storage (already counted there)", brew: "Homebrew", mise: "mise",
   codex: "Codex CLI", "vscode-server": "VS Code Server", zed: "Zed server",
   worktree: "Worktrees", "worktree-held": "Worktrees you keep", "gt-pending": "Waiting for a decision in gt Worktrees", "thread-storage": "Thread storage", trash: "Trash",
 };
@@ -125,18 +124,22 @@ export const isRisky = (item: Item) => item.actions.some(action => isRiskyAction
 /** Notes that say the same on every scan, or repeat another line of the row, go into the row's details. */
 export function splitNotes(item: Item): { state: string[]; fixed: string[] } {
   const fixed = (note: string) => item.source === "caches" ? !note.startsWith("Not fully measured")
-    : /^(Already counted in |Report only\. |No thread runs in or links |Archived \d{4}-)/.test(note);
+    : /^(Already counted in |Report only\. |Made by an agent's command\. |No thread runs in or links |Archived \d{4}-)/.test(note);
   return { state: item.notes.filter(note => !fixed(note)), fixed: item.notes.filter(fixed) };
 }
 
 export const isForceAction = (actionId: string) => actionId === forceActionId;
-/** Why a release is blocked although it offers Force remove, or null. */
+/** Why a row is blocked although it offers Force remove, or null. */
 export const forcedReason = (item: Item) => item.actions.some(action => isForceAction(action.id))
   ? item.actions.find(action => action.disabledReason !== null)?.disabledReason ?? null : null;
 
-/** What a row's action gives back, or null for a release that is kept or needs Force remove: nothing is freed there. */
+/** What one action of a row gives back. Without its own estimate it is the row's. */
+export const actionGain = (item: Item, actionId: string | null | undefined): Estimate => item.actions.find(action => action.id === actionId)?.gain ?? item.gain;
+
+/** What the chosen action gives back, or the one a checkbox would pick. Null for a row that is blocked or needs Force remove: nothing is freed there. */
 export const rowGain = (item: Item, actionId: string | null): string | null =>
-  item.source === "versions" && (blockedReason(item) !== null || (forcedReason(item) !== null && actionId === null)) ? null : gainText(item.gain);
+  blockedReason(item) !== null || (forcedReason(item) !== null && actionId === null) ? null
+    : gainText(actionGain(item, actionId ?? defaultAction(item)?.id ?? enabledActions(item)[0]?.id));
 
 export type ItemGroup = { group: string; label: string; items: Item[] };
 export type Section = { id: SectionId; title: string; blurb: string; groups: ItemGroup[]; items: Item[] };
@@ -145,7 +148,7 @@ export type Section = { id: SectionId; title: string; blurb: string; groups: Ite
 export function sections(report: Report): Section[] {
   return sectionOrder.map(({ id, title, blurb }) => {
     const items = report.items.filter(item => item.source === id && inInventory(item));
-    if (id === "thread-storage") items.sort((left, right) => (right.allocatedBytes ?? -1) - (left.allocatedBytes ?? -1));
+    if (id === "thread-storage" || id === "agent-temp") items.sort((left, right) => (right.allocatedBytes ?? -1) - (left.allocatedBytes ?? -1));
     const groups: ItemGroup[] = [];
     for (const item of items) {
       let entry = groups.find(group => group.group === item.group);
@@ -169,10 +172,14 @@ export const isSelectable = (item: Item) => enabledActions(item).length > 0;
 /** Actions taken only when chosen by name, never by a checkbox default or a bulk shortcut. */
 export const explicitOnlyActions: ReadonlySet<string> = new Set(["recover", forceActionId]);
 
-/** The action a checkbox or bulk shortcut picks: the first enabled apply action, else the first enabled preview; never an explicit-only one. */
+/**
+ * The action a checkbox picks: the first enabled apply action, else the first enabled preview; never
+ * an explicit-only one. An action offered only one by one comes last, and only when it is the single choice.
+ */
 export function defaultAction(item: Item): ActionOffer | null {
   const actions = enabledActions(item).filter(action => !explicitOnlyActions.has(action.id));
-  return actions.find(action => action.mode === "apply") ?? actions[0] ?? null;
+  const routine = actions.filter(action => !action.individual);
+  return routine.find(action => action.mode === "apply") ?? routine[0] ?? (actions.length === 1 ? actions[0]! : null);
 }
 
 /** Why a row cannot be selected, or null. */
@@ -196,18 +203,24 @@ export function chooseAction(selection: SelectionMap, item: Item, actionId: stri
   return next;
 }
 
-export const bulkAction = (item: Item) => bulkExcluded(item) ? null : defaultAction(item);
+export function bulkAction(item: Item): ActionOffer | null {
+  const action = bulkExcluded(item) ? null : defaultAction(item);
+  return action?.individual ? null : action;
+}
 
 /** Select every selectable item that is not selected yet, keeping chosen actions. */
 export const selectAll = (selection: SelectionMap, items: readonly Item[]) => selectView(selection, items, "all");
 
 // ── Thread storage views ──────────────────────────────────────────────────────────────────────
 
-export type StorageView = "all" | "idle" | "archived";
+export type StorageView = "all" | "idle" | "archived" | "leftover";
+/** A storage folder bb has no thread for, or did not finish deleting. */
+const isLeftover = (item: Item) => item.source === "thread-storage" && item.actions.some(action => action.id === "remove-orphan" || action.id === "remove-trash");
 const ownerOf = (item: Item) => item.threads.find(thread => thread.relation === "storage");
 
 /** Idle: open threads bb reports as idle. Folders of working, failed or unknown threads are only in All. */
 export function inStorageView(item: Item, view: StorageView): boolean {
+  if (view === "leftover") return isLeftover(item);
   const owner = ownerOf(item);
   return view === "all" || (owner !== undefined && (view === "archived" ? owner.archived : !owner.archived && owner.status === "idle"));
 }
@@ -374,7 +387,7 @@ export function selectionTotals(report: Report | null, selection: SelectionMap):
     const state = overlap.get(item.id);
     if (state === "covered") { totals.covered += 1; sum.count += 1; continue; }
     if (state === "partial") { totals.contested += 1; addEstimate(sum, { kind: "unknown", bytes: null }); continue; }
-    addEstimate(sum, item.gain);
+    addEstimate(sum, actionGain(item, action?.id));
   }
   return totals;
 }
@@ -427,7 +440,7 @@ export function availableCleanup(report: Report): Available {
       const state = overlap.get(item.id);
       if (state === "covered") { sum.count += 1; total.count += 1; continue; }
       if (state === "partial") overlapping += 1;
-      const gain: Estimate = state === "partial" ? { kind: "unknown", bytes: null } : item.gain;
+      const gain: Estimate = state === "partial" ? { kind: "unknown", bytes: null } : actionGain(item, bulkAction(item)?.id);
       addEstimate(sum, gain);
       addEstimate(total, gain);
     }

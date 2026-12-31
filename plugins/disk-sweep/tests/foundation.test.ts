@@ -45,7 +45,7 @@ test("fake tools refuse unscripted calls", async () => {
 });
 
 test("every source has one owner module and the server registers its surfaces", async () => {
-  assert.deepEqual([...hostSources.map(source => source.id), ...serverSources.map(source => source.id)], ["caches", "versions", "docker-images", "artifacts", "worktrees", "thread-storage"]);
+  assert.deepEqual([...hostSources.map(source => source.id), ...serverSources.map(source => source.id)], ["caches", "versions", "docker-images", "artifacts", "agent-temp", "worktrees", "thread-storage"]);
   const { bb, harness } = createFakePluginHost({ pluginId: "disk-sweep", experimental_hostEntry: true });
   try {
     plugin(bb);

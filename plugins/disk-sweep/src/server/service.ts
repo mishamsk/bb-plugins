@@ -156,6 +156,7 @@ export class ServerService {
       callPluginRpc: (pluginId, method, input) => this.deps.sdk.plugins.callRpc({ pluginId, method, input: input as never, outputSchema: z.unknown(), signal }),
       host: {
         sizePaths: async paths => (await this.deps.host.call("sizePaths", { machine: resolved, paths: [...paths] }, options)).sizes,
+        inspectFolders: async paths => (await this.deps.host.call("inspectFolders", { machine: resolved, paths: [...paths] }, { ...options, timeoutMs: 60000 })).folders,
         sizeChildren: root => this.deps.host.call("sizeChildren", { machine: resolved, root }, options),
         worktreeBranch: async path => (await this.deps.host.call("worktreeBranch", { machine: resolved, path }, { ...options, timeoutMs: 30000 })).branch,
       },
