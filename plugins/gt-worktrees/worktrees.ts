@@ -243,23 +243,25 @@ const isInside = (root: string, path: string) => { const rel = relative(root, pa
 const describe = (error: unknown) => error instanceof Error ? error.message.trim().slice(0, 300) : String(error);
 
 /**
- * Copies the source checkout's untracked or ignored files matching its `.worktreeinclude` (gitignore syntax, matched by
- * Git) into a new worktree, as bb's Worktree provider does: regular files only, never through or as a symlink, never over
- * anything the worktree has, never outside it. Problems are reported, not thrown; returns the transcript lines.
+ * Copies the source checkout's untracked or ignored files matching the `.worktreeinclude` at its root (gitignore syntax,
+ * matched by Git) into a new worktree, as bb's Worktree provider does: regular files only, never as a symlink, never over
+ * anything the worktree has, never outside it. Paths stay relative to the repository root even when `sourcePath` is a
+ * subdirectory of it. Problems are reported, not thrown; returns the transcript lines.
  */
 export async function copyIncluded(input: { sourcePath: string; path: string }, signal?: AbortSignal) {
   const copied: string[] = [], skipped: string[] = [];
   try {
-    const text = await readFile(join(input.sourcePath, includeFile), "utf8")
+    const sourceRoot = (await run("git", ["rev-parse", "--show-toplevel"], input.sourcePath, signal)).trim();
+    const text = await readFile(join(sourceRoot, includeFile), "utf8")
       .catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return ""; throw error; });
     if (!text.split(/\r?\n/).map(line => line.trim()).some(line => line && !line.startsWith("#"))) return { messages: [] };
     // Only the include file's patterns apply, so every untracked file is a candidate, ignored or not; `run` keeps only the output's tail.
     const { stdout } = await promisify(execFile)("git", ["ls-files", "--others", "--ignored", `--exclude-from=${includeFile}`, "-z"],
-      { cwd: input.sourcePath, maxBuffer: 256 * 1024 * 1024, ...(signal ? { signal } : {}) });
+      { cwd: sourceRoot, maxBuffer: 256 * 1024 * 1024, ...(signal ? { signal } : {}) });
     const root = await realpath(input.path);
     for (const file of stdout.split("\0").filter(Boolean)) {
       signal?.throwIfAborted();
-      const source = join(input.sourcePath, file), target = join(root, file);
+      const source = join(sourceRoot, file), target = join(root, file);
       try {
         const info = await lstat(source);
         if (!info.isFile()) { skipped.push(`${file}: ${info.isSymbolicLink() ? "symlink" : "not a regular file"}`); continue; }

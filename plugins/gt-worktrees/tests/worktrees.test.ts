@@ -825,11 +825,24 @@ test(".worktreeinclude files reach a worktree bb created before setup, never an 
     const attached = created(await fake.provider.create(context({ repo: "fold_extra" }, "env_attach") as never));
     assert.equal(attached.ownsPath, false);
     await assert.rejects(lstat(join(made.path, ".bb", "later.md")), { code: "ENOENT" });
-    // A file the worktree already has is never replaced.
+    // Restoring onto the worktree bb kept for its untracked file copies nothing, so a file the user deleted stays deleted.
+    await rm(join(made.path, ".bb", "AGENTS.md"));
+    await fake.provider.remove({ ...removeContext(made.resource) as object, environment: { id: "env_extra", branchName: "bb/same", projectId: "proj_test" },
+      path: made.path, pathKey: "key-env_extra" } as never);
+    logs.length = 0;
+    const restored = created(await fake.provider.restore!({ ...context({ repo: "fold_extra" }, "env_kept"), report: { step() {}, log: (text: string) => logs.push(text) },
+      previous: { environment: { id: "env_extra", branchName: "bb/same" }, resource: null } } as never));
+    assert.deepEqual([restored.path, restored.ownsPath], [made.path, true]);
+    for (const name of ["AGENTS.md", "later.md"]) await assert.rejects(lstat(join(made.path, ".bb", name)), { code: "ENOENT" });
+    assert.doesNotMatch(logs.join("\n"), /worktreeinclude/);
+    // A file the worktree already has is never replaced; from a subdirectory, paths stay relative to the repository root.
     await writeFile(join(made.path, "keep.local"), "edited\n");
-    const again = await host.experimental_call("copyIncluded", { sourcePath: extra, path: made.path });
+    await writeFile(join(extra, "sub", "app.local"), "nested\n");
+    const again = await host.experimental_call("copyIncluded", { sourcePath: join(extra, "sub"), path: made.path });
     assert.equal(await readFile(join(made.path, "keep.local"), "utf8"), "edited\n");
     assert.ok(again.messages.includes("Skipped keep.local: already exists in the worktree"), again.messages.join("\n"));
+    assert.equal(await readFile(join(made.path, "sub", "app.local"), "utf8"), "nested\n");
+    await assert.rejects(lstat(join(made.path, "app.local")), { code: "ENOENT" });
   } finally { await dispose(); }
 });
 

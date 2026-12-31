@@ -93,11 +93,11 @@ thread starts and .bb-env-teardown.sh at retirement, before the plugin decides
 to remove or keep it (so teardown also runs on kept worktrees); restoring onto
 a kept worktree runs setup again. An attached worktree runs neither. gt's
 post_create hook, if configured, runs first, inside gt, and gt treats its
-failures as warnings. Like the built-in Worktree provider, a created worktree
-first gets the untracked or ignored files matching the source checkout's
-.worktreeinclude (the selected repository's with repo); existing files and
-symlinks are skipped, problems are only reported, and attached worktrees get
-nothing.
+failures as warnings. Like the built-in Worktree provider, a worktree gt just
+created first gets the untracked or ignored files matching the .worktreeinclude
+at the source repository's root (the selected repository's with repo);
+existing files and symlinks are skipped, problems are only reported, and
+attached or restored kept worktrees get nothing.
 
 Never run bare gt or gt <branch> without -x: these open interactive sessions.
 Use the separate worktree skill when merging or cleaning up manually; merging

@@ -181,16 +181,15 @@ BB runs neither script in it. A configured gt `post_create` hook runs too,
 inside gt, before BB's setup. gt reports hook failures as warnings. Merging
 remains an explicit operation through gt or Git.
 
-## `.worktreeinclude`
-
 Like the built-in Worktree provider, the plugin copies the untracked or ignored
-files that match the source checkout's `.worktreeinclude` (gitignore syntax;
-the file itself may be untracked) into a worktree it creates, after gt and
-before BB's setup. That source checkout is the selected repository's when
-`repo` is set. It copies regular files only, skips symlinks, replaces nothing
-the worktree has and writes nothing outside it. Skipped files and errors are
-reported in the provisioning transcript and never fail the create. An attached
-worktree gets nothing.
+files that match the `.worktreeinclude` at the source checkout's repository
+root (gitignore syntax; the file itself may be untracked) into a worktree gt
+just created for it, after gt and before BB's setup. That source checkout is
+the selected repository's when `repo` is set. It copies regular files only,
+skips symlinks, replaces nothing the worktree has and writes nothing outside
+it. Skipped files and errors are reported in the provisioning transcript and
+never fail the create. An attached worktree, or a kept one a restore attaches,
+gets nothing.
 
 Requires BB 0.51+, SDK 0.6.216 and [gt](https://github.com/melonamin/gt) on the selected Linux/macOS machine.
 The provider resolves the branch and starting revision before it invokes gt.

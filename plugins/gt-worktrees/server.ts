@@ -377,15 +377,18 @@ export default function plugin(bb: BbPluginApi) {
         ...originFields(made.branchOrigin === "existing" && carried?.branch === branch && plan.reuseBranch ? branchOrigin(carried) : made.branchOrigin),
         branch: result.branch, path: result.path, repoPath: result.repoPath, ...identityField(selection?.identity), hostId: context.host.id, threadId: "",
       };
-      // A worktree bb made is bb's: it gets the source checkout's .worktreeinclude files, then claiming it runs the project's
-      // BB setup now and its teardown before removal. An attached worktree stays the user's, like an adopted one in BB's Worktree provider.
+      // A worktree bb made is bb's: claiming it runs the project's BB setup now and its teardown before removal. An attached
+      // worktree stays the user's, like an adopted one in BB's Worktree provider. Only a worktree gt made for this create, or
+      // for its interrupted first attempt, gets the source checkout's .worktreeinclude files; a kept one being restored has them.
       if (resource.createdWorktree) {
-        try {
-          const { messages } = await client.call("copyIncluded", { sourcePath: plan.sourcePath, path: result.path }, options);
-          if (messages.length > 0) context.report.log(messages.join("\n"));
-        } catch (error) {
-          if (context.signal.aborted) throw error;
-          context.report.log(`Skipped .worktreeinclude: ${error instanceof Error ? error.message : String(error)}`);
+        if (made.createdWorktree) {
+          try {
+            const { messages } = await client.call("copyIncluded", { sourcePath: plan.sourcePath, path: result.path }, options);
+            if (messages.length > 0) context.report.log(messages.join("\n"));
+          } catch (error) {
+            if (context.signal.aborted) throw error;
+            context.report.log(`Skipped .worktreeinclude: ${error instanceof Error ? error.message : String(error)}`);
+          }
         }
         await context.setup(result.path);
       }
