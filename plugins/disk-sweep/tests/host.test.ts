@@ -6,7 +6,8 @@ import { execFile } from "node:child_process";
 import { dustChildren, dustSize, parseDustJson, parseDyskVolume } from "../src/host/measure.ts";
 import { readWorktreeBranch } from "../src/host/service.ts";
 import { removeInside } from "../src/host/remove.ts";
-import { computeUncovered, outermost, parsePs } from "../src/host/reports.ts";
+import { computeUncovered, parseLsof, parsePs } from "../src/host/reports.ts";
+import { outermost } from "../src/shared/overlap.ts";
 import { helperSource, parseHelperOutput, parsePurgeable, readSnapshots, summarize } from "../src/host/snapshots.ts";
 import { captureShellEnv, MachineTools, parseEnvOutput } from "../src/host/tools.ts";
 import type { Runner } from "../src/shared/source.ts";
@@ -53,6 +54,10 @@ test("dust and dysk JSON in the shapes the real tools print", () => {
   assert.throws(() => parseDustJson('{"size":"16K","name":"/data","children":[]}'), /not in bytes/);
   const volume = parseDyskVolume(JSON.stringify([{ "mount-point": "/System/Volumes/Data", fs: "/dev/disk9s9", "fs-type": "APFS", stats: { bsize: 4096, blocks: 1000, bfree: 250, bavail: 240, bused: 750, size: "4M" } }]));
   assert.deepEqual(volume, { mount: "/System/Volumes/Data", filesystem: "APFS", totalBytes: 4096000, usedBytes: 3072000, availableBytes: 983040 });
+});
+
+test("lsof program files are read per process", () => {
+  assert.deepEqual([...parseLsof("p42\nftxt\nn/apps/1.0 beta/bin/tool\nftxt\nn/usr/lib/dyld\np7\nftxt\nntype=unknown\n")], [[42, ["/apps/1.0 beta/bin/tool", "/usr/lib/dyld"]]]);
 });
 
 test("uncovered space subtracts inventory once and ranks the largest outside leaves", () => {

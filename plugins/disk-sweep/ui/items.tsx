@@ -1,5 +1,5 @@
 // Owner: C. Selectable rows by section and group, bulk selection and the archived-thread shortcuts.
-import { useId, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { Button } from "../components/ui/button.tsx";
 import { Checkbox } from "../components/ui/checkbox.tsx";
 import { Icon } from "../components/ui/icon.tsx";
@@ -7,14 +7,14 @@ import { cn } from "../lib/utils.ts";
 import { isBranchDecision, type Item, type Report, type ThreadLink } from "../src/shared/model.ts";
 import {
   activeShortcut, allocatedTotal, archivedCounts, blockedReason, enabledActions, estimateKindLabel, formatBytes, gainText,
-  bulkAction, isGtPending, isRisky, isRiskyAction, isUserHeld, relationLabel, sections, threadName, threadState, type ArchivedShortcut, type Overlap, type Section, type SelectionMap,
+  defaultAction, forcedReason, inStorageView, isForceAction, isGtPending, isLiveWorktree, isReportOnly, isRisky, isRiskyAction, isUserHeld, relationLabel, sections, threadName, threadState, type ArchivedShortcut, type Overlap, type Section, type SelectionMap, type StorageView, viewAction,
 } from "./logic.ts";
 import { Mono, Panel, Tag } from "./primitives.tsx";
 
 export type ItemHandlers = {
   onToggle: (item: Item, on: boolean) => void;
   onAction: (item: Item, actionId: string) => void;
-  onSelectAll: (items: Item[]) => void;
+  onSelectAll: (items: Item[], view?: StorageView) => void;
   onClear: (items: Item[]) => void;
   onShortcut: (shortcut: ArchivedShortcut) => void;
   onOpenThread: (threadId: string) => void;
@@ -23,11 +23,11 @@ export type ItemHandlers = {
 export function ItemSections({ report, selection, overlap, disabled, handlers }: {
   report: Report; selection: SelectionMap; overlap: Map<string, Overlap>; disabled: boolean; handlers: ItemHandlers;
 }) {
-  const list = sections(report);
+  const list = useMemo(() => sections(report), [report]);
   if (list.length === 0) return <Panel className="p-6 text-center text-sm text-muted-foreground">Nothing to review was found on this machine.</Panel>;
   const hasArchived = list.some(section => section.id === "worktrees" || section.id === "thread-storage");
   return <div className="space-y-4">
-    <BulkControls label="All items" items={list.flatMap(section => section.items)} selection={selection} disabled={disabled} handlers={handlers} />
+    <BulkControls label="All items" items={list.flatMap(section => section.items).filter(item => !isReportOnly(item) && !isLiveWorktree(item))} selection={selection} disabled={disabled} handlers={handlers} />
     {list.map(section => <div key={section.id} className="space-y-4">
       {section.id === (list.find(entry => entry.id === "worktrees" || entry.id === "thread-storage")?.id) && hasArchived
         ? <ArchivedShortcuts report={report} selection={selection} disabled={disabled} onShortcut={handlers.onShortcut} /> : null}
@@ -68,10 +68,20 @@ function SectionPanel({ section, selection, overlap, disabled, handlers }: {
   const headingId = useId();
   const single = section.groups.length === 1 ? section.groups[0] : null;
   const title = single && single.label !== section.title ? section.title + " · " + single.label : section.title;
-  const controls = { selection, disabled, handlers };
+  const [showLive, setShowLive] = useState(false);
+  const [view, setView] = useState<StorageView>("all");
+  const live = section.items.filter(isLiveWorktree);
+  const visible = (item: Item) => (showLive || !isLiveWorktree(item)) && (section.id !== "thread-storage" || inStorageView(item, view));
+  const items = section.items.filter(visible);
+  const controls = { selection, disabled, handlers, view };
   return <Panel labelledBy={headingId}>
-    <InventoryBlock headingId={headingId} title={title} items={section.items} blurb={section.blurb} {...controls}>
-      {section.groups.map(group => {
+    <InventoryBlock headingId={headingId} title={title} items={items} blurb={section.blurb} {...controls}>
+      {live.length > 0 ? <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2 text-xs text-muted-foreground @min-[40rem]:px-5">
+        <span>{live.length} worktree{live.length === 1 ? "" : "s"} with open threads {showLive ? "shown" : "hidden"} · {formatBytes(allocatedTotal(live).bytes)}. They cannot be removed until those threads are archived.</span>
+        <Button variant="outline" size="sm" aria-pressed={showLive} onClick={() => setShowLive(!showLive)}>{showLive ? "Hide" : "Show"}</Button>
+      </div> : null}
+      {section.id === "thread-storage" ? <StorageViews items={section.items} view={view} selection={selection} onView={setView} /> : null}
+      {section.groups.map(entry => ({ ...entry, items: entry.items.filter(visible) })).filter(group => group.items.length > 0).map(group => {
         const rows = <ul key={group.group} className="divide-y divide-border">
           {group.items.map(item => <ItemRow key={item.id} item={item} actionId={selection.get(item.id) ?? null} overlap={overlap.get(item.id) ?? "none"} disabled={disabled} handlers={handlers} />)}
         </ul>;
@@ -83,15 +93,35 @@ function SectionPanel({ section, selection, overlap, disabled, handlers }: {
   </Panel>;
 }
 
-type ScopeProps = { items: Item[]; selection: SelectionMap; disabled: boolean; handlers: ItemHandlers };
+const viewNames: { key: StorageView; label: string }[] = [{ key: "all", label: "All" }, { key: "idle", label: "Idle" }, { key: "archived", label: "Archived" }];
 
-function BulkControls({ label, items, selection, disabled, handlers }: ScopeProps & { label: string }) {
+function StorageViews({ items, view, selection, onView }: { items: Item[]; view: StorageView; selection: SelectionMap; onView: (view: StorageView) => void }) {
+  const outside = items.filter(item => selection.has(item.id) && !inStorageView(item, view)).length;
+  return <div className="space-y-1.5 border-b border-border px-4 py-2 text-xs text-muted-foreground @min-[40rem]:px-5">
+    <div role="group" aria-label="Show thread storage" className="flex flex-wrap items-center gap-2">
+      {viewNames.map(option => <Button key={option.key} variant="outline" size="sm" aria-pressed={view === option.key} onClick={() => onView(option.key)}
+        className={cn(view === option.key && "border-foreground/60 bg-state-active")}>
+        {option.label}<span className="font-mono tabular-nums text-muted-foreground">{items.filter(item => inStorageView(item, option.key)).length}</span>
+      </Button>)}
+      {outside > 0 ? <span>{outside} selected outside this view</span> : null}
+    </div>
+    <p>{view === "idle"
+      ? "Open threads that are stopped now. Clearing deletes their saved files, which may be the only copy, and a thread you continue will not find them. A thread that starts working is skipped."
+      : view === "archived" ? "Archived threads. Clearing deletes their saved files, which may be the only copy."
+      : "Select all eligible picks archived threads only. Use Idle to select open threads that are stopped."}</p>
+  </div>;
+}
+
+type ScopeProps = { view?: StorageView; items: Item[]; selection: SelectionMap; disabled: boolean; handlers: ItemHandlers };
+
+function BulkControls({ label, items, selection, disabled, handlers, view = "all" }: ScopeProps & { label: string }) {
   const chosen = items.filter(item => selection.has(item.id)).length;
-  const canAdd = items.some(item => !selection.has(item.id) && bulkAction(item));
+  const canAdd = items.some(item => !selection.has(item.id) && viewAction(item, view));
+  if (items.every(isReportOnly)) return items.length ? <Tag>Report only</Tag> : null;
   const risky = items.filter(item => isRisky(item) && enabledActions(item).length > 0).length;
   return <div role="group" aria-label={label} className="flex flex-wrap items-center gap-x-2 gap-y-1">
     <span className="font-mono text-xs tabular-nums text-muted-foreground">{chosen}/{items.length} selected</span>
-    <Button variant="outline" size="sm" disabled={disabled || !canAdd} onClick={() => handlers.onSelectAll(items)}>Select all eligible</Button>
+    <Button variant="outline" size="sm" disabled={disabled || !canAdd} onClick={() => handlers.onSelectAll(items, view)}>Select all eligible</Button>
     <Button variant="ghost" size="sm" disabled={disabled || !chosen} onClick={() => handlers.onClear(items)}>Clear</Button>
     {risky > 0 ? <span className="text-xs text-destructive-text">{risky} risky, not included</span> : null}
   </div>;
@@ -103,9 +133,9 @@ function InventoryBlock({ headingId, title, blurb, children, ...scope }: ScopePr
   const [open, setOpen] = useState(true);
   const bodyId = useId();
   const Heading = headingId ? "h2" : "h3";
-  const storage = headingId ? scope.items.filter(item => !isBranchDecision(item)) : [];
+  const storage = headingId ? scope.items.filter(item => !isBranchDecision(item) && item.group !== "bb-artifact") : [];
   const total = storage.length ? allocatedTotal(storage) : null;
-  const pending = scope.items.every(isGtPending);
+  const pending = scope.items.length > 0 && scope.items.every(isGtPending);
   return <>
     <div className={cn("flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border px-4 @min-[40rem]:px-5",
       headingId ? "py-3" : "bg-surface-recessed/50 py-1.5", pending && "bg-warning/5")}>
@@ -132,7 +162,9 @@ function ItemRow({ item, actionId, overlap, disabled, handlers }: {
   item: Item; actionId: string | null; overlap: Overlap; disabled: boolean; handlers: ItemHandlers;
 }) {
   const id = useId();
+  const reportOnly = isReportOnly(item);
   const blocked = blockedReason(item);
+  const reason = reportOnly ? null : blocked ?? forcedReason(item);
   const actions = enabledActions(item);
   const selected = actionId !== null;
   const chosen = item.actions.find(action => action.id === actionId) ?? null;
@@ -142,26 +174,27 @@ function ItemRow({ item, actionId, overlap, disabled, handlers }: {
   const riskyAction = item.actions.find(action => isRiskyAction(action.id)) ?? null;
   return <li className={cn("grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-3 gap-y-2 px-4 py-3 @min-[40rem]:px-5 @min-[48rem]:grid-cols-[1.25rem_minmax(0,1fr)_auto]",
     selected && "bg-state-active/40", risky && "border-l-2 border-l-destructive/60")}>
-    <Checkbox id={`${id}-check`} checked={selected} disabled={disabled || blocked !== null}
+    <Checkbox id={`${id}-check`} checked={selected} disabled={disabled || blocked !== null || (!selected && defaultAction(item) === null)}
       onCheckedChange={value => handlers.onToggle(item, value === true)} className="mt-0.5" aria-describedby={branch ? undefined : `${id}-gain`} />
     <div className="min-w-0 space-y-1.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <label htmlFor={`${id}-check`} className={cn("text-sm font-medium text-foreground", blocked === null && !disabled && "cursor-pointer")}>{item.label}</label>
+        <label htmlFor={`${id}-check`} className={cn("text-sm font-medium text-foreground", blocked === null && !disabled && defaultAction(item) !== null && "cursor-pointer")}>{item.label}</label>
         {risky ? <Tag tone="critical"><Icon name="TriangleAlert" className="size-3 shrink-0" />Risky</Tag> : null}
         {pending ? <Tag tone="warning">{branch ? "Branch decision" : "Needs a decision"}</Tag> : null}
+        {reportOnly ? <Tag>Report only</Tag> : null}
         {isUserHeld(item) ? <Tag tone="info">You keep this</Tag> : null}
         {item.source === "worktrees" && !pending && item.threads.length === 0 ? <Tag>No linked thread</Tag> : null}
         {chosen?.mode === "preview" ? <Tag tone="info">Preview only</Tag> : null}
         {overlap === "covered" ? <Tag>Inside another selection · counted once</Tag> : overlap === "partial" ? <Tag tone="warning">Overlaps another selection</Tag> : null}
       </div>
       {item.detail ? <p className="whitespace-pre-wrap text-xs text-muted-foreground">{item.detail}</p> : null}
-      {item.paths.length > 0 ? <ul className="space-y-0.5">{item.paths.map(path => <li key={path}><Mono>{path}</Mono></li>)}</ul> : null}
+      {item.parts ? <PartList parts={item.parts} /> : item.paths.length > 0 ? <ul className="space-y-0.5">{item.paths.map(path => <li key={path}><Mono>{path}</Mono></li>)}</ul> : null}
       {item.threads.length > 0 ? <ThreadList threads={item.threads} onOpen={handlers.onOpenThread} /> : null}
       {risky && riskyAction && blocked === null ? <p className="flex items-start gap-1.5 rounded-md border border-destructive/40 bg-surface-destructive px-2 py-1.5 text-xs text-destructive-text">
         <Icon name="TriangleAlert" className="mt-0.5 size-3 shrink-0" />
         <span><b className="font-medium">{riskyAction.label}.</b> Select it with its own checkbox; Select all never includes it. Apply asks you to confirm the risk.</span>
       </p> : null}
-      {blocked ? <p className="flex items-start gap-1.5 whitespace-pre-wrap text-xs text-warning-text"><Icon name="Ban" className="mt-0.5 size-3 shrink-0" />{blocked}</p> : null}
+      {reason ? <p className="flex items-start gap-1.5 whitespace-pre-wrap text-xs text-warning-text"><Icon name="Ban" className="mt-0.5 size-3 shrink-0" />{reason}</p> : null}
       {actions.length > 1 || (actions.length === 1 && item.actions.length > 1) ? <ActionChoice item={item} actionId={actionId} disabled={disabled} onAction={handlers.onAction} /> : null}
       {chosen?.extraConfirm && !item.notes.includes(chosen.extraConfirm) ? <p className="whitespace-pre-wrap text-xs text-warning-text">Asks for a second confirmation: {chosen.extraConfirm}</p> : null}
       {item.notes.length > 0 ? <ul className={cn("list-disc space-y-0.5 whitespace-pre-wrap pl-4 text-xs", risky ? "text-destructive-text" : "text-muted-foreground")}>{item.notes.map((note, index) => <li key={index}>{note}</li>)}</ul> : null}
@@ -172,12 +205,26 @@ function ItemRow({ item, actionId, overlap, disabled, handlers }: {
     </div>
     {branch ? null : <div id={`${id}-gain`} className="col-start-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs @min-[48rem]:col-start-3 @min-[48rem]:row-start-1 @min-[48rem]:flex-col @min-[48rem]:items-end">
       <span className="font-mono text-sm font-semibold tabular-nums text-foreground"><span className="sr-only">Allocated: </span>{item.allocatedBytes === null ? "Unmeasured" : formatBytes(item.allocatedBytes)}</span>
-      <span className="text-muted-foreground">
+      {reportOnly ? null : <span className="text-muted-foreground">
         {gainText(item.gain)}
         {item.gain.kind !== "unknown" ? <span className="sr-only"> ({estimateKindLabel[item.gain.kind]})</span> : null}
-      </span>
+      </span>}
     </div>}
   </li>;
+}
+
+/** The largest folders of a grouped row; the rest unfold. */
+function PartList({ parts }: { parts: NonNullable<Item["parts"]> }) {
+  const line = (part: { path: string; bytes: number }) => <li key={part.path} className="flex items-baseline justify-between gap-3">
+    <Mono className="min-w-0">{part.path}</Mono><span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">{formatBytes(part.bytes)}</span>
+  </li>;
+  return <>
+    <ul className="space-y-0.5">{parts.slice(0, 3).map(line)}</ul>
+    {parts.length > 3 ? <details className="text-xs text-muted-foreground">
+      <summary className="cursor-pointer select-none hover:text-foreground">{parts.length - 3} more folder{parts.length === 4 ? "" : "s"}</summary>
+      <ul className="mt-1 space-y-0.5">{parts.slice(3).map(line)}</ul>
+    </details> : null}
+  </>;
 }
 
 function ActionChoice({ item, actionId, disabled, onAction }: { item: Item; actionId: string | null; disabled: boolean; onAction: (item: Item, actionId: string) => void }) {
@@ -194,11 +241,11 @@ function ActionChoice({ item, actionId, disabled, onAction }: { item: Item; acti
         )}>
           <input type="radio" name={name} value={action.id} checked={actionId === action.id} disabled={off}
             onChange={() => onAction(item, action.id)} className="size-3 accent-foreground" />
-          {action.label}{action.mode === "preview" ? " (preview)" : ""}{isRiskyAction(action.id) ? <Tag tone="critical">Risky</Tag> : null}
+          {action.label}{action.mode === "preview" ? " (preview)" : ""}{isRiskyAction(action.id) || isForceAction(action.id) ? <Tag tone="critical">Risky</Tag> : null}
         </label>;
       })}
     </div>
-    {item.actions.filter(action => action.disabledReason).map(action => <p key={action.id} className="text-[11px] text-muted-foreground">{action.label}: {action.disabledReason}</p>)}
+    {forcedReason(item) ? null : item.actions.filter(action => action.disabledReason).map(action => <p key={action.id} className="text-[11px] text-muted-foreground">{action.label}: {action.disabledReason}</p>)}
   </fieldset>;
 }
 

@@ -4,7 +4,8 @@
  * Rows are the direct child folders of the machine's thread storage root, matched to threads by
  * id (archived and hidden included). `clear` removes one archived thread's storage through
  * Storage & retention's `clearThread` (the same as `bb storage clear-thread`), never by deleting
- * files here and never with a Storage rescan. Live or busy threads, threads without an environment,
+ * files here and never with a Storage rescan. `clear-idle` does the same for an open thread that is
+ * stopped, as its own action so bulk selection never picks it. Working or queued threads, threads without an environment,
  * storage bb places in another folder or on another machine, and any bb worktree inside the folder
  * block it: remove such a worktree from the worktree list first, so a clear never widens to it.
  * `execute` reads bb again, re-derives the operation and checks the machine and folder right before
@@ -21,6 +22,8 @@ import {
 
 const source = "thread-storage" as const;
 export const storageGroup = "thread-storage";
+const actionIds = { archived: "clear", idle: "clear-idle" } as const;
+const idleConfirm = "This thread is still open. If it continues, or other threads read its files, it will not find them. ";
 const clearConfirm = "Saved files in this thread's storage may be the only copy and cannot be restored. The conversation and uploaded attachments stay.";
 
 type Block = { status: Refusal["status"]; reason: string };
@@ -50,10 +53,30 @@ async function folders(ctx: ServerContext, root: string, scope?: Scope): Promise
   return { folders: listing.children.filter(child => child.directory && segment(child.name)).map(child => ({ name: child.name, path: child.path, bytes: child.bytes })), error: listing.error };
 }
 
-function block(thread: BbThread, folder: string, contained: readonly BbEnvironment[], state: BbState): Block | null {
-  if (thread.archivedAt === null) return { status: "unavailable", reason: "The thread is not archived. Archive it first." };
+type StopState = { archivedAt: number | null; status: BbThread["status"]; queuedWork: BbThread["queuedWork"]; background: number };
+const stopState = (thread: BbThread): StopState => ({
+  archivedAt: thread.archivedAt, status: thread.status, queuedWork: thread.queuedWork,
+  background: (thread.activity?.activeBackgroundAgentCount ?? 0) + (thread.activity?.activeBackgroundCommandCount ?? 0) + (thread.activity?.activeWorkflowCount ?? 0),
+});
+
+/** An archived thread must not be busy. An open one must be plainly idle: no error state, nothing queued and nothing in the background. */
+function stoppedBlock(thread: StopState): Block | null {
   const busy = busyStatus(thread);
   if (busy) return { status: "busy", reason: `The thread is still ${busy}.` };
+  if (thread.archivedAt !== null) return null;
+  if (thread.status !== "idle") return { status: "unavailable", reason: `The thread is not archived and its state is ${thread.status}. Only idle or archived threads can be cleared.` };
+  if (thread.queuedWork !== "none") return { status: "unavailable", reason: `The thread is not archived and has a queued message (${thread.queuedWork}).` };
+  if (thread.background > 0) return { status: "busy", reason: "The thread is not archived and still runs background work." };
+  return null;
+}
+
+const offerOf = (thread: BbThread) => thread.archivedAt === null
+  ? { id: actionIds.idle, label: "Clear idle thread's storage", confirm: idleConfirm + clearConfirm }
+  : { id: actionIds.archived, label: "Clear thread storage", confirm: clearConfirm };
+
+function block(thread: BbThread, folder: string, contained: readonly BbEnvironment[], state: BbState): Block | null {
+  const stopped = stoppedBlock(stopState(thread));
+  if (stopped) return stopped;
   // Without an environment bb cannot say which machine holds the storage, and Storage & retention
   // would pick one from its own last scan; that cannot be bound to this folder.
   if (thread.environmentId === null) return { status: "unsupported", reason: "The thread has no environment, so bb cannot confirm this machine holds its storage. Clear it from Storage & retention." };
@@ -82,7 +105,8 @@ function rows(state: BbState, root: string, list: readonly Folder[]): Row[] {
       }
     }
     const rowBlock: Block | null = thread ? block(thread, folder.path, contained, state) : { status: "unsupported", reason: "No bb thread has this id. Storage & retention's Remove orphans handles orphaned folders." };
-    const actions: ActionOffer[] = thread ? [{ id: "clear", label: "Clear thread storage", mode: "apply", extraConfirm: clearConfirm, disabledReason: rowBlock?.reason ?? null }] : [];
+    const offer = thread ? offerOf(thread) : null;
+    const actions: ActionOffer[] = offer ? [{ id: offer.id, label: offer.label, mode: "apply", extraConfirm: offer.confirm, disabledReason: rowBlock?.reason ?? null }] : [];
     return {
       thread, contained, block: rowBlock,
       item: {
@@ -103,13 +127,15 @@ function rows(state: BbState, root: string, list: readonly Folder[]): Row[] {
 type Derived = { ok: true; operation: DraftOperation } | { ok: false; status: Refusal["status"]; reason: string };
 
 /** The exact clear for one folder from the given bb state, bound to this machine and folder. */
-async function derive(ctx: ServerContext, state: BbState, key: string, allocatedBytes: number | null): Promise<Derived> {
+async function derive(ctx: ServerContext, state: BbState, key: string, actionId: string, allocatedBytes: number | null): Promise<Derived> {
   const refuse = (status: Refusal["status"], reason: string): Derived => ({ ok: false, status, reason });
   const root = await storageRoot(ctx);
   if (!root) return refuse("unavailable", "bb reports no thread storage folder for this machine.");
   const [row] = rows(state, root, (await folders(ctx, root, { keys: [key] })).folders);
   if (!row?.thread) return refuse("changed", "The folder or its thread is gone.");
   if (row.block) return refuse(row.block.status, row.block.reason);
+  const offer = offerOf(row.thread);
+  if (offer.id !== actionId) return refuse("changed", `The thread was ${offer.id === actionIds.idle ? "unarchived" : "archived"} since. Scan and review again.`);
   // Storage & retention clears the folder bb assigns to the thread: `storageRootPath` is that
   // thread's own folder on the machine of its environment. It must be exactly this row's folder.
   const folder = row.item.paths[0]!;
@@ -121,10 +147,10 @@ async function derive(ctx: ServerContext, state: BbState, key: string, allocated
   return {
     ok: true,
     operation: {
-      id: operationId(row.item.id, "clear"), itemId: row.item.id, source, actionId: "clear",
+      id: operationId(row.item.id, actionId), itemId: row.item.id, source, actionId,
       title: `Clear storage of ${threadTitle(row.thread)}`,
       effects: [
-        `Storage & retention clears archived thread ${row.thread.id}'s storage folder ${folder}, as bb storage clear-thread does: every saved file in it is deleted, small files included, and an empty folder is left.`,
+        `Storage & retention clears ${row.thread.archivedAt === null ? "idle" : "archived"} thread ${row.thread.id}'s storage folder ${folder}, as bb storage clear-thread does: every saved file in it is deleted, small files included, and an empty folder is left.`,
         "The conversation and uploaded attachments stay.",
         "It first stops processes whose working directory is inside the folder.",
         "It refuses unless the thread is stopped and the machine is online. Disk Sweep never starts a Storage scan.",
@@ -132,7 +158,7 @@ async function derive(ctx: ServerContext, state: BbState, key: string, allocated
       steps: [{ type: "server", action: "clear-thread", target: { threadId: row.thread.id, hostId: ctx.hostId }, description: `bb--storage-retention RPC clearThread({"threadId":"${row.thread.id}"}), the call behind bb storage clear-thread --thread ${row.thread.id} --yes` }],
       gain: bytes === null ? { kind: "unknown", bytes: null } : { kind: "exact", bytes },
       measurePaths: [folder],
-      extraConfirm: clearConfirm,
+      extraConfirm: offer.confirm,
       fingerprint: canonicalJson({ threadId: row.thread.id, folder, archivedAt: row.thread.archivedAt, environmentId: row.thread.environmentId, storageHost: location.hostId }),
     },
   };
@@ -152,15 +178,15 @@ export const threadStorageSource: ServerSource = {
     return { items, tools: [], status: status(problems.length ? "partial" : "ok", problems.join(" ") || null) };
   },
   async plan(ctx, target: PlanTarget): Promise<PlanResult> {
-    if (target.actionId !== "clear") return { ok: false, refusal: { itemId: target.item.id, actionId: target.actionId, status: "unsupported", reason: `${target.actionId} is not available for thread storage.` } };
-    const derived = await derive(ctx, await readState(ctx), target.item.key, target.item.allocatedBytes);
+    if (target.actionId !== actionIds.archived && target.actionId !== actionIds.idle) return { ok: false, refusal: { itemId: target.item.id, actionId: target.actionId, status: "unsupported", reason: `${target.actionId} is not available for thread storage.` } };
+    const derived = await derive(ctx, await readState(ctx), target.item.key, target.actionId, target.item.allocatedBytes);
     return derived.ok ? derived : { ok: false, refusal: { itemId: target.item.id, actionId: target.actionId, status: derived.status, reason: derived.reason } };
   },
   async execute(ctx, operation: Operation) {
     const output: string[] = [];
     try {
       // Read bb again right before the call: the reviewed clear must still be the exact one, here.
-      const fresh = await derive(ctx, await readState(ctx, true), operation.itemId.slice(source.length + 1), null);
+      const fresh = await derive(ctx, await readState(ctx, true), operation.itemId.slice(source.length + 1), operation.actionId, null);
       if (!fresh.ok) return { status: "skipped" as const, reason: fresh.reason, output: "" };
       if (fresh.operation.fingerprint !== operation.fingerprint || canonicalJson(fresh.operation.steps) !== canonicalJson(operation.steps)) {
         return { status: "skipped" as const, reason: "It changed since the dry run.", output: "" };
@@ -169,6 +195,12 @@ export const threadStorageSource: ServerSource = {
         if (step.type !== "server") continue;
         if (step.action !== "clear-thread") return { status: "failed" as const, reason: `Unknown step ${step.action}`, output: "" };
         if (step.target.hostId !== ctx.hostId) return { status: "skipped" as const, reason: `It belongs to machine ${step.target.hostId}, not ${ctx.hostId}.`, output: "" };
+        // Reading every thread takes a while: ask bb for this one again, right before the call.
+        // This read has no queue; the one just above did.
+        const now = await ctx.sdk.threads.get({ threadId: step.target.threadId!, signal: ctx.signal });
+        const stopped = stoppedBlock({ archivedAt: now.archivedAt, status: now.status, queuedWork: "none", background: now.activeBackgroundAgentCount ?? 0 });
+        if (stopped) return { status: "skipped" as const, reason: stopped.reason, output: "" };
+        if ((now.archivedAt === null) !== (operation.actionId === actionIds.idle)) return { status: "skipped" as const, reason: "The thread's archive state changed since the dry run.", output: "" };
         clearResultSchema.parse(await ctx.callPluginRpc(storagePluginId, "clearThread", { threadId: step.target.threadId }));
         output.push(`Storage & retention cleared the storage of thread ${step.target.threadId}.`);
       }

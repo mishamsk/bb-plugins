@@ -1,11 +1,13 @@
 // Owner: C. Main volume, Trash, local snapshots, uncovered space and scan coverage.
+import { useMemo } from "react";
 import type { Report } from "../src/shared/model.ts";
-import { allocatedTotal, formatBytes, groupLabel, scanProblems, sectionOrder } from "./logic.ts";
+import { allocatedTotal, availableCleanup, compactSum, formatBytes, headline, type Available, groupLabel, scanProblems, sectionOrder } from "./logic.ts";
 import { Banner, Eyebrow, Meter, Mono, Panel, Stat, Tag } from "./primitives.tsx";
 
 export function Overview({ report, stale }: { report: Report; stale: boolean }) {
   return <div className="space-y-4">
     <Coverage report={report} stale={stale} />
+    <AvailablePanel report={report} />
     <VolumePanel report={report} />
     <UncoveredPanel report={report} />
   </div>;
@@ -29,6 +31,41 @@ function Coverage({ report, stale }: { report: Report; stale: boolean }) {
       {problems.errors.map((error, index) => <li key={index}>{error}</li>)}
     </ul>
   </Banner>;
+}
+
+const excludedText: Record<Available["excluded"][number]["key"], string> = {
+  idle: "storage of idle open threads, selected in the Idle view of Thread storage",
+  individual: "to decide one by one, such as worktrees you keep and unverified releases",
+  force: "older releases that need Force remove",
+  blocked: "in use or protected",
+  report: "report only",
+};
+
+function AvailablePanel({ report }: { report: Report }) {
+  const available = useMemo(() => availableCleanup(report), [report]);
+  const { total } = available;
+  const { value, hint } = headline(total);
+  return <Panel className="space-y-4 p-4 @min-[40rem]:p-5" labelledBy="disk-sweep-available">
+    <div className="space-y-1">
+      <h2 id="disk-sweep-available" className="text-base font-semibold text-foreground">Available cleanup</h2>
+      <p className="font-mono text-3xl font-semibold tabular-nums leading-tight text-foreground">{value}</p>
+      <p className="text-xs text-muted-foreground">{hint ? `${hint}. ` : ""}An estimate of what Select all eligible would free, whatever is selected now. Free space may change by less, for example while snapshots still hold the files.</p>
+    </div>
+    {available.categories.length > 0 ? <dl className="space-y-1 text-sm">
+      {available.categories.map(({ id, title, sum }) => <div key={id} className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <dt className="text-foreground">{title} <span className="text-xs text-muted-foreground">· {sum.count} row{sum.count === 1 ? "" : "s"}</span></dt>
+        <dd className="font-mono tabular-nums text-foreground">{compactSum(sum)}</dd>
+      </div>)}
+    </dl> : <p className="text-sm text-muted-foreground">No routine cleanup is available now.</p>}
+    {available.excluded.length > 0 || total.unknownCount > 0 ? <div className="space-y-1.5">
+      <Eyebrow>Not in this estimate</Eyebrow>
+      <ul className="space-y-1 text-xs text-muted-foreground">
+        {total.unknownCount > available.overlapping ? <li>{total.unknownCount - available.overlapping} eligible without a size estimate</li> : null}
+        {available.overlapping > 0 ? <li>{available.overlapping} eligible that partly overlap another row</li> : null}
+        {available.excluded.map(entry => <li key={entry.key}><span className="font-mono tabular-nums text-foreground">{formatBytes(entry.bytes)}</span> · {entry.count} row{entry.count === 1 ? "" : "s"}: {excludedText[entry.key]}</li>)}
+      </ul>
+    </div> : null}
+  </Panel>;
 }
 
 function VolumePanel({ report }: { report: Report }) {

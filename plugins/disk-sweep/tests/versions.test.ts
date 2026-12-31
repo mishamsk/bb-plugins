@@ -6,6 +6,7 @@ import { sealOperation } from "../src/shared/digest.ts";
 import { itemSchema, operationSchema, type Item } from "../src/shared/model.ts";
 import type { ProcessInfo } from "../src/shared/source.ts";
 import { versionsSource } from "../src/sources/versions/index.ts";
+import { selectAll, toggleItem } from "../ui/logic.ts";
 import { fakeHostContext, fixtureRoot } from "./fakes.ts";
 
 async function fixture(t: TestContext) {
@@ -53,11 +54,62 @@ test("Codex compares numeric versions per target and rechecks current and proces
   const [item] = candidates;
   const path = join(root, names[0]);
   assert.deepEqual((await review(item)).steps, [{ type: "remove", root, paths: [path] }]);
+  assert.deepEqual(rows.map(row => row.disabledReason?.split(":")[0] ?? null).sort(), ["Current release", "Newest known version in this channel", null].sort());
   await busy(item, join(path, "bin/codex"));
   await rename(link, link + ".previous");
   await symlink("releases/" + names[0], link);
   const changed = await plan(item);
   assert.ok(!changed.ok && changed.refusal.status === "changed");
+});
+
+test("only real use blocks an older Codex, and Force is an individual, separately confirmed choice", async t => {
+  const { home, ctx, scan, plan } = await fixture(t);
+  const root = join(home, ".codex/packages/standalone/releases");
+  const target = "aarch64-apple-darwin";
+  for (const version of ["1.0.0", "1.1.0"]) {
+    const path = join(root, `${version}-${target}`);
+    await mkdir(join(path, "bin"), { recursive: true });
+    await binary(join(path, "bin/codex"));
+    await writeFile(join(path, "codex-package.json"), JSON.stringify({ version, target, entrypoint: "bin/codex" }));
+  }
+  await symlink(`releases/1.1.0-${target}`, join(root, "../current"));
+  const old = async () => (await scan()).find(row => row.label.endsWith("1.0.0"))!;
+  const program = (path: string) => join(root, `${path}-${target}`, "bin/codex");
+  const codex: ProcessInfo = { command: "codex", args: "codex exec", pid: 42, ppid: 1, user: "example" };
+
+  // A prompt that names Codex and its version, and a Codex that runs the current release.
+  ctx.processes = async () => [{ ...codex, command: "node", args: `node agent.js "why is codex 1.0.0-${target} still installed"`, pid: 7 }, codex];
+  ctx.executables = async () => new Map([[42, [program("1.1.0")]]]);
+  const free = await old();
+  assert.deepEqual(free.actions.map(offer => [offer.id, offer.disabledReason]), [["remove", null]]);
+  assert.ok(!(await plan(free, "force-remove")).ok, "nothing to force");
+
+  for (const [files, reason] of [[new Map([[42, [program("1.0.0")]]]), /process 42 runs from this release/], [new Map(), /could not read which release/]] as const) {
+    ctx.executables = async () => files;
+    const item = await old();
+    const [remove, force] = item.actions;
+    assert.equal(item.disabledReason, null);
+    assert.match(remove!.disabledReason!, reason);
+    assert.equal(force!.id, "force-remove");
+    assert.match(force!.extraConfirm!, /[Rr]emoving it can break that program/);
+    assert.doesNotMatch(force!.extraConfirm!, /42/, "the confirmation holds no process details");
+    assert.equal(selectAll(new Map(), [item]).size + toggleItem(new Map(), item, true).size, 0);
+    const refused = await plan(item);
+    assert.ok(!refused.ok && refused.refusal.status === "busy");
+    const forced = await plan(item, "force-remove");
+    assert.ok(forced.ok);
+    assert.equal(forced.operation.extraConfirm, force!.extraConfirm);
+    assert.deepEqual(forced.operation.steps, [{ type: "remove", root, paths: [join(root, `1.0.0-${target}`)] }]);
+  }
+  // Current and unrecognized releases are never forced, whatever runs.
+  const blocked = await old();
+  const current = (await scan()).find(row => row.label.endsWith("1.1.0"))!;
+  assert.deepEqual(current.actions, []);
+  assert.ok(!(await plan(current, "force-remove")).ok);
+  await writeFile(join(root, `1.0.0-${target}`, "codex-package.json"), "{}");
+  const broken = await plan(blocked, "force-remove");
+  assert.ok(!broken.ok && broken.refusal.status === "changed");
+  assert.match((await scan()).find(row => row.paths[0]!.includes("1.0.0"))!.disabledReason!, /^Not recognized as a complete release\. ./);
 });
 
 test("VS Code pairs only matching commits and protects the LRU head independently of version", async t => {

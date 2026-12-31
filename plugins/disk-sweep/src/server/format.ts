@@ -20,8 +20,14 @@ export function formatReport(report: Report, machineName: string): string {
   const items = report.items.filter(inInventory).sort((left, right) => (right.allocatedBytes ?? -1) - (left.allocatedBytes ?? -1));
   if (items.length > 0) {
     lines.push("", "Largest items:");
-    for (const item of items.slice(0, 25)) lines.push(`  ${(isBranchDecision(item) ? "Branch" : gb(item.allocatedBytes)).padStart(10)}  ${item.label}${item.disabledReason ? ` (${item.disabledReason})` : ""}`);
+    for (const item of items.slice(0, 25)) lines.push(`  ${(isBranchDecision(item) ? "Branch" : gb(item.allocatedBytes)).padStart(10)}  ${item.label}${item.group === "bb-artifact" ? " (inside bb folders, already counted there)" : item.disabledReason ? ` (${item.disabledReason})` : ""}`);
     if (items.length > 25) lines.push(`  … and ${items.length - 25} more`);
+  }
+  const docker = report.docker;
+  if (docker) {
+    lines.push("", `Docker (${docker.engine}): ${docker.message ?? "sizes inside the engine"}`);
+    for (const row of docker.summary) lines.push(`  ${gb(row.bytes).padStart(10)}  ${row.type}, ${gb(row.reclaimableBytes)} reclaimable`);
+    for (const disk of docker.physical) lines.push(`  ${gb(disk.bytes).padStart(10)}  ${disk.label} disk on this machine (${disk.path}), not added to the sizes above`);
   }
   const uncovered = report.uncovered;
   if (uncovered) {

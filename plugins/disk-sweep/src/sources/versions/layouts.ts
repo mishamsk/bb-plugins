@@ -10,6 +10,8 @@ export type Release = {
   root: string;
   paths: string[];
   version: string | null;
+  /** Why `version` is null: the first check that failed. */
+  problem?: string;
   identity: string[];
   current: string | null;
   provenance: string;
@@ -77,14 +79,16 @@ async function codex(home: string): Promise<Release[]> {
     const bin = await identity(join(path, "bin"), "dir");
     const exe = bin && await identity(join(path, "bin", "codex"), "binary");
     const manifest = await metadata(join(path, "codex-package.json"));
-    const valid = match && triplet.test(match[1]) && exe && manifest && typeof manifest === "object"
-      && "version" in manifest && manifest.version === match[1]
-      && "target" in manifest && manifest.target === match[2]
-      && "entrypoint" in manifest && manifest.entrypoint === "bin/codex"
-      && (await readdir(path)).every(entry => ["bin", "codex", "codex-package.json", "codex-path", "codex-resources"].includes(entry));
+    const facts = manifest && typeof manifest === "object" ? manifest as Record<string, unknown> : null;
+    const problem = !match || !triplet.test(match[1]) ? "The folder name is not a Codex release version and platform"
+      : !exe ? "bin/codex is missing, not executable or shared with another file"
+      : !facts ? "codex-package.json is missing or unreadable"
+      : facts.version !== match[1] || facts.target !== match[2] || facts.entrypoint !== "bin/codex" ? "codex-package.json does not match the folder name"
+      : !(await readdir(path)).every(entry => ["bin", "codex", "codex-package.json", "codex-path", "codex-resources"].includes(entry)) ? "The folder holds files that are not part of a Codex release"
+      : null;
     releases.push({
       product: "codex", channel: match?.[2] ?? "unknown", name, root, paths: [path],
-      version: valid ? match[1] : null, identity: [dir, exe ?? ""], current: null,
+      version: problem ? null : match![1], problem: problem ?? undefined, identity: [dir, exe ?? ""], current: null,
       provenance: "Codex standalone releases, codex-package.json and current link",
     });
   }
@@ -158,6 +162,7 @@ async function vscode(home: string, channel: "Stable" | "Insiders"): Promise<Rel
     rows.push({
       product: "vscode-server", channel, name, root, paths, identity: ids,
       version: safe && triplet.test(version) ? version : null, current,
+      problem: !recognized ? "The server's product.json, commit or files do not match its folder" : !safe ? "Its matching CLI file is not a plain executable" : undefined,
       unverified: safe && !triplet.test(version),
       provenance: "VS Code cli/servers, lru.json, product commit and package version",
     });
@@ -196,6 +201,7 @@ async function zed(home: string): Promise<Release[]> {
     rows.push({
       product: "zed", channel: match?.[1] ?? "unknown", name, root, paths: [path],
       identity: [exe], version: match && triplet.test(match[2]) ? match[2] : null,
+      problem: "The version in the file name is not one Disk Sweep recognizes",
       current: null, provenance: "Zed remote server executable and release channel",
     });
   }

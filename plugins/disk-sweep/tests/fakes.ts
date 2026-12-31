@@ -62,6 +62,9 @@ export function fakeHostContext(overrides: Partial<HostContext> & { sizes?: Reco
         : { id: path, bytes: null, error: "not measured" }]));
     },
     async processes() { return processList; },
+    async executables() { return new Map(); },
+    tempRoots: [],
+    inventoried: { host: [], bb: [] },
     isDisabled: feature => testMachine.disabled.includes(feature),
     neutralCwd: "/fake/neutral",
     signal: new AbortController().signal,

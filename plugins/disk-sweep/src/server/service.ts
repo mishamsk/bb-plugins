@@ -11,7 +11,7 @@ import { z } from "zod";
 import { hostContract, hostSignals } from "../shared/contract.ts";
 import { digestOperation, sealOperation } from "../shared/digest.ts";
 import {
-  fillGain, inInventory, itemSchema, operationId, reportSchema, type Item, type Machine, type MachineState, type Operation, type Outcome, type Refusal,
+  fillGain, forceActionId, inInventory, itemSchema, operationId, reportSchema, type Item, type Machine, type MachineState, type Operation, type Outcome, type Refusal,
   type Report, type ReviewedPlan, type Run, type Selection, type SourceStatus,
 } from "../shared/model.ts";
 import { limits, resolveMachine, type ResolvedMachine } from "../shared/settings.ts";
@@ -232,7 +232,7 @@ export class ServerService {
       if (missingTools) filled = filled.map(item => blockItem(item, missingTools));
       const report = reportSchema.parse({
         scanId, machineId: machine.id, platform: scan.platform, startedAt, finishedAt: this.deps.now(), shell: scan.shell,
-        volume: scan.volume, snapshots: scan.snapshots, uncovered: scan.uncovered, tools: scan.tools,
+        volume: scan.volume, snapshots: scan.snapshots, uncovered: scan.uncovered, docker: scan.docker ?? null, tools: scan.tools,
         sources: [...scan.sources, ...statuses], items: [...scan.items, ...filled], errors: [...scan.errors, ...errors],
       });
       entry.report = report;
@@ -331,7 +331,8 @@ export class ServerService {
     const plan: ReviewedPlan = {
       token: randomUUID(), machineId: machine.id, scanId, createdAt: this.deps.now(), operations, refused,
       // Nested paths count once, so a worktree inside a cleared storage folder is not counted twice.
-      totals: totals(operations.map(operation => ({ id: operation.id, paths: operation.measurePaths, gain: operation.gain }))),
+      // Forced removals keep their own estimate and never add to a total.
+      totals: { ...totals(operations.filter(operation => operation.actionId !== forceActionId).map(operation => ({ id: operation.id, paths: operation.measurePaths, gain: operation.gain }))), operations: operations.length },
     };
     entry.plan = plan;
     entry.planUser = caller.userId;

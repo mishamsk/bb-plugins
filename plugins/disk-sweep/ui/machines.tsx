@@ -53,7 +53,7 @@ export function ScanControl({ buttonRef, machine, state, busy, now, onScan, onCa
       <p id="disk-sweep-scan-hint" className="text-xs text-muted-foreground">
         {disabledReason ?? (report
           ? <>Last scan {ago(report.finishedAt, now)} · took {formatDuration(report.finishedAt - report.startedAt)}. Scanning deletes nothing; a new scan discards the selection and any dry run.</>
-          : "Measures this machine's disk, caches, old versions, worktrees, thread storage and Trash. Scanning deletes nothing you can select here, but asking each tool for its paths can let it write its own logs, and gt Worktrees may drop its own expired records.")}
+          : "Measures this machine's disk, caches, old versions, worktrees, thread storage, developer artifacts, Docker and Trash. Scanning deletes nothing you can select here, but asking each tool for its paths can let it write its own logs, and gt Worktrees may drop its own expired records.")}
       </p>
     </div>
     {running ? <ScanProgress progress={view.progress} startedAt={view.startedAt} now={now} hasPrevious={view.hasPrevious} /> : null}

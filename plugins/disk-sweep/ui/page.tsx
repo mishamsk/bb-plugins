@@ -8,10 +8,11 @@ import { cn } from "../lib/utils.ts";
 import { stateChannel, uiContract } from "../src/shared/contract.ts";
 import type { Item, Machine, MachineState, Operation } from "../src/shared/model.ts";
 import { limits } from "../src/shared/settings.ts";
+import { DockerPanel } from "./docker.tsx";
 import { ItemSections } from "./items.tsx";
 import {
-  adoptPlanSelection, applyArchivedShortcut, chooseAction, clearItems, overlaps, planView, reconcileSelection, scanView, selectAll, selectionTotals, stateForVisit, toggleItem, toSelections,
-  type ApplyRequest, type ArchivedShortcut, type SelectionMap,
+  adoptPlanSelection, applyArchivedShortcut, chooseAction, clearItems, isForceAction, overlaps, planView, reconcileSelection, scanView, selectView, selectionTotals, stateForVisit, toggleItem, toSelections,
+  type ApplyRequest, type ArchivedShortcut, type SelectionMap, type StorageView,
 } from "./logic.ts";
 import { MachinePicker, ScanControl } from "./machines.tsx";
 import { Overview } from "./overview.tsx";
@@ -176,7 +177,7 @@ export function DiskSweepView(props: DiskSweepViewProps) {
   const consumed = !!run && !!report && run.startedAt >= report.finishedAt && !state?.plan;
   const locked = scanning || running || (busy !== null && busy !== "discard") || consumed;
   const totals = useMemo(() => selectionTotals(report, selection), [report, selection]);
-  const overlap = useMemo(() => overlaps(report?.items.filter(item => selection.has(item.id)) ?? []), [report, selection]);
+  const overlap = useMemo(() => overlaps(report?.items.filter(item => selection.has(item.id) && !isForceAction(selection.get(item.id)!)) ?? []), [report, selection]);
   const plan = state?.plan ? planView(state.plan, report, selection, props.machineId) : null;
   const dryRunBlocker = !report ? "Scan first." : scanning ? "Wait for the scan to finish." : running ? "Wait for the current run to finish."
     : consumed ? "Scan again before another dry run." : selection.size === 0 ? "Select at least one row." : selection.size > limits.maxSelections ? `Select at most ${limits.maxSelections}.` : null;
@@ -185,7 +186,7 @@ export function DiskSweepView(props: DiskSweepViewProps) {
   const handlers = {
     onToggle: (item: Item, on: boolean) => update(current => toggleItem(current, item, on)),
     onAction: (item: Item, actionId: string) => update(current => chooseAction(current, item, actionId)),
-    onSelectAll: (items: Item[]) => update(current => selectAll(current, items)),
+    onSelectAll: (items: Item[], view?: StorageView) => update(current => selectView(current, items, view ?? "all")),
     onClear: (items: Item[]) => update(current => clearItems(current, items)),
     onShortcut: (shortcut: ArchivedShortcut) => { if (report) update(current => applyArchivedShortcut(current, report, shortcut)); },
     onOpenThread: props.onOpenThread,
@@ -261,6 +262,7 @@ export function DiskSweepView(props: DiskSweepViewProps) {
         {report ? <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 @min-[60rem]:grid-cols-[minmax(0,1fr)_19rem]">
           <div className="min-w-0 space-y-4">
             <Overview report={report} stale={scanning} />
+            {report.docker ? <DockerPanel docker={report.docker} /> : null}
             <ItemSections report={report} selection={selection} overlap={overlap} disabled={locked} handlers={handlers} />
           </div>
           <div className="space-y-4 @min-[60rem]:sticky @min-[60rem]:top-4">

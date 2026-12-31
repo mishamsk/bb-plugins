@@ -79,6 +79,15 @@ export interface HostContext {
   size(paths: readonly string[]): Promise<Map<string, SizeResult>>;
   /** One process-table snapshot per call, for busy checks. Never signal these processes. */
   processes(): Promise<ProcessInfo[]>;
+  /**
+   * Real paths of the program files each process runs (symlinks resolved). A process that cannot be
+   * read is missing from the map: treat it as unknown, never as unrelated.
+   */
+  executables(pids: readonly number[]): Promise<Map<number, string[]>>;
+  /** Folders for temporary files on this machine, for the artifacts inventory. */
+  tempRoots: readonly string[];
+  /** Paths other sources already list in this scan, so a later source does not count them again. */
+  inventoried: { host: string[]; bb: string[] };
   isDisabled(feature: FeatureId): boolean;
   /** Private empty directory to use as cwd for tool discovery and commands. */
   neutralCwd: string;

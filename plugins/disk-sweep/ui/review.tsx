@@ -8,7 +8,7 @@ import { cn } from "../lib/utils.ts";
 import type { Item, Machine, Operation, Refusal, Report, Run, Step } from "../src/shared/model.ts";
 import { limits } from "../src/shared/settings.ts";
 import {
-  isRiskyAction, applyRequest, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes, gainText, formatDuration, formatSigned, machineLabel, outcomeFreed, runSummary,
+  isForceAction, isRiskyAction, applyRequest, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes, gainText, formatDuration, formatSigned, machineLabel, outcomeFreed, runSummary,
   type ApplyRequest, type Confirmation, type PlanView, type SelectionTotals, type Sum,
 } from "./logic.ts";
 import { wrapAnywhere, Banner, Eyebrow, Mono, Panel, Spinner, Stat, Tag } from "./primitives.tsx";
@@ -53,6 +53,7 @@ export function SelectionSummary({ totals, count, canDryRun, dryRunBlocker, busy
       </ul> : null}
       <p className="text-[11px] text-muted-foreground">Kinds are never added together. Estimates come from the scan; the dry run states each operation exactly.</p>
     </>}
+    {totals.forced > 0 ? <p className="text-xs text-destructive-text">{totals.forced} forced removal{totals.forced === 1 ? "" : "s"}, not included in these estimates.</p> : null}
     {totals.risky > 0 ? <Tag tone="critical">{totals.risky} risky</Tag> : null}
     {totals.overLimit ? <Banner tone="warning" title={`At most ${limits.maxSelections} selections per dry run`} /> : null}
     {error ? <Banner tone="critical" title="Dry run failed">{error}</Banner> : null}
@@ -104,6 +105,7 @@ export function PlanReview({ view, report, machineId, machine, busy, error, onAp
       <Stat label="Up to" value={formatBytes(view.totals.sum.upToBytes)} hint="The tool decides what it removes" />
       <Stat label="Unknown gain" value={view.totals.sum.unknownCount} hint="operations" />
     </div>
+    {view.totals.forced > 0 ? <p className="text-xs text-destructive-text">{view.totals.forced} forced removal{view.totals.forced === 1 ? " is" : "s are"} not included in these totals.</p> : null}
     {view.totals.covered > 0 || view.totals.contested > 0 ? <p className="text-xs text-muted-foreground">
       {view.totals.covered > 0 ? `${view.totals.covered} operation${view.totals.covered === 1 ? " works" : "s work"} inside another one's paths and ${view.totals.covered === 1 ? "is" : "are"} counted once. ` : ""}
       {view.totals.contested > 0 ? `${view.totals.contested} share${view.totals.contested === 1 ? "s" : ""} some paths with another operation and ${view.totals.contested === 1 ? "is" : "are"} counted as unknown.` : ""}
@@ -134,6 +136,7 @@ function OperationCard({ index, operation, item }: { index: number; operation: O
   return <li className="space-y-3 rounded-lg border border-border p-3 @min-[40rem]:p-4">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div className="min-w-0 space-y-0.5">
+        {isForceAction(operation.actionId) ? <Tag tone="critical">Forced · overrides a block</Tag> : null}
         {isRiskyAction(operation.actionId) ? <Tag tone="critical">Risky · unverified release</Tag> : null}
         <p className="text-sm font-medium text-foreground"><span className="mr-2 font-mono text-muted-foreground">{String(index).padStart(2, "0")}</span>{operation.title}</p>
         {item && !operation.title.includes(item.label) ? <p className="text-xs text-muted-foreground">{item.label}</p> : null}
@@ -190,7 +193,7 @@ function RefusalList({ title, refusals, items, tone = "neutral" }: { title: stri
     <ul className="divide-y divide-border rounded-lg border border-border">
       {refusals.map(refusal => <li key={`${refusal.itemId}#${refusal.actionId}`} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-3 py-2 text-xs">
         <span className="font-medium text-foreground">{items.get(refusal.itemId)?.label ?? refusal.itemId}</span>
-        {isRiskyAction(refusal.actionId) ? <Tag tone="critical">Risky</Tag> : null}
+        {isRiskyAction(refusal.actionId) || isForceAction(refusal.actionId) ? <Tag tone="critical">Risky</Tag> : null}
         <Tag tone={refusal.status === "preview-only" ? "info" : "warning"}>{refusal.status}</Tag>
         <span className="basis-full whitespace-pre-wrap text-muted-foreground">{refusal.reason}</span>
       </li>)}

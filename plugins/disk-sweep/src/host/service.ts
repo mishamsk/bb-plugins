@@ -17,10 +17,11 @@ import {
 } from "../shared/model.ts";
 import { limits, type ResolvedMachine } from "../shared/settings.ts";
 import type { HostContext, HostSource, Runner } from "../shared/source.ts";
+import { readDocker } from "./docker.ts";
 import { tail } from "./exec.ts";
 import { dustChildren, dustSize, dustTree, dyskVolume } from "./measure.ts";
 import { removeInside, snapshotEntries, within } from "./remove.ts";
-import { computeUncovered, listProcesses, sameVolume, trashItem, trashPath } from "./reports.ts";
+import { computeUncovered, listExecutables, listProcesses, sameVolume, trashItem, trashPath } from "./reports.ts";
 import { readSnapshots } from "./snapshots.ts";
 import { captureShellEnv, MachineTools, type ShellEnv } from "./tools.ts";
 
@@ -32,6 +33,8 @@ export type HostDeps = {
   platform: NodeJS.Platform;
   workerEnv: Readonly<Record<string, string | undefined>>;
   loginShell: string | null;
+  /** Temporary folders to look for leftover caches in. */
+  tempRoots?: readonly string[];
   now(): number;
 };
 
@@ -94,6 +97,8 @@ export class HostService {
       machine, platform: this.deps.platform, home: this.deps.home, tools, neutralCwd, signal,
       now: () => this.deps.now(), progress,
       isDisabled: feature => (machine.disabled as string[]).includes(feature),
+      tempRoots: this.deps.tempRoots ?? [], inventoried: { host: [], bb: [] },
+      executables: pids => listExecutables(this.deps.runner, pids, { platform: this.deps.platform, cwd: neutralCwd, env: { ...shell.env }, signal }),
       processes: () => listProcesses(this.deps.runner, { cwd: neutralCwd, env: { ...shell.env }, signal }),
       async size(paths) {
         const unique = [...new Set(paths)];
@@ -161,6 +166,7 @@ export class HostService {
       platform: this.deps.platform, mount: volume?.mount ?? null, dataDir: this.deps.dataDir, cwd: ctx.neutralCwd, env: { ...shell.env }, signal,
     });
 
+    ctx.inventoried.bb.push(...input.external.map(entry => entry.path));
     for (const source of this.deps.sources) {
       progress(`Inventory: ${source.id}`);
       const started = this.deps.now();
@@ -176,12 +182,16 @@ export class HostService {
           const item = await this.fill(parsed.data, ctx);
           if (item.paths.length === 1 && item.allocatedBytes !== null) session.seed(item.paths[0]!, item.allocatedBytes);
           items.push(item);
+          ctx.inventoried.host.push(...item.paths);
         }
         sources.push(inventory.status);
       } catch (error) {
         sources.push({ source: source.id, state: "error", message: errorText(error), durationMs: this.deps.now() - started });
       }
     }
+
+    progress("Reading Docker usage");
+    const docker = await readDocker(ctx).catch(() => { errors.push("Docker usage could not be read"); return null; });
 
     progress("Measuring bb folders");
     for (const entry of input.external) if (typeof entry.bytes === "number") session.seed(entry.path, entry.bytes);
@@ -191,7 +201,7 @@ export class HostService {
     let uncovered = null;
     if (volume) {
       progress("Looking for uncovered space");
-      const inventoriedPaths = await sameVolume([...items.flatMap(item => item.paths), ...input.external.map(entry => entry.path)], this.deps.home);
+      const inventoriedPaths = await sameVolume([...items.flatMap(item => item.paths), ...input.external.map(entry => entry.path), ...(docker?.physical ?? []).map(entry => entry.path)], this.deps.home);
       const sizes = await ctx.size(inventoriedPaths);
       const { tree, error } = await dustTree(tools, this.deps.home, { ...breakdown, timeoutMs: dustTimeoutMs });
       if (error) gaps.push({ path: this.deps.home, reason: error });
@@ -200,7 +210,7 @@ export class HostService {
         inventoried: inventoriedPaths.map(path => ({ path, bytes: sizes.get(path)?.bytes ?? null })),
       });
     }
-    return { ...base, snapshots, volume, uncovered, tools: [...statuses.values()], sources, items, external, errors };
+    return { ...base, snapshots, volume, uncovered, docker, tools: [...statuses.values()], sources, items, external, errors };
   }
 
   /** Re-read one item and derive its operation. `carry` supplies sizes from the report the selection came from. */

@@ -1,8 +1,9 @@
 /** Lead host reports: Trash, the process table and uncovered space. All read-only. */
-import { lstat, readdir, stat } from "node:fs/promises";
+import { lstat, readdir, readlink, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { SizeResult } from "../shared/contract.ts";
 import { itemId, type Item, type Uncovered } from "../shared/model.ts";
+import { outermost } from "../shared/overlap.ts";
 import type { ProcessInfo, Runner } from "../shared/source.ts";
 import type { DustNode } from "./measure.ts";
 import { within } from "./remove.ts";
@@ -62,12 +63,33 @@ export async function listProcesses(runner: Runner, options: { cwd: string; env:
   return parsePs(result.stdout);
 }
 
-/** Keep only outermost paths: a path inside another listed path is already counted by it. */
-export function outermost(paths: readonly string[]): string[] {
-  const sorted = [...new Set(paths)].sort((left, right) => left.length - right.length || (left < right ? -1 : 1));
-  const kept: string[] = [];
-  for (const path of sorted) if (!kept.some(parent => within(parent, path))) kept.push(path);
-  return kept;
+/** `lsof -Fpn` output: program files (`txt`) per process id. */
+export function parseLsof(stdout: string): Map<number, string[]> {
+  const files = new Map<number, string[]>();
+  let pid: number | null = null;
+  for (const line of stdout.split("\n")) {
+    if (/^p\d+$/.test(line)) pid = Number(line.slice(1));
+    else if (pid !== null && line.startsWith("n/")) files.set(pid, [...files.get(pid) ?? [], line.slice(1)]);
+  }
+  return files;
+}
+
+/** The program files given processes run. Processes that cannot be read are left out. */
+export async function listExecutables(runner: Runner, pids: readonly number[], options: { platform: NodeJS.Platform; cwd: string; env: Record<string, string>; signal: AbortSignal }): Promise<Map<number, string[]>> {
+  if (pids.length === 0) return new Map();
+  if (options.platform === "linux") {
+    const files = new Map<number, string[]>();
+    for (const pid of pids) {
+      const path = await readlink(`/proc/${pid}/exe`).catch(() => null);
+      if (path) files.set(pid, [path.replace(/ \(deleted\)$/, "")]);
+    }
+    return files;
+  }
+  if (options.platform !== "darwin") return new Map();
+  const { cwd, env, signal } = options;
+  // lsof exits 1 when any one process is gone or unreadable; what it printed for the others is still good.
+  const result = await runner(["/usr/sbin/lsof", "-nP", "-w", "-a", "-d", "txt", "-p", pids.join(","), "-Fpn"], { cwd, env, signal, timeoutMs: 15000, maxOutputBytes: 8 << 20 }).catch(() => null);
+  return result && !result.timedOut ? parseLsof(result.stdout) : new Map();
 }
 
 /** Outermost inventoried paths that live on the same filesystem as `home`. */

@@ -4,16 +4,19 @@ Manual disk review for one bb machine (persistent machines only). Pick a machine
 
 Fold sections or individual groups to keep their counts and controls in view. Select all eligible items across the inventory, within a section, or for one tool. Measured empty items are hidden. Unknown sizes and items with zero estimated gain stay visible.
 
-**Upgrading to 0.2.0** — Run a fresh scan before choosing actions. Saved reports retain the actions offered by the older version and may omit native mise prune or unverified VS Code releases.
+**Upgrading to 0.3.0** — Run a fresh scan before choosing actions. Saved reports keep the older rows and reasons, without developer artifacts, Docker usage, idle thread storage or Force remove.
 
 ## What it shows
 
+- **Available cleanup:** what Select all eligible would free, in total and per section. See [Available cleanup](#available-cleanup).
 - **Main volume:** capacity, used and available bytes of the filesystem holding your home folder, from dysk.
 - **Trash:** its size, report only. On macOS, reading it needs Full Disk Access for bb; without it the row says so.
 - **Local Time Machine snapshots (macOS):** how many snapshots macOS can purge, and the space only they hold. See [Snapshots](#snapshots).
 - **Caches:** npm, pnpm, uv, ccache, Go build cache, local Docker build cache, Homebrew and mise, each through the tool's own cleanup where one exists. Tools missing on the machine, or turned off in settings, are not shown.
-- **Old tool releases:** Codex, VS Code CLI and server, and Zed server releases. Unverified VS Code builds carry a risk warning.
-- **bb worktrees and thread storage:** with every linked thread and its archive state, and worktrees gt Worktrees kept for a manual decision.
+- **Old tool releases:** Codex, VS Code CLI and server, and Zed server releases. A release that cannot be removed says why in its row. Unverified VS Code builds carry a risk warning.
+- **bb worktrees and thread storage:** with every linked thread and its archive state, and worktrees gt Worktrees kept for a manual decision. Worktrees with an open thread are hidden behind a count you can expand. Thread storage is listed largest first and can be narrowed to **Idle** (open threads bb reports as idle) or **Archived**.
+- **Developer artifacts and app caches (report only):** virtual environments, node_modules, build output and leftover uv and Go caches found in your home, temporary and bb folders, plus known caches of package managers and apps, each with its purpose. See [Developer artifacts](#developer-artifacts-and-app-caches).
+- **Docker or OrbStack (report only):** what a running local engine stores and what uses it. See [Docker](#docker-and-orbstack).
 - **Uncovered space:** used space no row accounts for, with the largest folders in your home folder that no row covers.
 
 ## How cleanup works
@@ -41,20 +44,21 @@ Each row shows the actions it offers; the dry run shows the exact command or cal
 | Docker build cache | `docker buildx prune --filter until=168h` on the local engine's default builder | Only for a running engine on a local socket. Images, containers and volumes stay. |
 | Homebrew | `brew cleanup` | The review lists the paths `brew cleanup --dry-run` reports with the same settings: old versions, old downloads, logs, staging, and folders whose old files it prunes. It also removes, without listing them, downloads no cached file refers to, stale lock files and similar leftovers. Auto-update and autoremove are off; offered only when Homebrew belongs to you and the preview uninstalls nothing. |
 | mise | `mise prune --yes` | Review up to 200 lines from `mise prune --dry-run`. At Apply, mise chooses unused versions again, including linked tools, with no filters. It may run uninstall hooks and forget stale config records. Only ordinary install folders count toward the estimate. |
-| Old releases | Removes the listed release folders | Codex, VS Code server and Zed server. Known current, newest and running releases stay protected. An unverified VS Code build marked **Risky** may still be needed. Select its checkbox individually and acknowledge the warning to remove it. |
+| Old releases | Removes the listed release folders | Codex, VS Code server and Zed server. Current, linked, newest and unrecognized releases stay protected. An older release that a running program uses, or may use, is blocked with the reason and offers **Force remove**: choose it on that row and tick its own warning. It is never selected in bulk and its size is in no total. An unverified VS Code build marked **Risky** may still be needed. Select its checkbox individually and acknowledge the warning to remove it. |
 | Worktrees | bb removes the environment, as `bb environment delete` does | bb runs the project's teardown hook and stops processes working inside it. The provider settles the branch: bb's built-in worktrees delete a branch bb created only when its commits are elsewhere; gt Worktrees deletes branches that are merged or match their remote, and keeps the rest as decisions. Blocked while another bb environment uses a folder inside it, or while the checkout is detached or on another branch than the one it was created for. A gt worktree created without a named branch is not offered: gt keeps that branch in its own records, so Disk Sweep cannot confirm it. A worktree whose removal failed offers Recover, which you choose by name. |
 | gt Worktrees decisions | The keep or delete choice gt Worktrees offers | Never selected in bulk. |
-| Thread storage | Storage & retention clears the thread, as `bb storage clear-thread` does | Archived and stopped threads only. Blocked while any bb environment uses a folder inside it. It stops processes working inside the folder. Saved files may be the only copy; a second tick is required. |
+| Thread storage | Storage & retention clears the thread, as `bb storage clear-thread` does | Archived threads, or open threads that are idle with nothing queued or running in the background. bb is asked again right before the clear, and a thread that started working is skipped. Threads without an environment are not offered. Blocked while any bb environment uses a folder inside it. It stops processes working inside the folder. Saved files may be the only copy; a second tick is required. |
 
-Select all and the archived shortcuts (worktrees, storage, both) pick only routine actions: never a risky action, Recover, a gt Worktrees decision, a worktree you created to keep, or a worktree no thread uses. Those you tick one by one.
+Select all and the archived shortcuts (worktrees, storage, both) pick only routine actions: never a risky action, Recover, a gt Worktrees decision, a worktree you created to keep, or a worktree no thread uses, Force remove, or the storage of an open thread. Those you tick one by one. The **Idle** view of Thread storage has its own Select all for idle threads.
 
 ## What a scan runs
 
 A scan is read-only for your data, but it does start programs on that machine:
 
 - **Your login shell**, once per scan, to read its environment. It runs your login files, as opening a terminal does.
-- **Read-only tool queries**, from a private empty folder: each tool's `--version`, `npm config get cache` (npm with logging and the update check off), `pnpm store path`, `uv cache dir`, `ccache --show-config`, `go env` (with `GOTOOLCHAIN=local`, so no toolchain download), `docker context inspect`, `docker buildx version` and `docker system df` (only for a local engine that is already running; it is never started), `brew --prefix`, `brew --cache` and `brew cleanup --dry-run` (without auto-update; skipped until Homebrew has its package data), `mise prune --dry-run` and `mise ls --prunable --json` (for sizing only).
-- **dust** over each measured folder and your home folder, **dysk** for the volume, and **ps** to see which tools are running.
+- **Read-only tool queries**, from a private empty folder: each tool's `--version`, `npm config get cache` (npm with logging and the update check off), `pnpm store path`, `uv cache dir`, `ccache --show-config`, `go env` (with `GOTOOLCHAIN=local`, so no toolchain download), `docker context inspect`, `docker buildx version`, `docker system df`, `docker system df -v` and `docker ps -a` (only for a local engine that is already running; it is never started), `brew --prefix`, `brew --cache` and `brew cleanup --dry-run` (without auto-update; skipped until Homebrew has its package data), `mise prune --dry-run` and `mise ls --prunable --json` (for sizing only).
+- **dust** over each measured folder and your home folder, **dysk** for the volume, and **ps** to see which tools are running. For a running Codex, VS Code or Zed server, **lsof** (macOS) or `/proc` (Linux) names its program file, to tell which release it uses.
+- **A bounded folder search** for developer artifacts, which lists folder names and opens only cache marker files.
 - **On macOS**, `diskutil apfs listSnapshots`, and the snapshot helper, which is compiled into the plugin's own data folder the first time.
 
 Tools keep their own state: for example, a query can refresh a tool's own metadata cache. Reading gt Worktrees' pending decisions lets gt drop decisions that have expired, as it does whenever they are listed.
@@ -63,6 +67,7 @@ Tools keep their own state: for example, a query can refresh a tool's own metada
 
 - Sizes come from dust and are allocated bytes on one filesystem. A dust configuration file in your home folder can change its output.
 - The uncovered breakdown covers your home folder, four levels deep, up to its 80 largest entries.
+- The search for developer artifacts stops after 60 seconds, 150,000 folders or 800 matches, goes 10 levels deep, and does not enter hidden folders or `Library` directly in your home folder except their known caches. The section says when it stopped early.
 - Tool caches set only in one project's configuration are not found.
 - Disk Sweep checks running releases and skips busy targets it detects. Native cache tools such as mise decide which entries to prune. Disk Sweep never asks for elevated privileges.
 - A size is shown only when every path was measured completely. A path that no longer exists measures 0; a folder that could not be read fully has no estimate, and the row says which path.
@@ -115,6 +120,28 @@ On macOS, local Time Machine snapshots hold space that disk tools count as used,
 - Their size is the space only those snapshots hold, read with the public `fs_snapshot_list` call. It is a lower bound: blocks shared between snapshots are not included. It is never added to free space.
 - Reading sizes uses a small helper that Disk Sweep compiles once on that machine, only if Xcode or its Command Line Tools are already installed. Without them, the count is shown and the size is unknown.
 - If the purgeable list cannot be read, no count or size is shown.
+
+## Available cleanup
+
+The estimate at the top adds up the rows Select all eligible picks, whatever is selected now. Nested folders count once.
+
+- "Up to" means part of it is an upper bound: the tool decides what it removes. The line below splits the two.
+- Listed apart and never added: rows without a size estimate or that partly overlap another row, storage of idle open threads, rows you decide one by one, releases that need Force remove, rows in use or protected, and report-only rows.
+
+## Developer artifacts and app caches
+
+Disk Sweep never deletes these. Clear them in the app, tool or project they belong to.
+
+- A folder another section measures is left out here. Folders inside bb worktrees or thread storage are listed in their own group and not counted again.
+- Generated folders are recognized by name or by a marker file, such as `pyvenv.cfg` or `CACHEDIR.TAG`. A folder merely called `target` is not enough.
+- App caches cover known cache folders of VS Code, Chrome, Spotify, Notion, Todoist, JetBrains and bb's browser. Shared VS Code extensions are listed too, although they are not a cache.
+
+## Docker and OrbStack
+
+- Images, containers, volumes and build cache show used and reclaimable space as Docker reports it. Open a list for names, sizes and what uses each entry.
+- The engine's disk on macOS is a separate figure. It holds everything inside the engine, including OrbStack machines, and is never added to the sizes above.
+- Commands, environment variables, labels, bind mounts and build steps are not kept, because they can hold secrets. The Compose project name is.
+- The only action is the existing build cache prune, under Tool caches. Disk Sweep never starts an engine and never removes images, containers or volumes. Turning `docker` off in settings hides both.
 
 ## Uncovered space
 

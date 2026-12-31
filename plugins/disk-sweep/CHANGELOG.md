@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- Scan again after upgrading to refresh the rows and reasons in older reports.
+- See the available cleanup at the top, in total and per section, apart from what is selected, blocked, report only or unknown.
+- List thread storage largest first, with All, Idle and Archived views. Storage of an idle open thread can be cleared from the Idle view or its own checkbox, after a warning about its saved files. bb is asked again right before each clear.
+- Say why an old release is blocked. A process that only mentions Codex or VS Code no longer blocks one. An older release in use offers **Force remove**, chosen one by one with its own confirmation.
+- Hide worktrees with open threads behind a count.
+- Report developer artifacts and app caches with their purpose, without actions.
+- Report images, containers, volumes and build cache of a running local Docker or OrbStack engine, apart from the engine's disk.
+
 ## 0.2.1
 
 - Keep **Back to selection** and **Back to scan** visible while scrolling on phones. Returning from results keeps the machine selected without starting a scan.

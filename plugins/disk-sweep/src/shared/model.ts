@@ -11,11 +11,12 @@ import { z } from "zod";
  * Where an item comes from. Each source has exactly one owner module:
  * - lead (host): `volume`, `trash`, `snapshots`, `uncovered`
  * - A (host, src/sources/caches, src/sources/versions): `caches`, `versions`
+ * - lead (host, src/sources/artifacts): `artifacts`, report only
  * - B (server, src/sources/bb): `worktrees`, `thread-storage`
  */
-export const sourceIdSchema = z.enum(["trash", "snapshots", "caches", "versions", "worktrees", "thread-storage"]);
+export const sourceIdSchema = z.enum(["trash", "snapshots", "caches", "versions", "artifacts", "worktrees", "thread-storage"]);
 export type SourceId = z.infer<typeof sourceIdSchema>;
-export const hostSourceIds = ["trash", "snapshots", "caches", "versions"] as const satisfies readonly SourceId[];
+export const hostSourceIds = ["trash", "snapshots", "caches", "versions", "artifacts"] as const satisfies readonly SourceId[];
 export const serverSourceIds = ["worktrees", "thread-storage"] as const satisfies readonly SourceId[];
 
 /** External executables the host may run. A tool not found on the machine is hidden from the page. */
@@ -85,6 +86,8 @@ export const itemSchema = z.object({
   detail: z.string().nullable(),
   /** Absolute paths on the machine this item covers. Measured once; counted as inventoried for uncovered space. */
   paths: z.array(z.string()),
+  /** Size of each of `paths`, largest first, for rows that group many folders. */
+  parts: z.array(z.object({ path: z.string(), bytes }).strict()).optional(),
   /** Allocated bytes of `paths` (dust, one filesystem). Null when not measured or unreadable. */
   allocatedBytes: bytes.nullable(),
   gain: estimateSchema,
@@ -156,6 +159,29 @@ export const uncoveredSchema = z.object({
 }).strict();
 export type Uncovered = z.infer<typeof uncoveredSchema>;
 
+/**
+ * What a running local Docker engine reports, read only. Engine sizes are rounded by Docker and
+ * logical: they live inside the engine's own disk. `physical` is what that disk takes on the
+ * machine; the two are never added. No commands, environment, labels or build steps are kept.
+ */
+export const dockerSchema = z.object({
+  engine: z.string(),
+  state: z.enum(["read", "partial", "unavailable"]),
+  message: z.string().nullable(),
+  summary: z.array(z.object({
+    type: z.enum(["images", "containers", "volumes", "build-cache"]),
+    count: z.number().int().nonnegative().nullable(), active: z.number().int().nonnegative().nullable(),
+    bytes: bytes.nullable(), reclaimableBytes: bytes.nullable(),
+  }).strict()),
+  images: z.array(z.object({ name: z.string(), id: z.string(), bytes: bytes.nullable(), uniqueBytes: bytes.nullable(), containers: z.array(z.string()) }).strict()),
+  /** `bytes`: the container's own writable layer, without its image. */
+  containers: z.array(z.object({ name: z.string(), image: z.string(), state: z.string(), bytes: bytes.nullable(), project: z.string().nullable() }).strict()),
+  volumes: z.array(z.object({ name: z.string(), bytes: bytes.nullable(), links: z.number().int().nonnegative().nullable(), containers: z.array(z.string()), project: z.string().nullable() }).strict()),
+  buildCache: z.array(z.object({ type: z.string(), count: z.number().int().nonnegative(), inUse: z.number().int().nonnegative(), bytes: bytes.nullable() }).strict()),
+  physical: z.array(z.object({ label: z.string(), path: z.string(), bytes: bytes.nullable(), error: z.string().nullable() }).strict()),
+}).strict();
+export type DockerUsage = z.infer<typeof dockerSchema>;
+
 export const shellInfoSchema = z.object({
   mode: z.enum(["login", "explicit", "none"]),
   path: z.string().nullable(),
@@ -173,6 +199,8 @@ export const reportSchema = z.object({
   volume: volumeSchema.nullable(),
   snapshots: snapshotsSchema,
   uncovered: uncoveredSchema.nullable(),
+  /** Null when the machine has no Docker; missing in reports from before 0.3.0. */
+  docker: dockerSchema.nullish(),
   tools: z.array(toolStatusSchema),
   sources: z.array(sourceStatusSchema),
   items: z.array(itemSchema),
@@ -330,6 +358,9 @@ export function fillGain(gain: Estimate, allocatedBytes: number | null): Estimat
   if (gain.bytes !== null || gain.kind === "unknown") return gain;
   return allocatedBytes === null ? { kind: "unknown", bytes: null } : { kind: gain.kind, bytes: allocatedBytes };
 }
+
+/** Removes a recognized old release despite a block. Chosen by name only, and left out of every total. */
+export const forceActionId = "force-remove";
 
 export const itemId = (source: SourceId, key: string) => `${source}:${key}`;
 export const operationId = (itemIdValue: string, actionId: string) => `${itemIdValue}#${actionId}`;

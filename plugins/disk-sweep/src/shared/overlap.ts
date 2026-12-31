@@ -8,6 +8,19 @@ export type Overlap = "none" | "covered" | "partial";
 
 export const within = (path: string, parent: string) => path === parent || path.startsWith(parent.endsWith("/") ? parent : `${parent}/`);
 
+/** Keep only outermost paths: a path inside another listed path is already counted by it. */
+export function outermost(paths: readonly string[]): string[] {
+  const kept: string[] = [];
+  let last: string | null = null;
+  // Sorted by path segment, everything inside a folder directly follows it.
+  for (const path of [...new Set(paths)].sort((left, right) => { const [a, b] = [left.replaceAll("/", "\0"), right.replaceAll("/", "\0")]; return a < b ? -1 : a > b ? 1 : 0; })) {
+    if (last !== null && within(path, last)) continue;
+    kept.push(path);
+    last = path;
+  }
+  return kept;
+}
+
 /**
  * How each entry's paths relate to the other entries. `covered`: every path sits inside another
  * entry's path (an identical path set counts once, for the earlier entry), so its bytes are already

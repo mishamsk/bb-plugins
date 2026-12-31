@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { threadStorageSource, worktreesSource } from "../src/sources/bb/index.ts";
-import { applyArchivedShortcut, archivedCounts, selectAll } from "../ui/logic.ts";
+import { applyArchivedShortcut, archivedCounts, selectAll, selectView } from "../ui/logic.ts";
 import type { Report } from "../src/shared/model.ts";
 import type { Item } from "../src/shared/model.ts";
 import { sealOperation } from "../src/shared/digest.ts";
@@ -64,11 +64,17 @@ function fakeBb(location: Location = ownFolder) {
   const pendingItems = [pending(), pending({ id: "pend-other", hostId: "host-elsewhere" })];
   const branches: Record<string, string | null> = { "/fixture/worktrees/gt-kept": "feature-gt" };
   const calls: { method: string; input: unknown }[] = [];
+  /** What the read right before a clear returns, when it differs from the thread list. */
+  const finalRead: Record<string, Record<string, unknown>> = {};
   const sdk = {
     threads: {
       async list(args: { archived: boolean; includeHidden: boolean; limit: number; offset: number }) {
         assert.equal(args.includeHidden, true);
         return threads.filter(row => (row.archivedAt !== null) === args.archived).slice(args.offset, args.offset + args.limit);
+      },
+      async get(args: { threadId: string }) {
+        const row = threads.find(entry => entry.id === args.threadId)!;
+        return { ...row, activeBackgroundAgentCount: 0, ...finalRead[args.threadId] };
       },
       async storageLocation(args: { threadId: string }) {
         calls.push({ method: "storageLocation", input: args.threadId });
@@ -109,7 +115,7 @@ function fakeBb(location: Location = ownFolder) {
       async worktreeBranch(path: string) { return branches[path] ?? null; },
     } as ServerContext["host"],
   });
-  return { ctx, calls, threads, environments, pendingItems, branches, gitTrees };
+  return { ctx, calls, threads, environments, pendingItems, branches, gitTrees, finalRead };
 }
 
 /** A second request context for another machine, sharing the same bb server. */
@@ -227,7 +233,6 @@ test("thread storage clears one archived thread through Storage & retention and 
   assert.deepEqual(archived.threads.map(link => [link.threadId, link.relation]), [["thr-a", "storage"]]);
   assert.equal(action(archived, "clear").disabledReason, null);
   assert.match(action(archived, "clear").extraConfirm!, /only copy/);
-  assert.match(byKey(items, "thr-live").disabledReason!, /not archived/);
   assert.deepEqual(byKey(items, "thr-unknown").actions, []);
   assert.match(byKey(items, "thr-noenv").disabledReason!, /no environment/);
   const noEnvironment = await threadStorageSource.plan(ctx, { item: byKey(items, "thr-noenv"), actionId: "clear" });
@@ -249,8 +254,44 @@ test("a storage clear re-reads bb before the call and skips a thread that came b
   const planned = await threadStorageSource.plan(ctx, { item: byKey((await threadStorageSource.inventory(ctx)).items, "thr-a"), actionId: "clear" });
   assert.ok(planned.ok);
   threads.find(row => row.id === "thr-a")!.archivedAt = null as never;
-  assert.match((await threadStorageSource.execute(ctx, sealOperation(planned.operation))).reason!, /not archived/);
+  assert.match((await threadStorageSource.execute(ctx, sealOperation(planned.operation))).reason!, /unarchived since/);
   assert.ok(!calls.some(call => call.method === "bb--storage-retention.clearThread"));
+});
+
+test("an idle open thread clears only through its own action, and never once it works again", async () => {
+  const { ctx, calls, threads, finalRead } = fakeBb();
+  const live = threads.find(row => row.id === "thr-live")!;
+  const scan = async () => (await threadStorageSource.inventory(ctx)).items;
+  const items = await scan();
+  const item = byKey(items, "thr-live");
+  assert.deepEqual(item.actions.map(offer => [offer.id, offer.disabledReason]), [["clear-idle", null]]);
+  assert.match(action(item, "clear-idle").extraConfirm!, /still open.*only copy/);
+  assert.deepEqual([...selectView(new Map(), items, "idle")], [["thread-storage:thr-live", "clear-idle"]]);
+  assert.ok(!(await threadStorageSource.plan(ctx, { item, actionId: "clear" })).ok, "the archived action never clears an open thread");
+  const planned = await threadStorageSource.plan(ctx, { item, actionId: "clear-idle" });
+  assert.ok(planned.ok);
+  const reviewed = sealOperation(planned.operation);
+
+  for (const [change, reason] of [
+    [{ status: "active" }, /still active/], [{ status: "pending" }, /state is pending|still pending/], [{ status: "error" }, /state is error/],
+    [{ queuedWork: "queued" }, /queued/], [{ activity: { activeBackgroundAgentCount: 0, activeBackgroundCommandCount: 1, activeWorkflowCount: 0 } }, /background work/],
+  ] as const) {
+    const before = { ...live };
+    Object.assign(live, change);
+    assert.match(byKey(await scan(), "thr-live").disabledReason!, reason);
+    assert.match((await threadStorageSource.execute(ctx, reviewed)).reason!, reason);
+    for (const key of Object.keys(change)) delete (live as Record<string, unknown>)[key];
+    Object.assign(live, before);
+  }
+  // Work that starts after the full read is caught by the read right before the call.
+  for (const change of [{ status: "active" }, { activeBackgroundAgentCount: 1 }, { archivedAt: 1000 }]) {
+    finalRead["thr-live"] = change;
+    assert.equal((await threadStorageSource.execute(ctx, reviewed)).status, "skipped");
+  }
+  assert.ok(!calls.some(call => call.method === "bb--storage-retention.clearThread"));
+  delete finalRead["thr-live"];
+  assert.equal((await threadStorageSource.execute(ctx, reviewed)).status, "done");
+  assert.deepEqual(calls.filter(call => call.method === "bb--storage-retention.clearThread").map(call => call.input), [{ threadId: "thr-live" }]);
 });
 
 test("thread storage refuses a clear that bb would aim at another machine or folder", async () => {

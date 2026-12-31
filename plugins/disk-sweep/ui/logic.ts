@@ -1,6 +1,6 @@
 // Owner: C. Pure page logic: selection, archived shortcuts, totals and formatting. No React, so
 // tests/ui.test.ts covers it directly.
-import { inInventory } from "../src/shared/model.ts";
+import { forceActionId, inInventory } from "../src/shared/model.ts";
 import type { ActionOffer, Estimate, Item, Machine, MachineState, Operation, Outcome, Report, ReviewedPlan, Run, Selection, SourceId, ThreadLink } from "../src/shared/model.ts";
 import { limits } from "../src/shared/settings.ts";
 
@@ -72,14 +72,15 @@ export type SectionId = Exclude<SourceId, "snapshots">;
 
 export const sectionOrder: readonly { id: SectionId; title: string; blurb: string }[] = [
   { id: "caches", title: "Tool caches", blurb: "Caches the tools on this machine report for themselves. Each action is the tool's own cleanup command or an exact list of paths." },
-  { id: "versions", title: "Old tool versions", blurb: "Older CLI and server releases. The current, newest and running releases stay." },
+  { id: "versions", title: "Old tool versions", blurb: "Older CLI and server releases. Current, linked and newest releases always stay. A row that is blocked says why; Force remove appears only on a recognized older release." },
   { id: "worktrees", title: "Worktrees", blurb: "bb worktrees with every linked thread, and worktrees gt Worktrees kept for a decision." },
-  { id: "thread-storage", title: "Thread storage", blurb: "Saved files of each thread. They may be the only copy; the conversation stays." },
+  { id: "thread-storage", title: "Thread storage", blurb: "Saved files of each thread. They may be the only copy; the conversation stays. Largest first." },
+  { id: "artifacts", title: "Developer artifacts and app caches", blurb: "What else takes space and what it is for. Report only: clear these in the app, tool or project they belong to." },
   { id: "trash", title: "Trash", blurb: "Files already in the Trash." },
 ];
 
 const groupLabels: Record<string, string> = {
-  npm: "npm", pnpm: "pnpm", uv: "uv", ccache: "ccache", go: "Go", docker: "Docker build cache", brew: "Homebrew", mise: "mise",
+  npm: "npm", pnpm: "pnpm", uv: "uv", ccache: "ccache", go: "Go", docker: "Docker build cache", artifact: "Project folders and leftover caches", "package-cache": "Package and tool downloads", "app-cache": "Apps", "bb-artifact": "Inside bb worktrees and thread storage (already counted there)", brew: "Homebrew", mise: "mise",
   codex: "Codex CLI", "vscode-server": "VS Code Server", zed: "Zed server",
   worktree: "Worktrees", "worktree-held": "Worktrees you keep", "gt-pending": "Waiting for a decision in gt Worktrees", "thread-storage": "Thread storage", trash: "Trash",
 };
@@ -94,11 +95,22 @@ export const isGtPending = (item: Item) => item.source === "worktrees" && item.g
 /** A worktree you created to keep (bb `heldBy: user`); only ever selected by its own checkbox. */
 export const isUserHeld = (item: Item) => item.source === "worktrees" && item.group === "worktree-held";
 
+/** Storage of a stopped thread that is still open: picked in the Idle view or by its own checkbox. */
+const idleActionId = "clear-idle";
+export const isIdleStorage = (item: Item) => item.source === "thread-storage" && item.actions.some(action => action.id === idleActionId);
+
+/** A worktree an open thread runs in or links. It cannot be removed, so the page hides it at first. */
+export const isLiveWorktree = (item: Item) => item.source === "worktrees" && !isGtPending(item) && item.threads.some(thread => !thread.archived);
+
+/** Rows that never offer an action, such as the Trash and developer artifacts. */
+export const isReportOnly = (item: Item) => item.actions.length === 0 && item.disabledReason === null;
+
 /**
- * Rows a bulk action never picks: pending gt decisions, worktrees you keep, and worktrees no thread
- * runs in or links (nothing shows whose work they hold). A checkbox can still select them.
+ * Rows a bulk action never picks: pending gt decisions, worktrees you keep, storage of open threads,
+ * and worktrees no thread runs in or links (nothing shows whose work they hold). A checkbox can
+ * still select them.
  */
-export const bulkExcluded = (item: Item) => isGtPending(item) || isUserHeld(item) || isRisky(item) || (item.source === "worktrees" && item.threads.length === 0);
+export const bulkExcluded = (item: Item) => isGtPending(item) || isUserHeld(item) || isRisky(item) || isIdleStorage(item) || (item.source === "worktrees" && item.threads.length === 0);
 
 /**
  * Actions on something Disk Sweep could not verify, such as an unknown VS Code build. A row's own
@@ -109,6 +121,11 @@ export const isRiskyAction = (actionId: string) => riskyActions.has(actionId);
 /** The row offers a risky action, so bulk selection leaves it out entirely. */
 export const isRisky = (item: Item) => item.actions.some(action => isRiskyAction(action.id));
 
+export const isForceAction = (actionId: string) => actionId === forceActionId;
+/** Why a release is blocked although it offers Force remove, or null. */
+export const forcedReason = (item: Item) => item.actions.some(action => isForceAction(action.id))
+  ? item.actions.find(action => action.disabledReason !== null)?.disabledReason ?? null : null;
+
 export type ItemGroup = { group: string; label: string; items: Item[] };
 export type Section = { id: SectionId; title: string; blurb: string; groups: ItemGroup[]; items: Item[] };
 
@@ -116,6 +133,7 @@ export type Section = { id: SectionId; title: string; blurb: string; groups: Ite
 export function sections(report: Report): Section[] {
   return sectionOrder.map(({ id, title, blurb }) => {
     const items = report.items.filter(item => item.source === id && inInventory(item));
+    if (id === "thread-storage") items.sort((left, right) => (right.allocatedBytes ?? -1) - (left.allocatedBytes ?? -1));
     const groups: ItemGroup[] = [];
     for (const item of items) {
       let entry = groups.find(group => group.group === item.group);
@@ -137,7 +155,7 @@ export const enabledActions = (item: Item): ActionOffer[] => inInventory(item) &
 export const isSelectable = (item: Item) => enabledActions(item).length > 0;
 
 /** Actions taken only when chosen by name, never by a checkbox default or a bulk shortcut. */
-export const explicitOnlyActions: ReadonlySet<string> = new Set(["recover"]);
+export const explicitOnlyActions: ReadonlySet<string> = new Set(["recover", forceActionId]);
 
 /** The action a checkbox or bulk shortcut picks: the first enabled apply action, else the first enabled preview; never an explicit-only one. */
 export function defaultAction(item: Item): ActionOffer | null {
@@ -169,10 +187,27 @@ export function chooseAction(selection: SelectionMap, item: Item, actionId: stri
 export const bulkAction = (item: Item) => bulkExcluded(item) ? null : defaultAction(item);
 
 /** Select every selectable item that is not selected yet, keeping chosen actions. */
-export function selectAll(selection: SelectionMap, items: readonly Item[]): Map<string, string> {
+export const selectAll = (selection: SelectionMap, items: readonly Item[]) => selectView(selection, items, "all");
+
+// ── Thread storage views ──────────────────────────────────────────────────────────────────────
+
+export type StorageView = "all" | "idle" | "archived";
+const ownerOf = (item: Item) => item.threads.find(thread => thread.relation === "storage");
+
+/** Idle: open threads bb reports as idle. Folders of working, failed or unknown threads are only in All. */
+export function inStorageView(item: Item, view: StorageView): boolean {
+  const owner = ownerOf(item);
+  return view === "all" || (owner !== undefined && (view === "archived" ? owner.archived : !owner.archived && owner.status === "idle"));
+}
+
+/** What selecting a whole view picks: idle threads only in the Idle view, otherwise what Select all picks. */
+export const viewAction = (item: Item, view: StorageView) => view !== "idle" ? bulkAction(item)
+  : inStorageView(item, "idle") ? enabledActions(item).find(action => action.id === idleActionId) ?? null : null;
+
+export function selectView(selection: SelectionMap, items: readonly Item[], view: StorageView): Map<string, string> {
   const next = new Map(selection);
   for (const item of items) {
-    const action = bulkAction(item);
+    const action = viewAction(item, view);
     if (action && !next.has(item.id)) next.set(item.id, action.id);
   }
   return next;
@@ -307,19 +342,22 @@ export type SelectionTotals = {
   contested: number;
   /** Selections with a risky action, such as removing an unverified release. */
   risky: number;
+  /** Forced removals: counted, but their bytes are in no total. */
+  forced: number;
   overLimit: boolean;
 };
 
 /** Estimated gains of the selection; kinds are never mixed and shared paths are counted once. */
 export function selectionTotals(report: Report | null, selection: SelectionMap): SelectionTotals {
-  const totals: SelectionTotals = { apply: emptySum(), preview: emptySum(), covered: 0, contested: 0, risky: 0, overLimit: false };
+  const totals: SelectionTotals = { apply: emptySum(), preview: emptySum(), covered: 0, contested: 0, risky: 0, forced: 0, overLimit: false };
   if (!report) return totals;
   const chosen = report.items.filter(item => inInventory(item) && selection.has(item.id));
   totals.overLimit = chosen.length > limits.maxSelections;
-  const overlap = overlaps(chosen);
+  const overlap = overlaps(chosen.filter(item => !isForceAction(selection.get(item.id)!)));
   for (const item of chosen) {
     const action = item.actions.find(offer => offer.id === selection.get(item.id));
     const sum = action?.mode === "preview" ? totals.preview : totals.apply;
+    if (action && isForceAction(action.id)) { totals.forced += 1; sum.count += 1; continue; }
     if (action && isRiskyAction(action.id)) totals.risky += 1;
     const state = overlap.get(item.id);
     if (state === "covered") { totals.covered += 1; sum.count += 1; continue; }
@@ -340,6 +378,61 @@ export function allocatedTotal(items: readonly Item[]): { bytes: number; unmeasu
     if (item.allocatedBytes === null) unmeasured += 1; else bytes += item.allocatedBytes;
   }
   return { bytes, unmeasured, contested };
+}
+
+export type Available = {
+  categories: { id: SectionId; title: string; sum: Sum }[];
+  total: Sum;
+  /** Routine rows that share only part of their paths with another row; their bytes are left out. */
+  overlapping: number;
+  /** Rows left out of the estimate, by reason. Bytes are allocated sizes, not gains. */
+  excluded: { key: "idle" | "individual" | "force" | "blocked" | "report"; count: number; bytes: number }[];
+};
+
+/**
+ * What the routine cleanups on this page could free: the rows Select all picks, whatever is
+ * selected now. Nested paths count once.
+ */
+export function availableCleanup(report: Report): Available {
+  const routine: Item[] = [];
+  const left: Record<Available["excluded"][number]["key"], Item[]> = { idle: [], individual: [], force: [], blocked: [], report: [] };
+  for (const item of report.items) {
+    if (!inInventory(item)) continue;
+    if (bulkAction(item)?.mode === "apply") routine.push(item);
+    else if (isReportOnly(item)) { if (item.group !== "bb-artifact") left.report.push(item); }
+    else if (forcedReason(item)) left.force.push(item);
+    else if (!isSelectable(item)) left.blocked.push(item);
+    else left[isIdleStorage(item) ? "idle" : "individual"].push(item);
+  }
+  const overlap = overlaps(routine);
+  const total = emptySum();
+  let overlapping = 0;
+  const categories = sectionOrder.map(({ id, title }) => {
+    const sum = emptySum();
+    for (const item of routine) {
+      if (item.source !== id) continue;
+      const state = overlap.get(item.id);
+      if (state === "covered") { sum.count += 1; total.count += 1; continue; }
+      if (state === "partial") overlapping += 1;
+      const gain: Estimate = state === "partial" ? { kind: "unknown", bytes: null } : item.gain;
+      addEstimate(sum, gain);
+      addEstimate(total, gain);
+    }
+    return { id, title, sum };
+  }).filter(category => category.sum.count > 0);
+  const excluded = (Object.keys(left) as (keyof typeof left)[]).map(key => ({ key, count: left[key].length, bytes: allocatedTotal(left[key]).bytes })).filter(entry => entry.count > 0);
+  return { categories, total, overlapping, excluded };
+}
+
+/** One number for a sum. With upper bounds in it, the whole number is an upper bound and says so. */
+export function headline(sum: Sum): { value: string; hint: string | null } {
+  const measured = sum.exactBytes + sum.aboutBytes;
+  if (sum.upToBytes > 0) return {
+    value: `Up to ${formatBytes(measured + sum.upToBytes)}`,
+    hint: `${formatBytes(measured)} estimated, plus at most ${formatBytes(sum.upToBytes)} where the tool decides what it removes`,
+  };
+  if (measured > 0) return { value: `${sum.aboutBytes > 0 ? "About " : ""}${formatBytes(measured)}`, hint: null };
+  return { value: sum.unknownCount > 0 ? "Unknown" : "0 B", hint: null };
 }
 
 // ── Scan, plan and run state ──────────────────────────────────────────────────────────────────
@@ -394,7 +487,8 @@ export function scanProblems(report: Report): { partial: boolean; sources: Repor
 }
 
 /** Reviewed gains counted like the selection: kinds apart, nested operations once, partial overlaps as unknown. */
-export function planTotals(operations: readonly Operation[]): { sum: Sum; covered: number; contested: number } {
+export function planTotals(all: readonly Operation[]): { sum: Sum; covered: number; contested: number; forced: number } {
+  const operations = all.filter(operation => !isForceAction(operation.actionId));
   const overlap = overlaps(operations.map(operation => ({ id: operation.id, paths: operation.measurePaths })));
   const sum = emptySum();
   let covered = 0, contested = 0;
@@ -404,7 +498,7 @@ export function planTotals(operations: readonly Operation[]): { sum: Sum; covere
     if (state === "partial") { contested += 1; addEstimate(sum, { kind: "unknown", bytes: null }); continue; }
     addEstimate(sum, operation.gain);
   }
-  return { sum, covered, contested };
+  return { sum, covered, contested, forced: all.length - operations.length };
 }
 
 export type PlanView = {

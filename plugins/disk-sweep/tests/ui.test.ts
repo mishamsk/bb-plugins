@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Item, MachineState, Report, ReviewedPlan, Run, ThreadLink } from "../src/shared/model.ts";
 import {
-  adoptPlanSelection, activeShortcut, applyArchivedShortcut, applyRequest, archivedCounts, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes,
+  adoptPlanSelection, activeShortcut, availableCleanup, headline, inStorageView, isLiveWorktree, planTotals, selectView, applyArchivedShortcut, applyRequest, archivedCounts, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes,
   clearItems, gainText, reconcileSelection, platformName, planView, runSummary, sections, selectAll, selectionTotals, stateForVisit, threadState, toggleItem,
 } from "../ui/logic.ts";
 
@@ -86,6 +86,52 @@ test("selection totals keep kinds apart and count shared paths once", () => {
   assert.deepEqual(totals.preview, { count: 1, exactBytes: 50, aboutBytes: 0, upToBytes: 0, unknownCount: 0 });
   assert.equal(totals.covered, 1);
   assert.equal(totals.contested, 1);
+});
+
+test("storage views count and select threads by state, largest first, and open threads only on purpose", () => {
+  const storage = (key: string, bytes: number, link: ThreadLink, actionId: string | null) => item("thread-storage", key, {
+    allocatedBytes: bytes, gain: { kind: "exact", bytes }, threads: [{ ...link, relation: "storage" }],
+    actions: [{ id: actionId ?? "clear-idle", label: "Clear", mode: "apply", extraConfirm: "Only copy", disabledReason: actionId ? null : "Working" }], disabledReason: actionId ? null : "Working",
+  });
+  const rows = [
+    storage("old", 10, thread("old", true), "clear"), storage("idle", 30, thread("idle", false), "clear-idle"),
+    storage("busy", 40, thread("busy", false, "active"), null), storage("odd", 20, thread("odd", false, null), null),
+  ];
+  const scan = report([...rows, item("caches", "npm")]);
+  const items = sections(scan).find(section => section.id === "thread-storage")!.items;
+  assert.deepEqual(items.map(row => row.key), ["busy", "idle", "odd", "old"]);
+  assert.deepEqual((["all", "idle", "archived"] as const).map(view => items.filter(row => inStorageView(row, view)).length), [4, 1, 1]);
+  const picked = (view: "all" | "idle" | "archived") => [...selectView(new Map(), items.filter(row => inStorageView(row, view)), view).values()];
+  assert.deepEqual([picked("all"), picked("idle"), picked("archived")], [["clear"], ["clear-idle"], ["clear"]]);
+  assert.equal(selectAll(new Map(), scan.items).has("thread-storage:idle"), false);
+  assert.equal(applyArchivedShortcut(new Map(), scan, "both").has("thread-storage:idle"), false);
+  assert.equal(toggleItem(new Map(), items[1]!, true).get("thread-storage:idle"), "clear-idle");
+});
+
+test("the available estimate covers routine cleanup only and says what it leaves out", () => {
+  const forced = item("versions", "blocked", { allocatedBytes: 500, actions: [
+    { id: "remove", label: "Remove", mode: "apply", extraConfirm: null, disabledReason: "In use" },
+    { id: "force-remove", label: "Force remove", mode: "apply", extraConfirm: "Breaks it", disabledReason: null },
+  ] });
+  const live = item("worktrees", "live", { threads: [thread("a", true), thread("b", false)], disabledReason: "Live thread" });
+  const scan = report([
+    item("caches", "npm"), item("caches", "npm-nested", { paths: ["/fixture/caches/npm/inner"] }),
+    item("caches", "uv", { gain: { kind: "upTo", bytes: 3000 } }), item("caches", "go", { gain: { kind: "unknown", bytes: null } }),
+    item("worktrees", "done", { threads: [thread("c", true)], gain: { kind: "about", bytes: 200 } }), item("worktrees", "held", { group: "worktree-held" }),
+    live, forced, item("artifacts", "venv", { actions: [], allocatedBytes: 9000 }), item("artifacts", "venv-bb", { group: "bb-artifact", actions: [] }),
+  ]);
+  const available = availableCleanup(scan);
+  assert.deepEqual(available.categories.map(({ id, sum }) => [id, sum.exactBytes, sum.aboutBytes, sum.upToBytes, sum.unknownCount]), [["caches", 1000, 0, 3000, 1], ["worktrees", 0, 200, 0, 0]]);
+  assert.equal(headline(available.total).value, `Up to ${formatBytes(4200)}`);
+  assert.deepEqual(available.excluded.map(entry => [entry.key, entry.count, entry.bytes]), [["individual", 1, 1000], ["force", 1, 500], ["blocked", 1, 1000], ["report", 1, 9000]]);
+  assert.deepEqual(scan.items.filter(isLiveWorktree).map(row => row.key), ["live"]);
+
+  const chosen = new Map([[forced.id, "force-remove"], ["caches:npm", "remove"]]);
+  const totals = selectionTotals(scan, chosen);
+  assert.equal(totals.forced, 1);
+  assert.equal(totals.apply.exactBytes, 1000);
+  const operation = { id: "x", itemId: forced.id, source: "versions" as const, actionId: "force-remove", title: "", effects: "", steps: [], gain: { kind: "exact" as const, bytes: 500 }, measurePaths: ["/fixture/x"], extraConfirm: "Breaks it", fingerprint: "f", digest: "d" };
+  assert.deepEqual([planTotals([operation]).sum.exactBytes, planTotals([operation]).forced], [0, 1]);
 });
 
 test("unverified releases require individual selection in every scope", () => {

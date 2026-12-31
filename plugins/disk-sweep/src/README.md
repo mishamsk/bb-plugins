@@ -9,10 +9,11 @@
 | `src/shared/contract.ts` | lead | `hostContract` (server → host worker), `uiContract` (page → server), `stateChannel` |
 | `src/shared/source.ts` | lead | `HostSource`, `ServerSource`, `HostContext`, `ServerContext`, `ToolEnv` |
 | `src/shared/digest.ts` | lead | Canonical operation digest |
-| `host.ts`, `src/host/` | lead | Shell environment, tool resolution, dust/dysk, Trash, snapshots, uncovered space, scan/plan/apply, step execution |
+| `host.ts`, `src/host/` | lead | Shell environment, tool resolution, dust/dysk, Trash, snapshots, uncovered space, Docker usage, scan/plan/apply, step execution |
 | `server.ts`, `src/server/` | lead | Machines, scan and apply jobs, the held plan, CLI |
 | `src/sources/caches/` | A | `cachesSource`: npm, pnpm, uv, ccache, Go, Docker build cache, brew, mise |
 | `src/sources/versions/` | A | `versionsSource`: old Codex, VS Code server, Zed server releases |
+| `src/sources/artifacts/` | lead | `artifactsSource`: developer artifacts and app caches, report only; the known folders and the bounded search |
 | `src/sources/bb/` | B | `worktreesSource`, `threadStorageSource`; gt Worktrees pending items |
 | `app.tsx`, `ui/` | C | The page, through `uiContract` only; selection, Select all and the archived shortcuts in `ui/logic.ts` |
 | `tests/fakes.ts` | lead | Fake tools, host and server contexts, fixture roots |
@@ -40,6 +41,9 @@ Each owner edits only their paths and adds their own `tests/<area>.test.ts`. Cha
 - Run tools only through `ctx.tools`: fixed argument lists, no shell, no caller input. Use `ctx.neutralCwd` as the working directory.
 - A tool that is missing or disabled (`ctx.isDisabled`) produces no items.
 - `plan` must be deterministic for unchanged state. Put identities, versions and link sets in `fingerprint`; never sizes that drift.
+- A row without actions and without `disabledReason` is report only. Host sources run in registry order, and `ctx.inventoried` holds the paths listed so far, so a later source can leave them out.
+- `forceActionId` marks an action that overrides a block. Offer it only next to the disabled ordinary action, with `extraConfirm`. It stays out of bulk selection and of every total.
+- Never treat a word in a command line as proof that a release runs. Use a path or `ctx.executables`, and block when neither can tell.
 - Busy checks use `ctx.processes()` and return a `busy` refusal. Never stop a process or elevate privileges.
 - `remove` steps list exact paths strictly inside `root`; lead removes them without following symlinks or crossing filesystems.
 - Estimates: `exact` when the action removes the measured bytes, `about` for a measured estimate, `upTo` when the tool decides the subset, `unknown` otherwise.

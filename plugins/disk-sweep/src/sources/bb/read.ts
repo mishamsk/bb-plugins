@@ -19,7 +19,7 @@ const pageSize = 200;
 const maxPages = 250;
 
 /** A thread that is starting, working, stopping or has a queued turn waiting. */
-export function busyStatus(thread: BbThread): string | null {
+export function busyStatus(thread: Pick<BbThread, "status" | "queuedWork">): string | null {
   if (thread.status === "pending" || thread.status === "starting" || thread.status === "active" || thread.status === "stopping") return thread.status;
   return thread.queuedWork === "waiting" ? "waiting to run a queued message" : null;
 }

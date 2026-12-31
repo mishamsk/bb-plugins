@@ -68,13 +68,13 @@ function absolute(path: string, what: string) {
   return path.replace(/\/+$/, "");
 }
 
-function parseJson<T>(text: string, what: string): T {
+export function parseJson<T>(text: string, what: string): T {
   try { return JSON.parse(text) as T; } catch { throw new ToolError(`${what} printed output this version of Disk Sweep cannot read`); }
 }
 
 /** A read-only discovery call through the machine's tool environment. Throws a `ToolError` on failure. */
-async function query(ctx: HostContext, tool: ToolId, args: readonly string[], env: Record<string, string> = {}) {
-  const result = await ctx.tools.run(tool, args, { cwd: ctx.neutralCwd, env, timeoutMs: 30_000, maxOutputBytes: 4 << 20 });
+export async function query(ctx: HostContext, tool: ToolId, args: readonly string[], env: Record<string, string> = {}, timeoutMs = 30_000) {
+  const result = await ctx.tools.run(tool, args, { cwd: ctx.neutralCwd, env, timeoutMs, maxOutputBytes: 4 << 20 });
   const call = [tool, ...args.filter(arg => !arg.includes("/"))].join(" ");
   if (result.timedOut) throw new ToolError(`${call} timed out`);
   if (result.exitCode !== 0) throw new ToolError(`${call} failed (exit ${result.exitCode ?? result.signal})`);
@@ -311,18 +311,26 @@ const go: Adapter = {
 type DockerContext = { Name?: string; Endpoints?: { docker?: { Host?: string } } };
 const dockerBuilds = new Set(["build", "buildx", "builder", "bake"]);
 
+/** The current Docker endpoint when it is a running local engine; anything else is `absent`. Starts nothing. */
+export async function localDocker(ctx: HostContext): Promise<{ host: string; name: string } | Absent> {
+  // Reads the CLI's context store only; does not contact or start an engine.
+  const contexts = parseJson<DockerContext[]>(await query(ctx, "docker", ["context", "inspect"]), "docker context inspect");
+  const current = contexts[0];
+  const host = current?.Endpoints?.docker?.Host ?? "";
+  if (!host.startsWith("unix:///")) return { absent: "The current Docker endpoint is not a local socket; its build cache is not offered" };
+  const socket = host.slice("unix://".length);
+  if (!(await stat(socket).catch(() => null))?.isSocket()) return { absent: `Docker is not running (no socket at ${socket})` };
+  // A Linux socket may be systemd-activated: connecting would start the daemon.
+  if (ctx.platform === "linux" && !invocations(await ctx.processes(), ["dockerd"]).length) return { absent: "Docker is not running (no dockerd process)" };
+  return { host, name: current?.Name ?? "current" };
+}
+
 const docker: Adapter = {
   tool: "docker",
   async discover(ctx, status) {
-    // Reads the CLI's context store only; does not contact or start an engine.
-    const contexts = parseJson<DockerContext[]>(await query(ctx, "docker", ["context", "inspect"]), "docker context inspect");
-    const current = contexts[0];
-    const host = current?.Endpoints?.docker?.Host ?? "";
-    if (!host.startsWith("unix:///")) return { absent: "The current Docker endpoint is not a local socket; its build cache is not offered" };
-    const socket = host.slice("unix://".length);
-    if (!(await stat(socket).catch(() => null))?.isSocket()) return { absent: `Docker is not running (no socket at ${socket})` };
-    // A Linux socket may be systemd-activated: connecting would start the daemon.
-    if (ctx.platform === "linux" && !invocations(await ctx.processes(), ["dockerd"]).length) return { absent: "Docker is not running (no dockerd process)" };
+    const local = await localDocker(ctx);
+    if ("absent" in local) return local;
+    const { host, name } = local;
     const client = await versionOf(ctx, "docker", ["--version"], /Docker version ([^,\s]+)/);
     // The buildx plugin answers from its own metadata, without the engine.
     const buildx = await versionOf(ctx, "docker", ["buildx", "version"], /v?(\d+\.\d+\.\d+)/);
@@ -334,7 +342,7 @@ const docker: Adapter = {
       label: "Docker build cache",
       detail: `${host}${build ? ` · ${build.Size} in the engine, ${build.Reclaimable} reclaimable at any age` : ""}`,
       paths: [],
-      provenance: [via(ctx, status, `${client}, buildx ${buildx}`, `docker context inspect (${current?.Name ?? "current"})`, host)],
+      provenance: [via(ctx, status, `${client}, buildx ${buildx}`, `docker context inspect (${name})`, host)],
       notes: ["Lives inside the Docker engine, not in a host folder this scan sizes."],
       gain: unknownGain,
       action: { id: "prune-7d", label: "Prune build cache unused for 7 days" },

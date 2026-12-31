@@ -2,7 +2,7 @@
  * Host worker entry (lead). Runs on the chosen machine: resolves the shell environment and tools,
  * sizes paths with dust, reads the volume with dysk, and runs reviewed steps after re-deriving them.
  */
-import { homedir, userInfo } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
 import { hostContract, hostSignals } from "./src/shared/contract.ts";
 import { spawnRunner } from "./src/host/exec.ts";
@@ -16,7 +16,7 @@ function serviceFor(dataDir: string) {
     try { loginShell = userInfo().shell || null; } catch { /* no passwd entry */ }
     service = new HostService({
       runner: spawnRunner, sources: hostSources, dataDir, home: homedir(), platform: process.platform,
-      workerEnv: process.env, loginShell, now: () => Date.now(),
+      workerEnv: process.env, loginShell, tempRoots: [tmpdir(), process.platform === "darwin" ? "/private/tmp" : "/tmp"], now: () => Date.now(),
     });
   }
   return service;

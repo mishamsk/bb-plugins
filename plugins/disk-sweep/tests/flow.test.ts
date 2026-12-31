@@ -462,6 +462,7 @@ test("bb worktrees and thread storage go through the server per machine, and a l
     },
     threads: {
       list: async ({ archived, limit, offset }: { archived: boolean; limit: number; offset: number }) => threads.filter(row => (row.archivedAt !== null) === archived).slice(offset, offset + limit),
+      get: async ({ threadId }: { threadId: string }) => threads.find(row => row.id === threadId),
       storageLocation: async ({ threadId }: { threadId: string }) => ({ hostId: "host-a", storageRootPath: join(storageRoot, threadId) }),
     },
     environments: {
