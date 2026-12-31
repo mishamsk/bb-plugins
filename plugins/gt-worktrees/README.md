@@ -5,7 +5,7 @@ Author: [mishamsk](https://github.com/mishamsk)
 Select **gt Worktree** when creating a BB thread. This provider invokes your gt
 CLI, so its normal configuration controls worktree placement and its
 post-create hook. Worktrees it creates also get BB's project setup and
-teardown. Optional controls let you choose a branch and starting revision.
+teardown, and the source checkout's `.worktreeinclude` files. Optional controls let you choose a branch and starting revision.
 The built-in Worktree provider remains separate.
 
 ```sh
@@ -178,10 +178,19 @@ restart loses track of a running teardown, BB keeps everything and marks the
 environment for recovery (`bb environment cleanup <id> --recover`) instead of
 asking the plugin. An attached worktree stays yours, and
 BB runs neither script in it. A configured gt `post_create` hook runs too,
-inside gt, before BB's setup. gt reports hook failures as warnings. The
-plugin does not copy `.worktreeinclude` files; that is a feature of the
-built-in Worktree provider. Merging remains an explicit operation through
-gt or Git.
+inside gt, before BB's setup. gt reports hook failures as warnings. Merging
+remains an explicit operation through gt or Git.
+
+## `.worktreeinclude`
+
+Like the built-in Worktree provider, the plugin copies the untracked or ignored
+files that match the source checkout's `.worktreeinclude` (gitignore syntax;
+the file itself may be untracked) into a worktree it creates, after gt and
+before BB's setup. That source checkout is the selected repository's when
+`repo` is set. It copies regular files only, skips symlinks, replaces nothing
+the worktree has and writes nothing outside it. Skipped files and errors are
+reported in the provisioning transcript and never fail the create. An attached
+worktree gets nothing.
 
 Requires BB 0.51+, SDK 0.6.216 and [gt](https://github.com/melonamin/gt) on the selected Linux/macOS machine.
 The provider resolves the branch and starting revision before it invokes gt.

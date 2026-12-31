@@ -2,7 +2,7 @@ Choose **gt Worktree** when starting a BB thread to give it a checkout managed b
 
 ## Worktree setup
 
-Choose a branch and starting revision or let BB suggest a branch and use the repository's default. Attach an existing worktree or let gt create one using your configured worktree directory and post-create hook. Worktrees the plugin creates also run your project's BB setup and teardown scripts.
+Choose a branch and starting revision or let BB suggest a branch and use the repository's default. Attach an existing worktree or let gt create one using your configured worktree directory and post-create hook. Worktrees the plugin creates also run your project's BB setup and teardown scripts and, like the built-in Worktree provider, get the source checkout's `.worktreeinclude` files.
 
 To work in another Git repository that the project lists as an extra folder on the same machine, enter that folder's ID as the repository. The thread then gets its own gt worktree of that repository. An ID that is blank, unknown, or points to something other than another repository's main checkout fails with a message instead of falling back to the project's checkout.
 

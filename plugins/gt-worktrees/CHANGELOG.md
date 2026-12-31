@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+Author: @mishamsk
+
+- Honor `.worktreeinclude` like the built-in Worktree provider: a worktree the plugin creates gets the untracked or ignored files that match the source checkout's `.worktreeinclude` (the selected repository's with `repo`), after gt and before BB's setup. Git does the gitignore-syntax matching. Only regular files are copied; symlinks, files the worktree already has and destinations outside it are skipped. Skips and errors are reported in the provisioning transcript and never fail the create. Attached worktrees get nothing.
+
 ## 0.3.0
 
 Author: @mishamsk

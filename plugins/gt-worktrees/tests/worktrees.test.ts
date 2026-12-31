@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile, mkdir, readFile, realpath, rename, symlink } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, mkdir, readFile, realpath, rename, symlink, lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createFakePluginHost, experimental_scanPublicSdkOnly } from "@get-bb/plugin-sdk/testing";
@@ -367,7 +367,8 @@ test("provider resolves the final branch, claims gt's worktree for BB setup and 
     assert.equal("ownsPath" in result && result.ownsPath, true);
     assert.deepEqual("resource" in result && result.resource, { version: 1, createdWorktree: true, createdBranch: true, branchOrigin: "created",
       branch: "bb/test", path: "/repo/.worktrees/topic", repoPath: "/repo", hostId: "host-test", threadId: "" });
-    assert.deepEqual(calls, ["locate", "branchName", "plan", "create", "setup"]);
+    // .worktreeinclude files are copied before setup; the fake host refuses the copy, which never fails the create.
+    assert.deepEqual(calls, ["locate", "branchName", "plan", "create", "copyIncluded", "setup"]);
     assert.deepEqual(inputs.find(call => call.method === "plan")?.input,
       { branch: "bb/test", baseBranch: "main", executable: "gt", requireExisting: false, sourcePath: "/repo" });
     // A claim BB refuses fails the create and keeps the launch record, so removal can still find what gt made.
@@ -796,6 +797,39 @@ test("repo selects an extra folder's repository for its own gt worktree; without
     // Locate has no project: two projects sharing this checkout make the folder ambiguous.
     state.extraProjects = 1;
     await assert.rejects(Promise.resolve(provider.locate!(locating({ repo: "fold_extra" }))), /Could not identify one project checkout/);
+  } finally { await dispose(); }
+});
+
+test(".worktreeinclude files reach a worktree bb created before setup, never an attached one or over existing files", async () => {
+  const { extra, host, fake, context, dispose } = await extraRepositorySetup();
+  try {
+    // Untracked include file, an ignored directory, an untracked file, a negated one and a symlink, all from the source checkout.
+    await writeFile(join(extra, ".git", "info", "exclude"), ".worktreeinclude\n.bb/\n");
+    await writeFile(join(extra, ".worktreeinclude"), "# local files\n.bb/\n*.local\n!skip.local\n");
+    await mkdir(join(extra, ".bb"));
+    await writeFile(join(extra, ".bb", "AGENTS.md"), "local memory\n");
+    await writeFile(join(extra, "keep.local"), "kept\n");
+    await writeFile(join(extra, "skip.local"), "negated\n");
+    await symlink(join(extra, "keep.local"), join(extra, "link.local"));
+    const logs: string[] = [];
+    let seenBySetup = "";
+    const made = created(await fake.provider.create({ ...context({ repo: "fold_extra" }), report: { step() {}, log: (text: string) => logs.push(text) },
+      setup: async (path: string) => { seenBySetup = await readFile(join(path, ".bb", "AGENTS.md"), "utf8"); } } as never));
+    assert.equal(seenBySetup, "local memory\n");
+    assert.equal(await readFile(join(made.path, "keep.local"), "utf8"), "kept\n");
+    for (const name of ["skip.local", "link.local"]) await assert.rejects(lstat(join(made.path, name)), { code: "ENOENT" });
+    assert.match(logs.join("\n"), /Skipped link\.local: symlink\nCopied 2 file\(s\) from \.worktreeinclude/);
+
+    // An attached worktree gets nothing.
+    await writeFile(join(extra, ".bb", "later.md"), "later\n");
+    const attached = created(await fake.provider.create(context({ repo: "fold_extra" }, "env_attach") as never));
+    assert.equal(attached.ownsPath, false);
+    await assert.rejects(lstat(join(made.path, ".bb", "later.md")), { code: "ENOENT" });
+    // A file the worktree already has is never replaced.
+    await writeFile(join(made.path, "keep.local"), "edited\n");
+    const again = await host.experimental_call("copyIncluded", { sourcePath: extra, path: made.path });
+    assert.equal(await readFile(join(made.path, "keep.local"), "utf8"), "edited\n");
+    assert.ok(again.messages.includes("Skipped keep.local: already exists in the worktree"), again.messages.join("\n"));
   } finally { await dispose(); }
 });
 

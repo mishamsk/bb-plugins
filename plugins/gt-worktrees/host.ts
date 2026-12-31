@@ -1,6 +1,6 @@
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
 import { hostContract, hostSignals } from "./contract.ts";
-import { run, inspectRepository, repositoryIdentity, locateWorktree, planWorktree, createWorktree, inspectWorktree, removeWorktree, branchState, deleteBranch, mergedBranches, githubPullRequest } from "./worktrees.ts";
+import { run, inspectRepository, repositoryIdentity, locateWorktree, planWorktree, createWorktree, copyIncluded, inspectWorktree, removeWorktree, branchState, deleteBranch, mergedBranches, githubPullRequest } from "./worktrees.ts";
 
 export default experimental_defineHostEntry({
   contract: hostContract, experimental_signals: hostSignals,
@@ -18,6 +18,7 @@ export default experimental_defineHostEntry({
     plan: (input, context) => planWorktree(input, context.signal),
     create: ({ plan, operationId }, context) => createWorktree(plan, context.signal,
       text => { void context.experimental_emitSignal("progress", { operationId, text }).catch(() => {}); }),
+    copyIncluded: (input, context) => copyIncluded(input, context.signal),
     inspectWorktree: (input, context) => inspectWorktree(input, context.signal),
     removeWorktree: (input, context) => removeWorktree(input, context.signal),
     branchState: (input, context) => branchState(input, context.signal),

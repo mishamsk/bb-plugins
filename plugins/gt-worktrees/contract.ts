@@ -100,6 +100,11 @@ export const hostContract = defineRpcContract({
       createdWorktree: z.boolean(), branchOrigin: branchOriginSchema,
     }).strict(),
   },
+  /** Copies `sourcePath`'s untracked files matching its `.worktreeinclude` into the worktree at `path`; transcript lines, never fails on content. */
+  copyIncluded: {
+    input: z.object({ sourcePath: z.string().min(1), path: z.string().min(1) }).strict(),
+    output: z.object({ messages: z.array(z.string()) }).strict(),
+  },
   inspectWorktree: {
     input: z.object({ repoPath: z.string().min(1), path: z.string().min(1) }).strict(),
     output: worktreeStateSchema,

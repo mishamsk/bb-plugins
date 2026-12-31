@@ -1,6 +1,8 @@
-import { spawn } from "node:child_process";
-import { realpath, lstat, stat } from "node:fs/promises";
-import { join, dirname, basename, isAbsolute, resolve, sep } from "node:path";
+import { spawn, execFile } from "node:child_process";
+import { constants } from "node:fs";
+import { realpath, lstat, stat, readFile, mkdir, copyFile } from "node:fs/promises";
+import { promisify } from "node:util";
+import { join, dirname, basename, isAbsolute, relative, resolve, sep } from "node:path";
 import type { Plan, RemoteState, WorktreeState, BranchState, PullRequestState } from "./contract.ts";
 import { branchOriginOf } from "./cleanup.ts";
 
@@ -234,6 +236,55 @@ export async function createWorktree(plan: Plan, signal?: AbortSignal, onOutput?
     createdWorktree: !current.existing,
     branchOrigin: branchOriginOf(current),
   };
+}
+
+const includeFile = ".worktreeinclude";
+const isInside = (root: string, path: string) => { const rel = relative(root, path); return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)); };
+const describe = (error: unknown) => error instanceof Error ? error.message.trim().slice(0, 300) : String(error);
+
+/**
+ * Copies the source checkout's untracked or ignored files matching its `.worktreeinclude` (gitignore syntax, matched by
+ * Git) into a new worktree, as bb's Worktree provider does: regular files only, never through or as a symlink, never over
+ * anything the worktree has, never outside it. Problems are reported, not thrown; returns the transcript lines.
+ */
+export async function copyIncluded(input: { sourcePath: string; path: string }, signal?: AbortSignal) {
+  const copied: string[] = [], skipped: string[] = [];
+  try {
+    const text = await readFile(join(input.sourcePath, includeFile), "utf8")
+      .catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return ""; throw error; });
+    if (!text.split(/\r?\n/).map(line => line.trim()).some(line => line && !line.startsWith("#"))) return { messages: [] };
+    // Only the include file's patterns apply, so every untracked file is a candidate, ignored or not; `run` keeps only the output's tail.
+    const { stdout } = await promisify(execFile)("git", ["ls-files", "--others", "--ignored", `--exclude-from=${includeFile}`, "-z"],
+      { cwd: input.sourcePath, maxBuffer: 256 * 1024 * 1024, ...(signal ? { signal } : {}) });
+    const root = await realpath(input.path);
+    for (const file of stdout.split("\0").filter(Boolean)) {
+      signal?.throwIfAborted();
+      const source = join(input.sourcePath, file), target = join(root, file);
+      try {
+        const info = await lstat(source);
+        if (!info.isFile()) { skipped.push(`${file}: ${info.isSymbolicLink() ? "symlink" : "not a regular file"}`); continue; }
+        if (await pathExists(target)) { skipped.push(`${file}: already exists in the worktree`); continue; }
+        // Check the nearest existing directory before creating any, so nothing is made through a link out of the worktree.
+        let existing = dirname(target);
+        while (!(await pathExists(existing))) existing = dirname(existing);
+        if (!isInside(root, await realpath(existing))) { skipped.push(`${file}: destination escapes the worktree`); continue; }
+        await mkdir(dirname(target), { recursive: true });
+        if (!isInside(root, await realpath(dirname(target)))) { skipped.push(`${file}: destination escapes the worktree`); continue; }
+        await copyFile(source, target, constants.COPYFILE_EXCL);
+        copied.push(file);
+      } catch (error) { if (signal?.aborted) throw error; skipped.push(`${file}: ${describe(error)}`); }
+    }
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return { messages: [`Skipped ${includeFile}: ${describe(error)}`] };
+  }
+  const limit = 20;
+  const list = (paths: string[]) => paths.slice(0, limit).join(", ") + (paths.length > limit ? `, and ${paths.length - limit} more` : "");
+  return { messages: [
+    ...skipped.slice(0, limit).map(entry => `Skipped ${entry}`),
+    ...skipped.length > limit ? [`Skipped ${skipped.length - limit} more file(s)`] : [],
+    `Copied ${copied.length} file(s) from ${includeFile}${copied.length ? `: ${list(copied)}` : ""}`,
+  ] };
 }
 
 async function worktreeEntries(repoPath: string, signal?: AbortSignal) {
