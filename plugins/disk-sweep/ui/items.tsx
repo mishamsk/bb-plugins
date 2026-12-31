@@ -6,8 +6,8 @@ import { Icon } from "../components/ui/icon.tsx";
 import { cn } from "../lib/utils.ts";
 import { isBranchDecision, type Item, type Report, type ThreadLink } from "../src/shared/model.ts";
 import {
-  activeShortcut, allocatedTotal, archivedCounts, blockedReason, enabledActions, estimateKindLabel, formatBytes, gainText,
-  defaultAction, forcedReason, inStorageView, isForceAction, isGtPending, isLiveWorktree, isReportOnly, isRisky, isRiskyAction, isUserHeld, relationLabel, sections, threadName, threadState, type ArchivedShortcut, type Overlap, type Section, type SelectionMap, type StorageView, splitNotes, viewAction,
+  activeShortcut, allocatedTotal, archivedCounts, blockedReason, enabledActions, estimateKindLabel, formatBytes,
+  defaultAction, forcedReason, inStorageView, isForceAction, isGtPending, isLiveWorktree, isReportOnly, isRisky, isRiskyAction, isUserHeld, relationLabel, rowGain, sections, threadName, threadState, type ArchivedShortcut, type Overlap, type Section, type SelectionMap, type StorageView, splitNotes, viewAction,
 } from "./logic.ts";
 import { Mono, Panel, Tag, useHelp } from "./primitives.tsx";
 
@@ -171,6 +171,7 @@ function ItemRow({ item, actionId, overlap, disabled, handlers }: {
   const branch = isBranchDecision(item);
   const risky = isRisky(item);
   const notes = splitNotes(item);
+  const gain = reportOnly ? null : rowGain(item, actionId);
   // An artifact's detail says what the folder is for, on every scan alike.
   const purpose = item.source === "artifacts" ? item.detail : null;
   const more = [...purpose ? [purpose] : [], ...notes.fixed, ...item.provenance];
@@ -203,10 +204,10 @@ function ItemRow({ item, actionId, overlap, disabled, handlers }: {
     </div>
     {branch ? null : <div id={`${id}-gain`} className="col-start-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs @min-[48rem]:col-start-3 @min-[48rem]:row-start-1 @min-[48rem]:flex-col @min-[48rem]:items-end">
       <span className="font-mono text-sm font-semibold tabular-nums text-foreground"><span className="sr-only">Allocated: </span>{item.allocatedBytes === null ? "Unmeasured" : formatBytes(item.allocatedBytes)}</span>
-      {reportOnly ? null : <span className="text-muted-foreground">
-        {gainText(item.gain)}
+      {gain ? <span className="text-muted-foreground">
+        {gain}
         {item.gain.kind !== "unknown" ? <span className="sr-only"> ({estimateKindLabel[item.gain.kind]})</span> : null}
-      </span>}
+      </span> : null}
     </div>}
   </li>;
 }

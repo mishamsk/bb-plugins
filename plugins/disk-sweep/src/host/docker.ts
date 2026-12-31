@@ -1,6 +1,6 @@
 /**
  * Read-only usage of a local Docker engine: `docker system df` and `docker ps`, against a local
- * socket that is already running. Nothing is started, pruned or inspected. Commands, environment,
+ * socket that is already running. Nothing is started or changed here; src/sources/images offers unused images. Commands, environment,
  * labels, bind mounts and build steps can hold secrets, so they are dropped here and never saved.
  */
 import { join } from "node:path";
@@ -51,11 +51,11 @@ export function parseDetails(verbose: string, ps: string): Pick<DockerUsage, "im
     project: mounts.find(entry => entry.name === text(row.Names))?.project ?? null,
   }));
   const images = list(data.Images).map(row => {
-    const id = shortId(text(row.ID));
+    const id = text(row.ID);
     const tagged = text(row.Repository) !== "" && text(row.Repository) !== "<none>";
     const name = tagged ? `${text(row.Repository)}${text(row.Tag) && text(row.Tag) !== "<none>" ? `:${text(row.Tag)}` : ""}` : "Untagged image";
-    const used = containers.filter(({ image }) => image !== "" && (tagged && (image === name || `${image}:latest` === name) || shortId(image) === id));
-    return { name, id, bytes: dockerBytes(row.Size), uniqueBytes: dockerBytes(row.UniqueSize), containers: used.map(entry => entry.name) };
+    const used = containers.filter(({ image }) => image !== "" && (tagged && (image === name || `${image}:latest` === name) || shortId(image) === shortId(id)));
+    return { name, id, links: count(row.Containers), bytes: dockerBytes(row.Size), uniqueBytes: dockerBytes(row.UniqueSize), containers: used.map(entry => entry.name) };
   });
   const volumes = list(data.Volumes).map(row => ({
     name: text(row.Name), bytes: dockerBytes(row.Size), links: count(row.Links), project: composeProject(text(row.Labels)),

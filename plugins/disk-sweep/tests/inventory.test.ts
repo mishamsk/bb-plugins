@@ -1,12 +1,16 @@
 // Report-only inventory: developer artifacts and Docker usage, from fictional folders and scripted tool output.
 import assert from "node:assert/strict";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseDetails, parseSummary, readDocker } from "../src/host/docker.ts";
+import { HostService } from "../src/host/service.ts";
+import { hostScanSchema } from "../src/shared/contract.ts";
 import { dockerSchema, itemSchema } from "../src/shared/model.ts";
 import { artifactsSource } from "../src/sources/artifacts/index.ts";
-import { fakeHostContext, fakeTools, fixtureRoot } from "./fakes.ts";
+import { imagesSource } from "../src/sources/images/index.ts";
+import { fakeHostContext, fakeTools, fixtureRoot, fixtureRunner, placeholderTool, testMachine } from "./fakes.ts";
 
 test("artifacts list generated folders and known caches once, with no action", async t => {
   const fixture = await fixtureRoot();
@@ -66,7 +70,7 @@ test("Docker usage keeps names, sizes and links, and drops commands, labels, mou
   ]);
   const details = parseDetails(line({
     Images: [
-      { ID: "sha256:aaaaaaaaaaaabbbb", Repository: "example/db", Tag: "16", Size: "2.3GB", UniqueSize: "2GB", Labels: "token=hidden" },
+      { ID: "sha256:aaaaaaaaaaaabbbb", Repository: "example/db", Tag: "16", Size: "2.3GB", UniqueSize: "2GB", Containers: "1", Labels: "token=hidden" },
       { ID: "sha256:ccccccccccccdddd", Repository: "<none>", Tag: "<none>", Size: "1.2GB", UniqueSize: "1.2GB" },
     ],
     Containers: [{ Names: "shop-db-1", Image: "example/db:16", State: "running", Size: "4.1kB (virtual 2.3GB)", Command: "serve --password hidden", Labels: "secret=hidden", Mounts: "/hidden/path" }],
@@ -75,6 +79,7 @@ test("Docker usage keeps names, sizes and links, and drops commands, labels, mou
   }), "shop-db-1\tshop\tshop_data,/hidden/path\n");
   assert.doesNotMatch(JSON.stringify(details), /hidden/);
   assert.deepEqual(details.images.map(image => [image.name, image.bytes, image.containers]), [["example/db:16", 2.3e9, ["shop-db-1"]], ["Untagged image", 1.2e9, []]]);
+  assert.deepEqual(details.images.map(image => [image.id, image.links]), [["sha256:aaaaaaaaaaaabbbb", 1], ["sha256:ccccccccccccdddd", null]]);
   assert.deepEqual(details.containers, [{ name: "shop-db-1", image: "example/db:16", state: "running", bytes: 4100, project: "shop" }]);
   assert.deepEqual(details.volumes.map(volume => [volume.name, volume.links, volume.containers, volume.project]), [["shop_data", 1, ["shop-db-1"], "shop"], ["spare", 0, [], null]]);
   assert.deepEqual(details.buildCache, [{ type: "regular", count: 2, inUse: 1, bytes: 2e9 }]);
@@ -88,4 +93,95 @@ test("Docker usage keeps names, sizes and links, and drops commands, labels, mou
   assert.match(usage.message!, /No local Docker engine is running/);
   assert.equal(usage.physical.find(disk => disk.label === "OrbStack")!.bytes, 7e9);
   assert.deepEqual(calls.map(call => call.args), [["context", "inspect"]]);
+});
+
+/** A synthetic engine that answers reads only. Any other command, a removal included, fails the test. */
+function readOnlyEngine(socket: string) {
+  const id = (digit: string) => `sha256:${digit.repeat(64)}`;
+  const state = {
+    engine: "engine-one", readable: true, host: `unix://${socket}`,
+    images: [
+      { id: id("a"), tags: ["example/db:16"], digests: ["example/db@sha256:1"] }, { id: id("b"), tags: [] as string[], digests: [] as string[] },
+      { id: id("c"), tags: ["example/web:1", "example/web:latest"], digests: [] }, { id: id("d"), tags: ["example/old:1"], digests: [] }, { id: id("e"), tags: ["example/api:latest"], digests: [] },
+    ],
+    containers: [{ id: "one", name: "shop-old-1", state: "exited", image: id("d"), imageName: id("d") }, { id: "two", name: "shop-api-1", state: "created", image: id("f"), imageName: "example/api" }],
+  };
+  const lines = (rows: unknown[]) => ({ stdout: rows.map(row => typeof row === "string" ? row : JSON.stringify(row)).join("\n") });
+  const answer = (args: readonly string[]) => {
+    if (args.join(" ") === "context inspect") return lines([[{ Name: "local", Endpoints: { docker: { Host: state.host } } }]]);
+    assert.deepEqual(args.slice(0, 2), ["--host", state.host], "every engine query names the local socket");
+    const call = args.slice(2).join(" ");
+    if (!state.readable && call.startsWith("container inspect")) return { exitCode: 1, stderr: "token=hidden" };
+    if (call.startsWith("info ")) return lines([state.engine]);
+    if (call === "image ls --quiet --no-trunc") return lines(state.images.filter(image => image.tags.length).flatMap(image => image.tags.map(() => image.id)));
+    if (call === "image ls --quiet --no-trunc --filter dangling=true") return lines(state.images.filter(image => !image.tags.length).map(image => image.id));
+    if (call.startsWith("image inspect ")) {
+      const found = args.filter(arg => arg.startsWith("sha256:")).map(wanted => state.images.find(image => image.id === wanted));
+      return found.every(image => image) ? lines(found.map(image => [image!.id, image!.tags, image!.digests])) : { exitCode: 1 };
+    }
+    if (call.startsWith("ps --all --no-trunc ")) return lines(state.containers.map(entry => [entry.id, entry.name, entry.state, entry.imageName]));
+    if (call.startsWith("container inspect ")) return lines(state.containers.map(entry => [entry.id, entry.image]));
+    return undefined;
+  };
+  return { state, answer, id };
+}
+
+test("an unused Docker image is planned by its full ID, and any doubt or change refuses it", async t => {
+  const { root: raw, cleanup } = await fixtureRoot("ds-");
+  t.after(cleanup);
+  const root = await realpath(raw);
+  const socket = join(root, "d.sock");
+  const server = createServer();
+  try {
+    await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socket, resolve); });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EPERM") return t.skip("cannot create a Unix socket here");
+    throw error;
+  }
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const [docker, dust, dysk] = await Promise.all(["docker", "dust", "dysk"].map(name => placeholderTool(join(root, "tools"), name)));
+  const { state, answer, id } = readOnlyEngine(socket);
+  const { runner, calls } = fixtureRunner({
+    other: argv => argv[0] === "/usr/bin/osascript" ? { stdout: "[1000,200,280]" } : argv[0] === docker ? answer(argv.slice(1)) : undefined,
+  });
+  await mkdir(join(root, "home"));
+  const service = new HostService({
+    runner, sources: [imagesSource], dataDir: join(root, "data"), home: join(root, "home"), platform: "darwin",
+    workerEnv: { PATH: "" }, loginShell: null, now: () => 0,
+  });
+  const machine = { ...testMachine, binaries: { docker: [docker!], dust: [dust!], dysk: [dysk!] } };
+  const { signal } = new AbortController();
+  const scan = hostScanSchema.parse(await service.scan({ scanId: "s", machine, external: [] }, signal, () => {}));
+  assert.equal(scan.extraCapacity?.bytes, 80);
+  assert.deepEqual(scan.items.map(item => [item.label, item.disabledReason]), [
+    ["example/db:16", null], ["example/web:1", "Has more than one name: example/web:1, example/web:latest"],
+    ["example/old:1", "Used by container shop-old-1 (exited)"], ["example/api:latest", "Used by container shop-api-1 (created)"], ["Untagged image bbbbbbbbbbbb", null],
+  ]);
+  const [database, , old] = scan.items;
+  const review = async (item = database!) => service.plan({ machine, selections: [{ item, actionId: "remove-image" }] }, signal);
+  const { operations: [operation] } = await review();
+  assert.ok(operation?.steps[0]?.type === "command" && operation.extraConfirm);
+  assert.deepEqual(operation.steps.map(step => step.type === "command" && step.command.argv), [[docker, "--host", state.host, "image", "rm", "--no-prune", id("a")]]);
+  assert.deepEqual(operation.gain, { kind: "unknown", bytes: null });
+  assert.match((await review(old)).refused[0]!.reason, /Used by container shop-old-1/);
+
+  // Each change after the review stops Apply before the command: a removal would fail the synthetic engine.
+  const original = structuredClone(state);
+  const drifts: [string, () => void, RegExp][] = [
+    ["a stopped container", () => { state.containers.push({ id: "three", name: "late-1", state: "exited", image: id("a"), imageName: "renamed" }); }, /Used by container late-1/],
+    ["a moved tag", () => { state.images[0]!.tags = []; }, /names or the Docker engine changed/],
+    ["another engine", () => { state.engine = "engine-two"; }, /names or the Docker engine changed/],
+    ["an unreadable container", () => { state.readable = false; }, /Docker did not return the image of every container/],
+    ["a removed image", () => { state.images.shift(); }, /may be gone/],
+    ["a remote endpoint", () => { state.host = "ssh://someone@builder.example"; }, /No local Docker engine/],
+  ];
+  for (const [name, change, reason] of drifts) {
+    change();
+    const outcome = await service.apply({ machine, operation }, signal);
+    assert.equal(outcome.status, "skipped", name);
+    assert.match(outcome.reason!, reason, name);
+    assert.doesNotMatch(outcome.reason!, /hidden/);
+    Object.assign(state, structuredClone(original));
+  }
+  assert.ok(!calls.some(argv => argv.includes("rm") || argv.includes("prune") || argv.includes("--force")));
 });

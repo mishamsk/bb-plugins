@@ -11,12 +11,13 @@ import { z } from "zod";
  * Where an item comes from. Each source has exactly one owner module:
  * - lead (host): `volume`, `trash`, `snapshots`, `uncovered`
  * - A (host, src/sources/caches, src/sources/versions): `caches`, `versions`
+ * - lead (host, src/sources/images): `docker-images`, shown in the Docker panel, removed one by one
  * - lead (host, src/sources/artifacts): `artifacts`, report only
  * - B (server, src/sources/bb): `worktrees`, `thread-storage`
  */
-export const sourceIdSchema = z.enum(["trash", "snapshots", "caches", "versions", "artifacts", "worktrees", "thread-storage"]);
+export const sourceIdSchema = z.enum(["trash", "snapshots", "caches", "versions", "docker-images", "artifacts", "worktrees", "thread-storage"]);
 export type SourceId = z.infer<typeof sourceIdSchema>;
-export const hostSourceIds = ["trash", "snapshots", "caches", "versions", "artifacts"] as const satisfies readonly SourceId[];
+export const hostSourceIds = ["trash", "snapshots", "caches", "versions", "docker-images", "artifacts"] as const satisfies readonly SourceId[];
 export const serverSourceIds = ["worktrees", "thread-storage"] as const satisfies readonly SourceId[];
 
 /** External executables the host may run. A tool not found on the machine is hidden from the page. */
@@ -147,6 +148,17 @@ export const snapshotsSchema = z.object({
 }).strict();
 export type Snapshots = z.infer<typeof snapshotsSchema>;
 
+/**
+ * Extra space macOS may free on demand (src/host/capacity.ts). An estimate that can cover the same
+ * space as the snapshots: never added to them, to free space or to cleanup totals.
+ */
+export const extraCapacitySchema = z.object({
+  state: z.enum(["read", "unavailable", "not-applicable"]),
+  bytes: bytes.nullable(),
+  message: z.string().nullable(),
+}).strict();
+export type ExtraCapacity = z.infer<typeof extraCapacitySchema>;
+
 /** used − distinct inventoried bytes on the main volume, and its largest outside paths. */
 export const uncoveredSchema = z.object({
   usedBytes: bytes,
@@ -173,7 +185,8 @@ export const dockerSchema = z.object({
     count: z.number().int().nonnegative().nullable(), active: z.number().int().nonnegative().nullable(),
     bytes: bytes.nullable(), reclaimableBytes: bytes.nullable(),
   }).strict()),
-  images: z.array(z.object({ name: z.string(), id: z.string(), bytes: bytes.nullable(), uniqueBytes: bytes.nullable(), containers: z.array(z.string()) }).strict()),
+  /** `id`: the full image ID, shortened in reports from before 0.4.0. `links`: containers Docker counts for it. */
+  images: z.array(z.object({ name: z.string(), id: z.string(), links: z.number().int().nonnegative().nullish(), bytes: bytes.nullable(), uniqueBytes: bytes.nullable(), containers: z.array(z.string()) }).strict()),
   /** `bytes`: the container's own writable layer, without its image. */
   containers: z.array(z.object({ name: z.string(), image: z.string(), state: z.string(), bytes: bytes.nullable(), project: z.string().nullable() }).strict()),
   volumes: z.array(z.object({ name: z.string(), bytes: bytes.nullable(), links: z.number().int().nonnegative().nullable(), containers: z.array(z.string()), project: z.string().nullable() }).strict()),
@@ -198,6 +211,8 @@ export const reportSchema = z.object({
   shell: shellInfoSchema,
   volume: volumeSchema.nullable(),
   snapshots: snapshotsSchema,
+  /** Missing in reports from before 0.4.0. */
+  extraCapacity: extraCapacitySchema.nullish(),
   uncovered: uncoveredSchema.nullable(),
   /** Null when the machine has no Docker; missing in reports from before 0.3.0. */
   docker: dockerSchema.nullish(),
@@ -361,6 +376,8 @@ export function fillGain(gain: Estimate, allocatedBytes: number | null): Estimat
 
 /** Removes a recognized old release despite a block. Chosen by name only, and left out of every total. */
 export const forceActionId = "force-remove";
+/** Removes one unused Docker image. Chosen by its own checkbox only, and left out of the available estimate. */
+export const removeImageActionId = "remove-image";
 
 export const itemId = (source: SourceId, key: string) => `${source}:${key}`;
 export const operationId = (itemIdValue: string, actionId: string) => `${itemIdValue}#${actionId}`;

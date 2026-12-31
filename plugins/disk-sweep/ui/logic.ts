@@ -1,6 +1,6 @@
 // Owner: C. Pure page logic: selection, archived shortcuts, totals and formatting. No React, so
 // tests/ui.test.ts covers it directly.
-import { forceActionId, inInventory } from "../src/shared/model.ts";
+import { forceActionId, inInventory, removeImageActionId } from "../src/shared/model.ts";
 import type { ActionOffer, Estimate, Item, Machine, MachineState, Operation, Outcome, Report, ReviewedPlan, Run, Selection, SourceId, ThreadLink } from "../src/shared/model.ts";
 import { limits } from "../src/shared/settings.ts";
 
@@ -68,7 +68,8 @@ export function ago(at: number, now: number): string {
 
 // ── Sections and groups ───────────────────────────────────────────────────────────────────────
 
-export type SectionId = Exclude<SourceId, "snapshots">;
+/** Docker images are chosen in the Docker panel, not in a section. */
+export type SectionId = Exclude<SourceId, "snapshots" | "docker-images">;
 
 export const sectionOrder: readonly { id: SectionId; title: string; blurb: string }[] = [
   { id: "caches", title: "Tool caches", blurb: "Caches the tools on this machine report for themselves. Each action is the tool's own cleanup command or an exact list of paths." },
@@ -80,7 +81,7 @@ export const sectionOrder: readonly { id: SectionId; title: string; blurb: strin
 ];
 
 const groupLabels: Record<string, string> = {
-  npm: "npm", pnpm: "pnpm", uv: "uv", ccache: "ccache", go: "Go", docker: "Docker build cache", artifact: "Project folders and leftover caches", "package-cache": "Package and tool downloads", "app-cache": "Apps", "bb-artifact": "Inside bb worktrees and thread storage (already counted there)", brew: "Homebrew", mise: "mise",
+  npm: "npm", pnpm: "pnpm", uv: "uv", ccache: "ccache", go: "Go", docker: "Docker build cache", "docker-images": "Docker images", artifact: "Project folders and leftover caches", "package-cache": "Package and tool downloads", "app-cache": "Apps", "bb-artifact": "Inside bb worktrees and thread storage (already counted there)", brew: "Homebrew", mise: "mise",
   codex: "Codex CLI", "vscode-server": "VS Code Server", zed: "Zed server",
   worktree: "Worktrees", "worktree-held": "Worktrees you keep", "gt-pending": "Waiting for a decision in gt Worktrees", "thread-storage": "Thread storage", trash: "Trash",
 };
@@ -113,10 +114,10 @@ export const isReportOnly = (item: Item) => item.actions.length === 0 && item.di
 export const bulkExcluded = (item: Item) => isGtPending(item) || isUserHeld(item) || isRisky(item) || isIdleStorage(item) || (item.source === "worktrees" && item.threads.length === 0);
 
 /**
- * Actions on something Disk Sweep could not verify, such as an unknown VS Code build. A row's own
- * checkbox can pick one; Select all and the archived shortcuts never do, at any level.
+ * Actions that may take something you still need: an unknown VS Code build, or a Docker image that
+ * may have no other copy. A row's own checkbox can pick one; Select all and the archived shortcuts never do, at any level.
  */
-export const riskyActions: ReadonlySet<string> = new Set(["remove-unverified"]);
+export const riskyActions: ReadonlySet<string> = new Set(["remove-unverified", removeImageActionId]);
 export const isRiskyAction = (actionId: string) => riskyActions.has(actionId);
 /** The row offers a risky action, so bulk selection leaves it out entirely. */
 export const isRisky = (item: Item) => item.actions.some(action => isRiskyAction(action.id));
@@ -132,6 +133,10 @@ export const isForceAction = (actionId: string) => actionId === forceActionId;
 /** Why a release is blocked although it offers Force remove, or null. */
 export const forcedReason = (item: Item) => item.actions.some(action => isForceAction(action.id))
   ? item.actions.find(action => action.disabledReason !== null)?.disabledReason ?? null : null;
+
+/** What a row's action gives back, or null for a release that is kept or needs Force remove: nothing is freed there. */
+export const rowGain = (item: Item, actionId: string | null): string | null =>
+  item.source === "versions" && (blockedReason(item) !== null || (forcedReason(item) !== null && actionId === null)) ? null : gainText(item.gain);
 
 export type ItemGroup = { group: string; label: string; items: Item[] };
 export type Section = { id: SectionId; title: string; blurb: string; groups: ItemGroup[]; items: Item[] };
@@ -404,7 +409,8 @@ export function availableCleanup(report: Report): Available {
   const routine: Item[] = [];
   const left: Record<Available["excluded"][number]["key"], Item[]> = { idle: [], individual: [], force: [], blocked: [], report: [] };
   for (const item of report.items) {
-    if (!inInventory(item)) continue;
+    // Docker images stay in the Docker panel: their sizes are inside the engine and no estimate is made.
+    if (!inInventory(item) || item.source === "docker-images") continue;
     if (bulkAction(item)?.mode === "apply") routine.push(item);
     else if (isReportOnly(item)) { if (item.group !== "bb-artifact") left.report.push(item); }
     else if (forcedReason(item)) left.force.push(item);
@@ -441,6 +447,23 @@ export function headline(sum: Sum): { value: string; hint: string | null } {
   if (measured > 0) return { value: `${sum.aboutBytes > 0 ? "About " : ""}${formatBytes(measured)}`, hint: null };
   return { value: sum.unknownCount > 0 ? "Unknown" : "0 B", hint: null };
 }
+
+// ── Docker images ─────────────────────────────────────────────────────────────────────────────
+
+type DockerImage = NonNullable<Report["docker"]>["images"][number];
+
+/** An image row: what uses it, and its item when it can be selected. Both reads must agree that nothing uses it. */
+export function imageRow(image: DockerImage, items: readonly Item[]): { item: Item | null; use: string } {
+  const item = items.find(entry => entry.source === "docker-images" && entry.detail === image.id) ?? null;
+  const links = image.links ?? 0;
+  if (image.containers.length > 0) return { item: null, use: `Used by ${image.containers.join(", ")}` };
+  if (item?.disabledReason) return { item: null, use: item.disabledReason };
+  if (links > 0) return { item: null, use: `Used by ${links} container${links === 1 ? "" : "s"}` };
+  return { item: item && isSelectable(item) ? item : null, use: "No container uses it" };
+}
+
+/** Docker's own size of an image without the parts other images share, for the row and the review. */
+export const imageSizeText = (image: DockerImage) => image.uniqueBytes === null ? null : `${formatBytes(image.uniqueBytes)} not shared with other images`;
 
 // ── Scan, plan and run state ──────────────────────────────────────────────────────────────────
 

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { lstat, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
+import { parseCapacity, readExtraCapacity } from "../src/host/capacity.ts";
 import { dustChildren, dustSize, parseDustJson, parseDyskVolume } from "../src/host/measure.ts";
 import { readWorktreeBranch } from "../src/host/service.ts";
 import { removeInside } from "../src/host/remove.ts";
@@ -134,6 +135,19 @@ test("snapshot totals cover only purgeable local Time Machine snapshots and stay
   assert.deepEqual([read.state, read.count, read.privateBytes], ["read", 1, 8192]);
   assert.ok(calls.some(argv => argv[0] === "/usr/bin/cc"));
   assert.deepEqual(await readSnapshots(answers(null, true), { ...base, platform: "linux" }), { state: "not-applicable", count: null, privateBytes: null, message: null });
+});
+
+test("extra capacity is a positive difference of one paired reading, else unavailable", async () => {
+  assert.deepEqual(parseCapacity("[1000,200,280]\n"), { state: "read", bytes: 80, message: null });
+  for (const output of ["[1000,200,200]", "[1000,200,0]", "[1000,200,1200]", "[1000,200,null]", "[null,null,null]", ""]) {
+    assert.deepEqual([parseCapacity(output).state, parseCapacity(output).bytes], ["unavailable", null], output);
+  }
+  const calls: string[][] = [];
+  const options = { platform: "darwin" as const, home: "/fake/home", cwd: "/fake/neutral", env: {}, signal: new AbortController().signal };
+  const read = await readExtraCapacity(async argv => { calls.push([...argv]); return ok("[1000,200,280]\n"); }, options);
+  assert.deepEqual([read.bytes, calls.length, calls[0]![0], calls[0]!.at(-1)], [80, 1, "/usr/bin/osascript", "/fake/home"]);
+  assert.equal((await readExtraCapacity(async () => { throw new Error("no program"); }, options)).state, "unavailable");
+  assert.equal((await readExtraCapacity(async () => { throw new Error("not run"); }, { ...options, platform: "linux" })).state, "not-applicable");
 });
 
 /** One packed fs_snapshot_list record: length, returned attributes, [error], name reference, [private size], name. */

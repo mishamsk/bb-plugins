@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Item, MachineState, Report, ReviewedPlan, Run, ThreadLink } from "../src/shared/model.ts";
 import {
-  adoptPlanSelection, activeShortcut, availableCleanup, headline, inStorageView, isLiveWorktree, planTotals, selectView, splitNotes, applyArchivedShortcut, applyRequest, archivedCounts, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes,
+  imageRow, rowGain, adoptPlanSelection, activeShortcut, availableCleanup, headline, inStorageView, isLiveWorktree, planTotals, selectView, splitNotes, applyArchivedShortcut, applyRequest, archivedCounts, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes,
   clearItems, gainText, reconcileSelection, platformName, planView, runSummary, sections, selectAll, selectionTotals, stateForVisit, threadState, toggleItem,
 } from "../ui/logic.ts";
 
@@ -155,6 +155,32 @@ test("unverified releases require individual selection in every scope", () => {
   const chosen = toggleItem(new Map(), risky, true);
   assert.equal(chosen.get(risky.id), "remove-unverified");
   assert.equal(selectionTotals(scan, chosen).risky, 1);
+});
+
+test("Docker images are chosen one by one, only while nothing uses them, and are in no estimate", () => {
+  const image = (id: string, overrides = {}) => ({ name: `example/${id}`, id, links: 0, bytes: 10, uniqueBytes: 5, containers: [], ...overrides });
+  const row = (key: string, disabledReason: string | null = null) => item("docker-images", key, {
+    detail: key, paths: [], allocatedBytes: null, gain: { kind: "unknown", bytes: null }, disabledReason,
+    actions: [{ id: "remove-image", label: "Remove image", mode: "apply", extraConfirm: "Sure?", disabledReason: null }],
+  });
+  const free = row("free");
+  const scan = report([item("caches", "npm"), free, row("used", "Used by container shop-db-1 (exited)")]);
+  assert.equal(imageRow(image("free"), scan.items).item, free);
+  assert.deepEqual(imageRow(image("used"), scan.items), { item: null, use: "Used by container shop-db-1 (exited)" });
+  assert.deepEqual(imageRow(image("free", { links: 2 }), scan.items), { item: null, use: "Used by 2 containers" }, "two reads that disagree offer nothing");
+  assert.equal(imageRow(image("old-report"), scan.items).item, null);
+  assert.deepEqual([...selectAll(new Map(), scan.items).keys()], ["caches:npm"]);
+  assert.deepEqual([availableCleanup(scan).total.count, availableCleanup(scan).total.unknownCount, availableCleanup(scan).excluded.length], [1, 0, 0]);
+  const chosen = toggleItem(new Map(), free, true);
+  assert.equal(chosen.get(free.id), "remove-image");
+  assert.deepEqual([selectionTotals(scan, chosen).risky, selectionTotals(scan, chosen).apply.unknownCount], [1, 1]);
+});
+
+test("a blocked release does not say it frees its size until Force remove is chosen", () => {
+  const offer = (id: string, disabledReason: string | null) => ({ id, label: id, mode: "apply" as const, extraConfirm: null, disabledReason });
+  const forced = item("versions", "forced", { actions: [offer("remove", "In use"), offer("force-remove", null)] });
+  assert.equal(rowGain(item("versions", "current", { actions: [], disabledReason: "Current release" }), null), null);
+  assert.deepEqual([rowGain(forced, null), rowGain(forced, "force-remove"), rowGain(item("versions", "old"), null)], [null, "Frees 1.0 KB", "Frees 1.0 KB"]);
 });
 
 test("an empty first response cannot expose late stale inventory or errors on refresh or failed rescans", () => {

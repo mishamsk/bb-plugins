@@ -9,10 +9,11 @@
 | `src/shared/contract.ts` | lead | `hostContract` (server → host worker), `uiContract` (page → server), `stateChannel` |
 | `src/shared/source.ts` | lead | `HostSource`, `ServerSource`, `HostContext`, `ServerContext`, `ToolEnv` |
 | `src/shared/digest.ts` | lead | Canonical operation digest |
-| `host.ts`, `src/host/` | lead | Shell environment, tool resolution, dust/dysk, Trash, snapshots, uncovered space, Docker usage, scan/plan/apply, step execution |
+| `host.ts`, `src/host/` | lead | Shell environment, tool resolution, dust/dysk, Trash, snapshots, space macOS may free, uncovered space, Docker usage, scan/plan/apply, step execution |
 | `server.ts`, `src/server/` | lead | Machines, scan and apply jobs, the held plan, CLI |
 | `src/sources/caches/` | A | `cachesSource`: npm, pnpm, uv, ccache, Go, Docker build cache, brew, mise |
 | `src/sources/versions/` | A | `versionsSource`: old Codex, VS Code server, Zed server releases |
+| `src/sources/images/` | lead | `imagesSource`: unused Docker images, bound to engine, full ID and names; shown in the Docker panel |
 | `src/sources/artifacts/` | lead | `artifactsSource`: developer artifacts and app caches, report only; the known folders and the bounded search |
 | `src/sources/bb/` | B | `worktreesSource`, `threadStorageSource`; gt Worktrees pending items |
 | `app.tsx`, `ui/` | C | The page, through `uiContract` only; selection, Select all and the archived shortcuts in `ui/logic.ts` |
@@ -50,4 +51,4 @@ Each owner edits only their paths and adds their own `tests/<area>.test.ts`. Cha
 
 ## Tests
 
-`node --test` over `tests/*.test.ts`. Use `tests/fakes.ts`: `fakeTools` throws on any unscripted call, and `fixtureRoot` gives a temporary directory. Never run a real tool, scan a real cache or delete outside a fixture root.
+`node --test` over `tests/*.test.ts`. Use `tests/fakes.ts`: `fakeTools` throws on any unscripted call, and `fixtureRoot` gives a temporary directory. Never run a real tool, scan a real cache or delete outside a fixture root. Never run a Docker removal, not even through a fake: assert the planned command instead.

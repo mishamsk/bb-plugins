@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Scan again after upgrading to see the new figure and to select Docker images.
+- On macOS, see roughly how much more space macOS may free on demand, next to the available space. It is an estimate, kept apart from free space, snapshots and the cleanup estimate.
+- Remove Docker images no container uses from the Docker or OrbStack panel. Tick each image yourself, review the exact command and confirm the warning. Images in use, stopped containers included, and images with several names cannot be selected.
+- Blocked old releases no longer say they free their size.
+
 ## 0.3.0
 
 - Scan again after upgrading to refresh the rows and reasons in older reports.

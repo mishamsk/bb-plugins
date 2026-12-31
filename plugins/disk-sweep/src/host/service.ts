@@ -17,6 +17,7 @@ import {
 } from "../shared/model.ts";
 import { limits, type ResolvedMachine } from "../shared/settings.ts";
 import type { HostContext, HostSource, Runner } from "../shared/source.ts";
+import { readExtraCapacity } from "./capacity.ts";
 import { readDocker } from "./docker.ts";
 import { tail } from "./exec.ts";
 import { dustChildren, dustSize, dustTree, dyskVolume } from "./measure.ts";
@@ -166,6 +167,8 @@ export class HostService {
       platform: this.deps.platform, mount: volume?.mount ?? null, dataDir: this.deps.dataDir, cwd: ctx.neutralCwd, env: { ...shell.env }, signal,
     });
 
+    const extraCapacity = await readExtraCapacity(this.deps.runner, { platform: this.deps.platform, home: this.deps.home, cwd: ctx.neutralCwd, env: { ...shell.env }, signal });
+
     ctx.inventoried.bb.push(...input.external.map(entry => entry.path));
     for (const source of this.deps.sources) {
       progress(`Inventory: ${source.id}`);
@@ -210,7 +213,7 @@ export class HostService {
         inventoried: inventoriedPaths.map(path => ({ path, bytes: sizes.get(path)?.bytes ?? null })),
       });
     }
-    return { ...base, snapshots, volume, uncovered, docker, tools: [...statuses.values()], sources, items, external, errors };
+    return { ...base, snapshots, extraCapacity, volume, uncovered, docker, tools: [...statuses.values()], sources, items, external, errors };
   }
 
   /** Re-read one item and derive its operation. `carry` supplies sizes from the report the selection came from. */

@@ -11,8 +11,8 @@ description: Read a machine's disk report with the Disk Sweep plugin (bb disk-sw
 - After an upgrade, suggest a fresh scan before selecting actions. Saved reports retain the older action list.
 - On page or machine entry, the page resumes reports, reviews and results less than 15 minutes old. Running work stays visible and open screens do not expire. Back to scan keeps the machine selected and waits for a manual scan.
 - A held review is single-use and stays in server memory until applied, discarded, replaced or invalidated by a new scan or restart. Native mise prune chooses candidates again at Apply, including linked versions. Risky VS Code releases require individual selection and extra confirmation.
-- Developer artifacts, app caches and Docker usage are report only. Items in the group `bb-artifact` are already counted in worktrees or thread storage, and Docker sizes are inside the engine's disk; do not add them up.
+- Developer artifacts, app caches, Docker containers and volumes are report only. Removing an unused Docker image is an individual user decision on the page; never run `docker image rm` or a prune instead. Items in the group `bb-artifact` are already counted in worktrees or thread storage, and Docker sizes are inside the engine's disk; do not add them up.
 - Force remove and clearing the storage of idle open threads are individual user decisions on the page.
-- Snapshot size is a lower bound of space only those snapshots hold; never add it to free space.
+- Snapshot size is a lower bound of space only those snapshots hold; never add it to free space. `extraCapacity` estimates what macOS may free on demand and can cover the same space; never add it to anything.
 - If dust or dysk is missing, the scan stops and says so. Tools from mise may need a launcher in settings.
 - Per-machine settings (`bb plugin config disk-sweep`): `machines` JSON with `shell`, `binaries` (absolute path or fixed launcher list such as `["/path/to/mise","x","--","dust"]`) and `disabled` tools. Change them only when the user asks.

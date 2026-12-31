@@ -232,7 +232,7 @@ export class ServerService {
       if (missingTools) filled = filled.map(item => blockItem(item, missingTools));
       const report = reportSchema.parse({
         scanId, machineId: machine.id, platform: scan.platform, startedAt, finishedAt: this.deps.now(), shell: scan.shell,
-        volume: scan.volume, snapshots: scan.snapshots, uncovered: scan.uncovered, docker: scan.docker ?? null, tools: scan.tools,
+        volume: scan.volume, snapshots: scan.snapshots, extraCapacity: scan.extraCapacity ?? null, uncovered: scan.uncovered, docker: scan.docker ?? null, tools: scan.tools,
         sources: [...scan.sources, ...statuses], items: [...scan.items, ...filled], errors: [...scan.errors, ...errors],
       });
       entry.report = report;

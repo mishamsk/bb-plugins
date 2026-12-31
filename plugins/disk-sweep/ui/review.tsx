@@ -5,10 +5,10 @@ import { Checkbox } from "../components/ui/checkbox.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog.tsx";
 import { Icon } from "../components/ui/icon.tsx";
 import { cn } from "../lib/utils.ts";
-import type { Item, Machine, Operation, Refusal, Report, Run, Step } from "../src/shared/model.ts";
+import { removeImageActionId, type Item, type Machine, type Operation, type Refusal, type Report, type Run, type Step } from "../src/shared/model.ts";
 import { limits } from "../src/shared/settings.ts";
 import {
-  isForceAction, isRiskyAction, applyRequest, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes, gainText, formatDuration, formatSigned, machineLabel, outcomeFreed, runSummary,
+  isForceAction, isRiskyAction, applyRequest, commandLine, compactSum, confirmationOf, confirmationStale, estimateText, formatBytes, gainText, imageSizeText, formatDuration, formatSigned, machineLabel, outcomeFreed, runSummary,
   type ApplyRequest, type Confirmation, type PlanView, type SelectionTotals, type Sum,
 } from "./logic.ts";
 import { wrapAnywhere, Banner, Eyebrow, Mono, Panel, Spinner, Stat, Tag, useHelp } from "./primitives.tsx";
@@ -113,7 +113,7 @@ export function PlanReview({ view, report, machineId, machine, busy, error, onAp
     </p> : null}
 
     {plan.operations.length > 0 ? <ol className="space-y-3">
-      {plan.operations.map((operation, index) => <OperationCard key={operation.id} index={index + 1} operation={operation} item={items.get(operation.itemId)} />)}
+      {plan.operations.map((operation, index) => <OperationCard key={operation.id} index={index + 1} operation={operation} item={items.get(operation.itemId)} report={report} />)}
     </ol> : null}
     {view.previews.length > 0 ? <RefusalList title="Preview only · never applied" refusals={view.previews} items={items} /> : null}
     {view.refused.length > 0 ? <RefusalList title="Excluded from this plan" refusals={view.refused} items={items} tone="warning" /> : null}
@@ -133,14 +133,17 @@ export function PlanReview({ view, report, machineId, machine, busy, error, onAp
   </Panel>;
 }
 
-function OperationCard({ index, operation, item }: { index: number; operation: Operation; item: Item | undefined }) {
+function OperationCard({ index, operation, item, report }: { index: number; operation: Operation; item: Item | undefined; report: Report | null }) {
+  const image = operation.actionId === removeImageActionId ? report?.docker?.images.find(entry => entry.id === item?.detail) : undefined;
+  const imageSize = image ? imageSizeText(image) : null;
   return <li className="space-y-3 rounded-lg border border-border p-3 @min-[40rem]:p-4">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div className="min-w-0 space-y-0.5">
         {isForceAction(operation.actionId) ? <Tag tone="critical">Forced · overrides a block</Tag> : null}
-        {isRiskyAction(operation.actionId) ? <Tag tone="critical">Risky · unverified release</Tag> : null}
+        {isRiskyAction(operation.actionId) ? <Tag tone="critical">Risky · {operation.actionId === removeImageActionId ? "may have no other copy" : "unverified release"}</Tag> : null}
         <p className="text-sm font-medium text-foreground"><span className="mr-2 font-mono text-muted-foreground">{String(index).padStart(2, "0")}</span>{operation.title}</p>
         {item && !operation.title.includes(item.label) ? <p className="text-xs text-muted-foreground">{item.label}</p> : null}
+        {imageSize ? <p className="text-xs text-muted-foreground">{imageSize}</p> : null}
       </div>
       <span className="font-mono text-sm tabular-nums text-foreground">{gainText(operation.gain)}</span>
     </div>

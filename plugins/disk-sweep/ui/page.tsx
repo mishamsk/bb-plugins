@@ -261,7 +261,7 @@ export function DiskSweepView(props: DiskSweepViewProps) {
         {report ? <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 @min-[60rem]:grid-cols-[minmax(0,1fr)_19rem]">
           <div className="min-w-0 space-y-4">
             <Overview report={report} stale={scanning} />
-            {report.docker ? <DockerPanel docker={report.docker} /> : null}
+            {report.docker ? <DockerPanel docker={report.docker} items={report.items} selection={selection} disabled={locked} onToggle={handlers.onToggle} /> : null}
             <ItemSections report={report} selection={selection} overlap={overlap} disabled={locked} handlers={handlers} />
           </div>
           <div className="space-y-4 @min-[60rem]:sticky @min-[60rem]:top-4">

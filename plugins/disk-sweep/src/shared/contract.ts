@@ -8,7 +8,7 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
-  dockerSchema, itemSchema, machineSchema, machineStateSchema, operationSchema, outcomeSchema, refusalSchema, reportSchema,
+  dockerSchema, extraCapacitySchema, itemSchema, machineSchema, machineStateSchema, operationSchema, outcomeSchema, refusalSchema, reportSchema,
   reviewedPlanSchema, selectionSchema, shellInfoSchema, snapshotsSchema, sourceStatusSchema, toolStatusSchema, uncoveredSchema, volumeSchema,
 } from "./model.ts";
 import { limits, resolvedMachineSchema } from "./settings.ts";
@@ -33,6 +33,7 @@ export const hostScanSchema = z.object({
   shell: shellInfoSchema,
   volume: volumeSchema.nullable(),
   snapshots: snapshotsSchema,
+  extraCapacity: extraCapacitySchema.nullish(),
   uncovered: uncoveredSchema.nullable(),
   docker: dockerSchema.nullish(),
   tools: z.array(toolStatusSchema),

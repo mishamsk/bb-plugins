@@ -12,12 +12,15 @@ export function formatReport(report: Report, machineName: string): string {
     const volume = report.volume;
     lines.push(`Volume ${volume.mount}: ${gb(volume.usedBytes)} used of ${gb(volume.totalBytes)}, ${gb(volume.availableBytes)} available`);
   }
+  const extra = report.extraCapacity;
+  if (extra && extra.state !== "not-applicable") lines.push(`macOS may free: ${extra.bytes === null ? `unavailable (${extra.message})` : `about ${gb(extra.bytes)} more, an estimate not counted as available`}`);
   const snapshots = report.snapshots;
   if (snapshots.state !== "not-applicable") {
     lines.push(`Local Time Machine snapshots: ${snapshots.count ?? "unknown"}${snapshots.count ? `, holding at least ${gb(snapshots.privateBytes)}` : ""}`);
   }
   if (report.shell.message) lines.push(`Shell: ${report.shell.message}`);
-  const items = report.items.filter(inInventory).sort((left, right) => (right.allocatedBytes ?? -1) - (left.allocatedBytes ?? -1));
+  // Images are listed by size under Docker on the page; here they have no size of their own.
+  const items = report.items.filter(item => inInventory(item) && item.source !== "docker-images").sort((left, right) => (right.allocatedBytes ?? -1) - (left.allocatedBytes ?? -1));
   if (items.length > 0) {
     lines.push("", "Largest items:");
     for (const item of items.slice(0, 25)) lines.push(`  ${(isBranchDecision(item) ? "Branch" : gb(item.allocatedBytes)).padStart(10)}  ${item.label}${item.group === "bb-artifact" ? " (inside bb folders, already counted there)" : item.disabledReason ? ` (${item.disabledReason})` : ""}`);

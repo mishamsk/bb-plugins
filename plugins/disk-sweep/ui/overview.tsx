@@ -1,5 +1,6 @@
 // Owner: C. Main volume, Trash, local snapshots, uncovered space and scan coverage.
 import { useMemo } from "react";
+import { cn } from "../lib/utils.ts";
 import type { Report } from "../src/shared/model.ts";
 import { allocatedTotal, availableCleanup, compactSum, formatBytes, headline, type Available, groupLabel, scanProblems, sectionOrder } from "./logic.ts";
 import { Banner, Eyebrow, Meter, Mono, Panel, Stat, Tag, useHelp } from "./primitives.tsx";
@@ -74,13 +75,15 @@ function AvailablePanel({ report }: { report: Report }) {
 }
 
 function VolumePanel({ report }: { report: Report }) {
-  const { volume, snapshots, uncovered } = report;
+  const { volume, snapshots, uncovered, extraCapacity: extra } = report;
+  const extraShown = !!extra && extra.state !== "not-applicable";
   const trash = report.items.filter(item => item.source === "trash");
   const trashTotal = allocatedTotal(trash);
   const inventoried = uncovered?.inventoriedBytes ?? 0;
   const outside = uncovered?.uncoveredBytes ?? null;
   const help = useHelp("the main volume", <>
     <p>Available is what dysk reports for your user. Trash is report only: empty it in Finder or your file manager.</p>
+    {extraShown ? <p>macOS may free is an estimate: what macOS says it could make available for important files, beyond Available. It can include cached files and the same space as the snapshots, changes between scans, and macOS decides when to free it. It is never added to Available or to the cleanup estimate.</p> : null}
     <p>The snapshot size is a lower bound: space only the snapshots hold. macOS can reclaim it, so it is not added to Available.</p>
   </>);
   return <Panel className="space-y-4 p-4 @min-[40rem]:p-5" labelledBy="disk-sweep-volume">
@@ -99,9 +102,10 @@ function VolumePanel({ report }: { report: Report }) {
         <LegendDot className="bg-foreground/25" label="Uncovered" />
         <LegendDot className="bg-surface-recessed ring-1 ring-border" label="Available" />
       </div>
-      <div className="grid gap-4 @min-[32rem]:grid-cols-2 @min-[56rem]:grid-cols-4">
+      <div className={cn("grid gap-4 @min-[32rem]:grid-cols-2", extraShown ? "@min-[56rem]:grid-cols-3" : "@min-[56rem]:grid-cols-4")}>
         <Stat label="Used" value={formatBytes(volume.usedBytes)} hint={`of ${formatBytes(volume.totalBytes)}`} />
         <Stat label="Available" value={formatBytes(volume.availableBytes)} />
+        {extraShown ? <Stat label="macOS may free" value={extra.bytes === null ? "Unavailable" : `≈ ${formatBytes(extra.bytes)}`} hint={extra.message} /> : null}
         <Stat label="Trash" value={trash.length === 0 ? "Not read" : trashTotal.unmeasured === trash.length ? "Unknown" : formatBytes(trashTotal.bytes)}
           hint={trash.length === 0 ? "No Trash was reported" : trashTotal.unmeasured > 0 ? `${trashTotal.unmeasured} unreadable, not counted` : undefined} />
         <SnapshotStat snapshots={snapshots} />
