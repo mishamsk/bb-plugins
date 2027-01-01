@@ -49,3 +49,18 @@ export function treePaths(paths: string[]) {
   }
   return { byPath, byLabel, paths: [...byLabel.keys()], directories };
 }
+
+// Pierre's default order within a folder, so that each page follows the last.
+export function compareNames(names: Iterable<string>) {
+  const keys = new Map<string, string[]>();
+  for (const name of names) keys.set(name, name.toLowerCase().match(/\d+|\D+/g) ?? []);
+  return (a: string, b: string) => {
+    const left = keys.get(a)!, right = keys.get(b)!;
+    for (let i = 0; i < Math.min(left.length, right.length); i++) {
+      if (left[i] === right[i]) continue;
+      const numbers = /^\d/.test(left[i]) && /^\d/.test(right[i]) ? Number(left[i]) - Number(right[i]) : 0;
+      return numbers || (left[i] < right[i] ? -1 : 1);
+    }
+    return left.length - right.length || (a < b ? -1 : 1);
+  };
+}

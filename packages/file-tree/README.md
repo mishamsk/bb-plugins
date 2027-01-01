@@ -24,7 +24,11 @@ import { FileBrowser, FileTreeProvider } from "bb-file-tree";
 ```
 
 - `FileBrowser` uses bb's `useSdk()` to list, search and refresh the workspace,
-  configured additional folders and thread storage. A null `environmentId`
+  configured additional folders and thread storage. It loads each folder when
+  it opens, 200 entries at a time, and has toggles for ignored entries and dot
+  files. Each folder says how many entries it hides and why. The
+  [Files README](../../plugins/file-tree/README.md) covers the behavior and the
+  limits of bb's SDK. A null `environmentId`
   shows an unavailable message because thread storage needs an environment
   host. Changing either ID resets the listing.
 - The parent owns selection. Pass the optional `selected` live file target
@@ -34,9 +38,11 @@ import { FileBrowser, FileTreeProvider } from "bb-file-tree";
   can change when folders change and is only for display.
 - For a selected host file, optional `onSelectedPath(label)` reports the
   current label for the same host and absolute path. It reports `null` only
-  when a complete, unfiltered environment listing omits the target.
+  when a complete list of additional folders has none that contains the
+  target. It does not check that the file still exists.
   `isCurrentExtraFile(sdk, environmentId, target, signal)` checks that
-  target against bb's current additional folders before a read or export.
+  a current additional folder contains the target before a read or export. The
+  target can be an ignored file.
 - Optional `onRefresh()` runs when the user requests a refresh. Clear a
   selected host target before reusing its label, as configured folders can
   change. Search alone does not invoke it.

@@ -1,13 +1,15 @@
 import type { ExperimentalLiveFileTarget, useSdk } from "@get-bb/plugin-sdk/app";
-import { isFilePath } from "./paths";
+import { compareNames, isFilePath } from "./paths";
 
 type Sdk = ReturnType<typeof useSdk>;
 const workspace = "Workspace";
 const storage = "Thread storage · outside workspace";
+// The most that one bb listing returns, and the most folders it can skip.
+const maxEntries = 10_000;
+const maxExclusions = 100;
 
-// Keep absolute paths exclusively in host targets. Duplicate names get a
-// parent hint, then a number if even that collides with another folder.
-function extraRoot(folder: string) {
+// Keep absolute paths exclusively in host targets and listing requests.
+function hostFolder(folder: string) {
   const windows = /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(folder);
   if (!windows && !folder.startsWith("/")) return;
   const parts = folder.split(windows ? /[\\/]/ : "/").filter(Boolean);
@@ -18,35 +20,65 @@ function extraRoot(folder: string) {
   return {
     label: parts.at(-1) || "Root",
     parent: parts.at(-2) || "Root",
-    absolute: (path: string) => base + (windows ? path.replaceAll("/", "\\") : path),
+    absolute: (path: string) => path ? base + (windows ? path.replaceAll("/", "\\") : path) : prefix,
+    relative: (path: string) => {
+      if (path === prefix) return "";
+      if (!path.startsWith(base)) return;
+      return windows ? path.slice(base.length).replaceAll("\\", "/") : path.slice(base.length);
+    },
   };
 }
 
-type Roots = Map<string, NonNullable<ReturnType<typeof extraRoot>>>;
+type HostFolder = NonNullable<ReturnType<typeof hostFolder>>;
+type Extras = Map<string, HostFolder>;
 
-function extraRoots(folders: Set<string>, known?: Roots) {
-  const roots: Roots = new Map(known);
-  const used = new Set([workspace, storage, ...Array.from(roots.values(), root => root.label)]);
+// Duplicate names get a parent hint, then a number if even that collides with
+// another folder.
+function extraFolders(folders: Set<string>, known?: Extras) {
+  const extras: Extras = new Map(known);
+  const used = new Set([workspace, storage, ...Array.from(extras.values(), extra => extra.label)]);
   const duplicates = new Set<string>();
   const names = new Set(used);
   const added = [];
   for (const folder of [...folders].sort()) {
-    if (roots.has(folder)) continue;
-    const root = extraRoot(folder);
-    if (!root) continue;
-    if (names.has(root.label)) duplicates.add(root.label);
-    names.add(root.label);
-    roots.set(folder, root);
-    added.push(root);
+    if (extras.has(folder)) continue;
+    const extra = hostFolder(folder);
+    if (!extra) continue;
+    if (names.has(extra.label)) duplicates.add(extra.label);
+    names.add(extra.label);
+    extras.set(folder, extra);
+    added.push(extra);
   }
-  for (const root of added) {
-    const name = duplicates.has(root.label) || /^[a-z]:$/i.test(root.label)
-      ? root.label + " ‹ " + root.parent : root.label;
-    root.label = name;
-    for (let i = 2; used.has(root.label); i++) root.label = name + " (" + i + ")";
-    used.add(root.label);
+  for (const extra of added) {
+    const name = duplicates.has(extra.label) || /^[a-z]:$/i.test(extra.label)
+      ? extra.label + " ‹ " + extra.parent : extra.label;
+    extra.label = name;
+    for (let i = 2; used.has(extra.label); i++) extra.label = name + " (" + i + ")";
+    used.add(extra.label);
   }
-  return roots;
+  return extras;
+}
+
+export interface Root extends HostFolder {
+  id: string;
+  hostId: string;
+  target: (path: string) => ExperimentalLiveFileTarget;
+  // What bb lists under Git's ignore rules. Null outside Git.
+  git: { listed: ReadonlySet<string>; complete: boolean } | null;
+}
+
+export interface Overview {
+  roots: Root[];
+  extras: Extras;
+  hostId?: string;
+  completeExtras: boolean;
+  checkedAt: number;
+  errors: string[];
+}
+
+function makeRoot(folder: HostFolder, hostId: string, git: Root["git"] = null,
+  target: Root["target"] = path => ({ kind: "host", hostId, path: folder.absolute(path) })): Root {
+  return { ...folder, id: JSON.stringify([hostId, folder.absolute("")]), hostId, git, target };
 }
 
 export function sameTarget(a: ExperimentalLiveFileTarget, b: ExperimentalLiveFileTarget) {
@@ -58,6 +90,13 @@ export function sameTarget(a: ExperimentalLiveFileTarget, b: ExperimentalLiveFil
   }
 }
 
+export function displayPath(roots: Root[], target: ExperimentalLiveFileTarget) {
+  for (const root of roots) {
+    const path = target.kind === "host" ? root.relative(target.path) : target.path;
+    if (path && sameTarget(root.target(path), target)) return root.label + "/" + path;
+  }
+}
+
 // Query the effective extra folders, including project folders and environment
 // overrides. A basename match alone never authorizes reuse of a host path.
 export async function isCurrentExtraFile(sdk: Sdk, environmentId: string,
@@ -65,68 +104,189 @@ export async function isCurrentExtraFile(sdk: Sdk, environmentId: string,
   const { id, hostId } = await sdk.environments.get({ environmentId, signal });
   if (id !== environmentId || hostId !== target.hostId || signal?.aborted) return false;
   const separator = target.path.startsWith("/") ? "/" : "\\";
-  const query = target.path.slice(target.path.lastIndexOf(separator) + 1);
-  const { paths } = await sdk.environments.paths({
-    environmentId, folders: "extra", includeFiles: true, includeDirectories: false, query, limit: 10_000, signal,
-  });
-  return paths.some(row => row.kind === "file" && row.folderPath && isFilePath(row.path)
-    && extraRoot(row.folderPath)?.absolute(row.path) === target.path);
+  const name = target.path.slice(target.path.lastIndexOf(separator) + 1);
+  // bb's search leaves out ignored files. They still belong to a folder that
+  // bb lists without the search.
+  for (const query of [name, undefined]) {
+    const { paths } = await sdk.environments.paths({
+      environmentId, folders: "extra", includeFiles: true, includeDirectories: !query, query, limit: maxEntries, signal,
+    });
+    if (signal?.aborted) return false;
+    const folders = new Set(paths.flatMap(row => row.folderPath ?? []));
+    for (const folder of folders) if (isFilePath(hostFolder(folder)?.relative(target.path) ?? "")) return true;
+  }
+  return false;
 }
 
-export async function listFiles(sdk: Sdk, threadId: string, environmentId: string,
-  query: string, signal: AbortSignal, known?: Roots) {
-  // Both endpoints search beyond their own first 10,000 results.
-  const options = { includeFiles: true, includeDirectories: false, limit: 10_000, query: query || undefined, signal };
+// Find the roots and what Git ignores in them. Folder contents load later.
+export async function loadOverview(sdk: Sdk, threadId: string, environmentId: string, signal: AbortSignal): Promise<Overview> {
+  const checkedAt = Date.now();
+  const errors: string[] = [];
+  async function attempt<T>(request: Promise<T>, error: string) {
+    try {
+      return await request;
+    } catch {
+      errors.push(error);
+    }
+  }
+  // Separate requests keep a large workspace from using up the extra folders' limit.
+  const list = (folders: "main" | "extra") => sdk.environments.paths({
+    environmentId, folders, includeFiles: true, includeDirectories: true, limit: maxEntries, signal,
+  });
+  const [environment, repos, main, extra, location] = await Promise.all([
+    attempt(sdk.environments.get({ environmentId, signal }), "Could not load workspace files."),
+    attempt(sdk.environments.experimental_repos({ environmentId, signal }), "Could not check which folders use Git."),
+    attempt(list("main"), "Could not check which workspace files Git ignores."),
+    attempt(list("extra"), "Could not load additional folders."),
+    attempt(sdk.threads.storageLocation({ threadId, signal }), "Could not load thread storage."),
+  ]);
+
+  const listed = new Map<string | null, Set<string>>();
+  for (const [listing, isMain] of [[main, true], [extra, false]] as const) {
+    for (const { path, folderPath } of listing?.paths ?? []) {
+      if ((folderPath === null) !== isMain) continue;
+      const paths = listed.get(folderPath);
+      if (paths) paths.add(path);
+      else listed.set(folderPath, new Set([path]));
+    }
+  }
+  // Without an answer about Git, check entries as if the folder used it.
+  const usesGit = (folder: string) => !repos || repos.repos.some(({ path, rootPath }) =>
+    path === folder || hostFolder(rootPath)?.relative(folder) !== undefined);
+  const gitFor = (folder: string, key: string | null, complete: boolean) =>
+    usesGit(folder) ? { listed: listed.get(key) ?? new Set<string>(), complete } : null;
+
+  const roots: Root[] = [];
+  const extras = extraFolders(new Set([...listed.keys()].filter(key => key !== null)));
+  const hostId = environment?.id === environmentId ? environment.hostId : undefined;
+  if (environment && hostId) {
+    const folder = environment.path && hostFolder(environment.path);
+    if (!environment.path || !folder) errors.push("Could not load workspace files.");
+    else roots.push(makeRoot({ ...folder, label: workspace }, hostId,
+      gitFor(environment.path, null, !!main && !main.truncated), path => ({ kind: "workspace", environmentId, path })));
+  }
+  const stored = location && hostFolder(location.storageRootPath);
+  if (stored) roots.push(makeRoot({ ...stored, label: storage }, location.hostId, null,
+    path => ({ kind: "thread-storage", threadId, path })));
+  if (hostId) for (const [folder, item] of extras) {
+    roots.push(makeRoot(item, hostId, gitFor(folder, folder, !!extra && !extra.truncated)));
+  }
+  return { roots, extras, hostId, completeExtras: !!hostId && !!extra && !extra.truncated, checkedAt, errors };
+}
+
+export interface Folder {
+  entries: { name: string; directory: boolean }[];
+  // Set when bb could not list every direct child.
+  limit?: string;
+}
+
+// bb only lists recursively and stops at its limit, so skip the largest child
+// folders and list again until every direct child has appeared.
+export async function listFolder(sdk: Sdk, root: Root, path: string, signal: AbortSignal): Promise<Folder> {
+  const found = new Map<string, boolean>();
+  const skipped = new Set<string>();
+  const location = { hostId: root.hostId, path: root.absolute(path), signal };
+  let limit: string | undefined;
+  let failed = false;
+  for (;;) {
+    let result;
+    try {
+      result = await sdk.files.listPaths({
+        ...location, includeFiles: true, includeDirectories: true, includeHidden: true,
+        excludeNames: [...skipped], limit: maxEntries,
+      });
+      signal.throwIfAborted();
+    } catch {
+      signal.throwIfAborted();
+      // One unreadable folder at any depth fails the whole listing. bb's folder
+      // picker lists a single level, but without dot entries and node_modules.
+      // Skip the folders it finds and list again for the rest.
+      if (failed) {
+        limit = "a folder that bb could not read";
+        break;
+      }
+      failed = true;
+      for (const { name, kind } of (await sdk.hosts.directory(location)).entries) {
+        found.set(name, kind === "directory");
+        if (kind === "directory" && skipped.size < maxExclusions) skipped.add(name);
+      }
+      continue;
+    }
+    const { paths, truncated } = result;
+    const sizes = new Map<string, number>();
+    for (const row of paths) {
+      const name = row.path.split("/", 1)[0];
+      sizes.set(name, (sizes.get(name) ?? 0) + 1);
+      if (name === row.path) found.set(name, row.kind === "directory");
+    }
+    if (!truncated) break;
+    // Skip the folder bb was in when it stopped, and the one that took the
+    // most of the limit. Both are already found.
+    const folders = [...sizes.keys()].filter(name => found.get(name) && !skipped.has(name));
+    const current = paths.at(-1)?.path.split("/", 1)[0];
+    const largest = folders.reduce<string | undefined>((a, b) => a && sizes.get(a)! >= sizes.get(b)! ? a : b, undefined);
+    const next = new Set(folders.filter(name => name === current || name === largest));
+    if (!next.size) limit = `bb's ${maxEntries.toLocaleString("en")}-entry limit`;
+    else if (skipped.size >= maxExclusions) limit = `bb's limit of ${maxExclusions} skipped folders`;
+    if (limit) break;
+    for (const name of next) if (skipped.size < maxExclusions) skipped.add(name);
+  }
+  const entries = Array.from(found, ([name, directory]) => ({ name, directory }));
+  const compare = compareNames(found.keys());
+  entries.sort((a, b) => Number(b.directory) - Number(a.directory) || compare(a.name, b.name));
+  return { entries, limit };
+}
+
+export async function searchFiles(sdk: Sdk, threadId: string, environmentId: string, overview: Overview,
+  { query, showIgnored, showDots }: { query: string; showIgnored: boolean; showDots: boolean }, signal: AbortSignal) {
+  // Every endpoint searches beyond its own first 10,000 results.
+  const options = { query, includeFiles: true, includeDirectories: false, limit: maxEntries, signal };
   const targets = new Map<string, ExperimentalLiveFileTarget>();
   const errors: string[] = [];
-  let extras: Roots = new Map();
-  let completeEnvironment = false;
+  const { hostId } = overview;
+  let { roots } = overview;
   let truncated = false;
+  let dots = 0;
+  function add(root: Root | undefined, path: string) {
+    if (!root || !isFilePath(path)) return;
+    if (!showDots && /(?:^|\/)\./.test(path)) dots++;
+    else targets.set(root.label + "/" + path, root.target(path));
+  }
 
-  async function loadEnvironment() {
+  async function searchRoot(root: Root) {
+    const result = await sdk.files.listPaths({ ...options, hostId: root.hostId, path: root.absolute(""), includeHidden: true, excludeNames: [] });
+    truncated ||= result.truncated;
+    for (const { path } of result.paths) add(root, path);
+  }
+  async function searchEnvironment() {
     const result = await sdk.environments.paths({ ...options, environmentId });
     truncated ||= result.truncated;
-    const folders = new Set<string>();
-    const files = result.paths.filter(row => row.kind === "file" && isFilePath(row.path));
-    for (const { path, folderPath } of files) {
-      if (folderPath === null) targets.set(workspace + "/" + path, { kind: "workspace", environmentId, path });
-      else folders.add(folderPath);
-    }
     // Keep earlier root names even when only one of two namesakes matches.
-    extras = extraRoots(folders, known);
-    completeEnvironment = !query && !result.truncated;
-    if (!folders.size || signal.aborted) return;
-    try {
-      const environment = await sdk.environments.get({ environmentId, signal });
-      if (environment.id !== environmentId || !environment.hostId) throw new Error();
-      for (const { path, folderPath } of files) {
-        const root = folderPath && extras.get(folderPath);
-        if (root) targets.set(root.label + "/" + path, {
-          kind: "host", hostId: environment.hostId, path: root.absolute(path),
-        });
-      }
-    } catch {
-      completeEnvironment = false;
-      errors.push("Could not load additional folders.");
+    const extras = extraFolders(new Set(result.paths.flatMap(row => row.folderPath ?? [])), overview.extras);
+    const byFolder = new Map<string | null, Root | undefined>([[null, roots.find(root => root.label === workspace)]]);
+    for (const [folder, item] of extras) {
+      let root = roots.find(root => root.label === item.label);
+      if (!root && hostId) roots = [...roots, root = makeRoot(item, hostId)];
+      byFolder.set(folder, root);
     }
+    for (const { path, folderPath } of result.paths) add(byFolder.get(folderPath), path);
   }
-
-  async function loadStorage() {
+  async function searchStorage() {
     const result = await sdk.threads.storagePaths({ ...options, threadId });
     truncated ||= result.truncated;
-    for (const { kind, path } of result.paths) {
-      if (kind === "file" && isFilePath(path)) {
-        targets.set(storage + "/" + path, { kind: "thread-storage", threadId, path });
-      }
-    }
+    const root = roots.find(root => root.label === storage);
+    for (const { path } of result.paths) add(root, path);
   }
 
-  const [environment, thread] = await Promise.allSettled([loadEnvironment(), loadStorage()]);
-  const roots: string[] = [];
-  if (environment.status === "rejected") errors.push("Could not load workspace files.");
-  else roots.push(workspace);
-  if (thread.status === "rejected") errors.push("Could not load thread storage.");
-  else roots.push(storage);
-  for (const root of extras.values()) roots.push(root.label);
-  return { paths: [...targets.keys()], targets, roots, extras, completeEnvironment, truncated, errors, query };
+  async function attempt(request: Promise<void>, error: string) {
+    try {
+      await request;
+    } catch {
+      errors.push(error);
+    }
+  }
+  await Promise.all(showIgnored
+    ? roots.map(root => attempt(searchRoot(root), `Could not search ${root.label}.`))
+    : [attempt(searchEnvironment(), "Could not search the workspace."), attempt(searchStorage(), "Could not search thread storage.")]);
+  return { query, paths: [...targets.keys()], targets, roots: roots.map(root => root.label), truncated, dots, errors };
 }

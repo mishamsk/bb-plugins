@@ -237,6 +237,8 @@ const nonGit = { outcome: "not_applicable", reason: "non_git_environment", messa
 const storage = "Thread storage · outside workspace";
 const text = content => ({ contentEncoding: "utf8", content });
 
+const listed = slot => waitFor(() => assert.equal(slot.getByLabelText("Refresh files").disabled, false));
+
 function openFiles(t, status = nonGit, { environment, clipboard = true, metadata = {} } = {}) {
   const row = { kind: "file", path: "note.txt", folderPath: null };
   const files = {
@@ -260,8 +262,8 @@ function openFiles(t, status = nonGit, { environment, clipboard = true, metadata
             [...(folders === "extra" ? [] : [row]), { ...row, folderPath: files.folder }],
           truncated: false,
         }),
-        get: () => ({ id: "env", hostId: "machine", projectId: "project" }),
-        experimental_repos: () => ({ repos: [] }),
+        get: () => ({ id: "env", hostId: "machine", projectId: "project", path: "/data/project" }),
+        experimental_repos: () => ({ repos: [], truncated: false }),
       },
       projects: { fileContent: () => files.Workspace },
       threads: {
@@ -273,7 +275,7 @@ function openFiles(t, status = nonGit, { environment, clipboard = true, metadata
           return Object.assign(metadata, set);
         },
       },
-      files: { ...mockStorage, read: ({ hostId, path, rootPath }) => {
+      files: { ...mockStorage, listPaths: () => ({ paths: [row], truncated: false }), read: ({ hostId, path, rootPath }) => {
         if (hostId === "store" && path === "/store/note.txt" && rootPath === "/store") return files[storage];
         if (hostId === "machine" && ["/data/Extra/note.txt", "/other/Extra/note.txt"].includes(path)) return files.Extra;
         throw Error("Wrong target");
@@ -289,7 +291,7 @@ function openFiles(t, status = nonGit, { environment, clipboard = true, metadata
   assert.equal(action.label, "Annotate");
   act(() => action.run());
   const select = async root => {
-    await slot.findByText("3 files");
+    await listed(slot);
     const tree = () => slot.container.querySelector("file-tree-container").shadowRoot;
     const folder = [...tree().querySelectorAll("button")].find(item => item.textContent === root);
     if (folder.getAttribute("aria-expanded") === "false") fireEvent.click(folder);
@@ -324,7 +326,9 @@ test("Files creates a fresh, rooted snapshot on each share and leaves it alone o
     assert.ok(content.endsWith(`**#1** ${comment}\n`));
     assert.ok(slot.inspection.composer.text.endsWith(instruction(path)));
   }
-  const calls = slot.inspection.sdkCalls.filter(call => ["threads.storageLocation", "files.mkdir", "files.write"].includes(call.method));
+  const calls = slot.inspection.sdkCalls.filter(call => ["threads.storageLocation", "files.mkdir", "files.write"].includes(call.method)
+    // The file tree looks up the storage folder itself and can cancel that.
+    && !call.args[0].signal);
   assert.deepEqual(calls.map(call => call.method), ["threads.storageLocation", "files.mkdir", "files.write",
     "threads.storageLocation", "files.mkdir", "files.write"]);
   assert.deepEqual(calls[0].args[0], { threadId: "owner" });
@@ -333,7 +337,7 @@ test("Files creates a fresh, rooted snapshot on each share and leaves it alone o
   fireEvent.click(slot.getByText("Clear all"));
   fireEvent.click(within(slot.getByRole("dialog", { name: "Clear all notes" })).getByText("Clear all"));
   await waitFor(() => assert.deepEqual(metadata, {}));
-  assert.deepEqual(slot.inspection.sdkCalls.filter(call => call.method.startsWith("files.")).map(call => call.method),
+  assert.deepEqual(slot.inspection.sdkCalls.filter(call => call.method.startsWith("files.") && call.method !== "files.listPaths").map(call => call.method),
     ["files.mkdir", "files.write", "files.mkdir", "files.write"]);
   assert.doesNotMatch(slot.inspection.composer.text, /First|Second/);
   assert.deepEqual(slot.inspection.composer.submits, []);
@@ -459,7 +463,7 @@ test("Git defaults to Changes and keeps the selected source across mode switches
   fireEvent.click(slot.getByText("Files"));
   await slot.findByText("Workspace/note.txt");
   files.Workspace = { contentEncoding: "base64", content: "AA==" };
-  await slot.findByText("3 files");
+  await listed(slot);
   fireEvent.click(slot.getByLabelText("Refresh files"));
   await slot.findByText(/Choose a UTF-8 text file/);
   assert.equal(slot.queryByText("Comment on file"), null);
@@ -476,14 +480,14 @@ for (const action of ["refresh", "switch modes", "clear search"]) {
     if (action === "switch modes") fireEvent.click(slot.getByText("Changes"));
     if (action === "clear search") {
       fireEvent.change(slot.getByRole("searchbox"), { target: { value: "absent" } });
-      await slot.findByText("1 file");
+      await slot.findByText(/^1 file\./);
       assert.equal(slot.getByLabelText("Comment on Extra/note.txt (file-level)").value, "Original");
     }
     files.folder = "/other/Extra";
     if (action === "switch modes") fireEvent.click(slot.getByText("Files"));
     if (action === "clear search") fireEvent.change(slot.getByRole("searchbox"), { target: { value: "" } });
     if (action === "refresh") fireEvent.click(slot.getByLabelText("Refresh files"));
-    await slot.findByText("3 files");
+    await listed(slot);
     assert.equal(slot.queryByText("Send to composer"), null);
     await select("Extra");
     await slot.findByText("Comment on file");
@@ -500,7 +504,7 @@ test("an extra file exports while filtered out but not after replacement between
   fireEvent.click(await slot.findByText("Comment on file"));
   fireEvent.change(slot.getByLabelText("Comment on Extra/note.txt (file-level)"), { target: { value: "Keep" } });
   fireEvent.change(slot.getByRole("searchbox"), { target: { value: "absent" } });
-  await slot.findByText("1 file");
+  await slot.findByText(/^1 file\./);
   fireEvent.click(slot.getByText("Copy to clipboard"));
   await slot.findByText("Copied");
   assert.ok(slot.inspection.experimental_clipboardWrites[0].text.endsWith("## Extra/note.txt (file-level)\n**#1** Keep\n"));
@@ -510,7 +514,8 @@ test("an extra file exports while filtered out but not after replacement between
   assert.equal(slot.inspection.composer.text, "");
   assert.equal(slot.inspection.sdkCalls.filter(call => call.method === "files.read").length, 2);
   const searches = slot.inspection.sdkCalls.filter(call => call.method === "environments.paths");
-  assert.equal(searches.filter(call => !call.args[0].query).length, 1);
+  // The tree lists the main and extra folders once. The export check lists the extra folders again.
+  assert.deepEqual(searches.filter(call => !call.args[0].query).map(call => call.args[0].folders), ["main", "extra", "extra"]);
   assert.equal(searches.at(-1).args[0].folders, "extra");
 });
 

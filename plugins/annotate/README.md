@@ -17,7 +17,7 @@ These notes stay in memory and are lost when bb reloads. **Share as file** and *
 
 ## Review one file in Files
 
-1. Choose **Files** and search or expand **Workspace**, a configured additional folder or **Thread storage · outside workspace**.
+1. Choose **Files** and search or expand **Workspace**, a configured additional folder or **Thread storage · outside workspace**. Folders load as you expand them. Git-ignored entries appear with **Show ignored**, and a line in each folder says how many entries are hidden and why.
 2. Choose a UTF-8 text file to open its full source. On narrow screens use **Browse** to switch files. **Refresh files** reloads the tree and the open workspace or thread storage file. For additional folders, select the file again after refresh because a folder may have been replaced.
 3. Choose **Comment on file**, click or drag **+** in the gutter, or select line numbers and choose **Comment on selection**. On touch screens, tap a line number or drag across several.
 4. All three export actions include only the open file's current notes. The heading includes the root name. Annotate checks the content again before export. For additional folders it also verifies the host and full path, even if a search hides the file. If the file changed, review the new source and recover previous comments under **Earlier notes**.

@@ -1,110 +1,215 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { after, test } from "node:test";
 import { JSDOM } from "jsdom";
 
-test("Files searches and previews exact targets across roots", async t => {
-  const { window } = new JSDOM("<!doctype html>", { pretendToBeVisual: true });
-  t.after(() => window.close());
-  for (const key of [
-    "window", "document", "Element", "HTMLElement", "HTMLDivElement", "HTMLStyleElement",
-    "HTMLTemplateElement", "HTMLButtonElement", "HTMLInputElement", "ShadowRoot", "SVGElement",
-    "customElements", "Node", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame",
-  ]) globalThis[key] = window[key];
-  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
-  // tsx uses the classic JSX runtime for the linked package in node_modules.
-  globalThis.React = await import("react");
+const { window } = new JSDOM("<!doctype html>", { pretendToBeVisual: true });
+after(() => window.close());
+for (const key of [
+  "window", "document", "Element", "HTMLElement", "HTMLDivElement", "HTMLStyleElement",
+  "HTMLTemplateElement", "HTMLButtonElement", "HTMLInputElement", "ShadowRoot", "SVGElement",
+  "customElements", "Node", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame",
+]) globalThis[key] = window[key];
+globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+// Tall enough that the virtualized tree renders every row.
+Object.defineProperty(window.HTMLElement.prototype, "clientHeight", { value: 50_000 });
+// tsx uses the classic JSX runtime for the linked package in node_modules.
+globalThis.React = await import("react");
 
-  const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
-  const { fireEvent, waitFor } = await import("@testing-library/react");
-  const app = await loadPluginApp(() => import("../app.tsx"));
-  const tab = app.tabs.find(tab => tab.title === "Files");
-  assert.equal(tab.context.kind, "thread");
-  const path = 'docs/guide #1%"雪.md';
-  const storage = "Thread storage · outside workspace";
-  const row = (folderPath = null) => ({ kind: "file", path, folderPath });
-  let files = [row(), row("/north/shared"), row("/south/shared"), row("/north/shared"),
-    row("/extra/Workspace"), row("/extra/" + storage), row("relative"), { ...row(), path: "../outside" }];
-  let stored = [row(), { ...row(), path: "/outside" }];
-  const slot = renderSlot(tab, { threadId: "thread-one", environment: { id: "env-one" } }, {
-    sdk: {
-      environments: {
-        paths: async () => ({ paths: files, truncated: false }),
-        get: async ({ environmentId }) => ({ id: environmentId, hostId: "machine-one" }),
-      },
-      threads: { storagePaths: async () => {
-        if (!stored) throw new Error("unavailable");
-        return { paths: stored, truncated: false };
-      } },
-    },
-    openFilePreview: () => true,
-  });
+const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/app");
+const { fireEvent, waitFor } = await import("@testing-library/react");
+const app = await loadPluginApp(() => import("../app.tsx"));
+const tab = app.tabs.find(tab => tab.title === "Files");
+const storage = "Thread storage · outside workspace";
+
+// Like bb: a depth-first walk that stops at the limit, skips excluded names and
+// fails on an unreadable folder. Folders are nested objects, files are true.
+function listPaths(tree, { excludeNames = [], limit }) {
+  const paths = [];
+  function walk(folder, prefix) {
+    if (folder === "unreadable") throw new Error("EACCES");
+    for (const [name, child] of Object.entries(folder)) {
+      if (paths.length > limit) return;
+      const path = prefix + name;
+      if (excludeNames.includes(name) || excludeNames.includes(path)) continue;
+      paths.push({ kind: child === true ? "file" : "directory", name, path });
+      if (child !== true) walk(child, path + "/");
+    }
+  }
+  walk(tree, "");
+  return { paths: paths.slice(0, limit), truncated: paths.length > limit };
+}
+
+function openFiles(t, sdk) {
+  const slot = renderSlot(tab, { threadId: "thread-one", environment: { id: "env-one" } }, { sdk, openFilePreview: () => true });
   t.after(() => slot.lifecycle.unmount());
-  const shadow = () => slot.container.querySelector("file-tree-container").shadowRoot;
+  const buttons = () => [...slot.container.querySelector("file-tree-container")?.shadowRoot.querySelectorAll("button") ?? []];
   const findRow = predicate => waitFor(() => {
-    const item = [...shadow().querySelectorAll("button")].find(predicate);
+    const item = buttons().find(predicate);
     assert.ok(item);
     return item;
   });
-  const expand = async name => fireEvent.click(await findRow(item =>
-    item.getAttribute("aria-expanded") === "false" && item.textContent === name));
-  const file = name => findRow(item => item.dataset.bbFile === name + "/" + path);
-  const refresh = () => fireEvent.click(slot.getByRole("button", { name: "Refresh files" }));
+  return {
+    slot, buttons, findRow,
+    expand: async name => fireEvent.click(await findRow(item =>
+      item.getAttribute("aria-expanded") === "false" && item.textContent === name)),
+    request: method => slot.inspection.sdkCalls.findLast(call => call.method === method).args[0],
+    refresh: async () => {
+      const button = slot.getByRole("button", { name: "Refresh files" });
+      await waitFor(() => assert.equal(button.disabled, false));
+      fireEvent.click(button);
+    },
+  };
+}
+
+test("Files browses, searches and previews exact targets across roots", async t => {
+  assert.equal(tab.context.kind, "thread");
+  const name = 'guide #1%"雪.md';
+  const path = "docs/" + name;
+  const row = (folderPath = null) => ({ kind: "file", path, folderPath });
+  const extras = ["/north/shared", "/south/shared", "/extra/Workspace", "/extra/" + storage];
+  let files = [row(), ...extras.map(row), row("/north/shared"), row("relative"), { ...row(), path: "../outside" }];
+  let stored = [row(), { ...row(), path: "/outside" }];
+  const { slot, findRow, expand, request, refresh } = openFiles(t, {
+    environments: {
+      paths: async ({ folders }) => ({ paths: folders === "main" ? files.filter(row => !row.folderPath) : files, truncated: false }),
+      get: async ({ environmentId }) => ({ id: environmentId, hostId: "machine-one", path: "/work/project" }),
+      experimental_repos: async () => ({ repos: [], truncated: false }),
+    },
+    files: { listPaths: async args => listPaths({ docs: { [name]: true } }[args.path.split("/").at(-1)]
+      ?? { docs: { [name]: true } }, args) },
+    threads: {
+      storageLocation: async () => ({ hostId: "machine-two", storageRootPath: "/stored/thread-one" }),
+      storagePaths: async () => {
+        if (!stored) throw new Error("unavailable");
+        return { paths: stored, truncated: false };
+      },
+    },
+  });
+  const file = root => findRow(item => item.dataset.bbFile === root + "/" + path);
   const previews = () => slot.inspection.navigateCalls.map(call => {
     assert.equal(call.method, "experimental_openFilePreview");
     assert.equal(call.options.location, null);
     return call.options.target;
   });
 
-  await slot.findByText("6 files");
-  const calls = slot.inspection.sdkCalls;
-  const request = method => calls.findLast(call => call.method === method).args[0];
-  assert.equal(request("environments.paths").environmentId, "env-one");
-  assert.equal(request("environments.paths").folders, undefined);
-  assert.equal(request("environments.get").environmentId, "env-one");
-  assert.equal(request("threads.storagePaths").threadId, "thread-one");
-  assert.equal(request("threads.storagePaths").limit, 10_000);
-
-  for (const name of ["Workspace", storage, "shared ‹ north", "shared ‹ south", "Workspace ‹ extra", storage + " ‹ extra"]) {
-    await expand(name);
+  for (const root of ["Workspace", storage, "shared ‹ north", "shared ‹ south", "Workspace ‹ extra", storage + " ‹ extra"]) {
+    await expand(root);
     await expand("docs");
-    fireEvent.click(await file(name));
+    fireEvent.click(await file(root));
+    const folder = { Workspace: "/work/project", [storage]: "/stored/thread-one" }[root];
+    if (folder) assert.equal(request("files.listPaths").path, folder + "/docs");
   }
+  assert.equal(request("environments.get").environmentId, "env-one");
+  assert.equal(request("threads.storageLocation").threadId, "thread-one");
   assert.deepEqual(previews(), [
     { kind: "workspace", environmentId: "env-one", path },
     { kind: "thread-storage", threadId: "thread-one", path },
-    ...["/north/shared", "/south/shared", "/extra/Workspace", "/extra/" + storage].map(root =>
-      ({ kind: "host", hostId: "machine-one", path: root + "/" + path })),
+    ...extras.map(root => ({ kind: "host", hostId: "machine-one", path: root + "/" + path })),
   ]);
 
   files = [row("/south/shared")];
   const search = slot.getByRole("searchbox");
   fireEvent.change(search, { target: { value: "guide" } });
-  await slot.findByText("2 files");
+  await slot.findByText(/^2 files\./);
   assert.equal(request("environments.paths").query, "guide");
   assert.equal(request("threads.storagePaths").query, "guide");
   fireEvent.click(await file("shared ‹ south"));
   assert.equal(previews().at(-1).path, "/south/shared/" + path);
   fireEvent.click(await file(storage));
   files = [row()];
-  refresh();
+  await refresh();
   await file("Workspace");
   assert.equal((await file(storage)).getAttribute("aria-selected"), "true");
   assert.equal((await file("Workspace")).getAttribute("aria-selected"), "false");
 
   stored = null;
-  refresh();
-  await slot.findByText("Could not load thread storage.");
+  await refresh();
+  await slot.findByText("Could not search thread storage.");
   fireEvent.click(await file("Workspace"));
   assert.deepEqual(previews().at(-1), previews()[0]);
   stored = [];
   files = [];
-  refresh();
-  await slot.findByText("No matching files.");
+  await refresh();
+  await slot.findByText(/^No matching files\./);
   assert.equal(slot.queryByRole("alert"), null);
 
-  const before = calls.length;
+  const before = slot.inspection.sdkCalls.length;
   slot.lifecycle.rerender(React.createElement(tab.component, { threadId: "thread-two", environment: null }));
   await slot.findByText(/this thread has no environment/);
   assert.equal(slot.queryByRole("searchbox"), null);
-  assert.equal(calls.length, before);
+  assert.equal(slot.inspection.sdkCalls.length, before);
+});
+
+test("Files shows every top-level folder and counts the entries it hides", async t => {
+  const many = (count, prefix) => Object.fromEntries(Array.from({ length: count }, (_, i) => [prefix + i, true]));
+  const project = {
+    archive: many(10_001, "scan-"), photos: many(450, "photo-"), node_modules: { pkg: many(3, "file-") },
+    ".config": { "app.json": true }, "notes.md": true, "debug.log": true, ".env": true,
+  };
+  let listing = { paths: ["archive", "photos", ".config", "notes.md"].map(path => ({ kind: "file", path, folderPath: null })), truncated: false };
+  const { slot, buttons, findRow, expand, request, refresh } = openFiles(t, {
+    environments: {
+      paths: async ({ folders, query }) => query ? { paths: [
+        { kind: "file", path: "notes.md", folderPath: null }, { kind: "file", path: ".config/app.json", folderPath: null },
+      ], truncated: true } : folders === "main" ? listing : { paths: [], truncated: false },
+      get: async () => ({ id: "env-one", hostId: "machine-one", path: "/work/project" }),
+      experimental_repos: async () => ({ repos: [{ source: "main", label: "", path: "/work/project", rootPath: "/work/project" }], truncated: false }),
+    },
+    files: { listPaths: async args => listPaths(args.path === "/work/project" ? project : project[args.path.split("/").at(-1)], args) },
+    hosts: { directory: async () => ({ entries: Object.entries(project).filter(([name]) => !/^\.|^node_modules$/.test(name))
+      .map(([name, child]) => ({ name, kind: child === true ? "file" : "directory" })) }) },
+    threads: {
+      storageLocation: async () => ({ hostId: "machine-one", storageRootPath: "/stored/thread-one" }),
+      storagePaths: async () => ({ paths: [], truncated: false }),
+    },
+  });
+  const note = text => findRow(item => item.textContent.includes(text));
+  const names = () => buttons().filter(item => item.getAttribute("aria-level") === "2")
+    .map(item => item.textContent.replace(/[\ufeff\u200e]/g, ""));
+  const ignored = slot.getByLabelText("Show ignored");
+  const dots = slot.getByLabelText("Show dot files");
+
+  // The first folder alone exceeds bb's limit, so the tab lists again without it.
+  await expand("Workspace");
+  await note("… 3 more hidden (ignored)");
+  assert.deepEqual(names(), [".config", "archive", "photos", "notes.md", "… 3 more hidden (ignored)"]);
+  const calls = slot.inspection.sdkCalls.filter(call => call.method === "files.listPaths");
+  assert.deepEqual(calls.map(call => call.args[0].excludeNames), [[], ["archive"]]);
+
+  fireEvent.click(dots);
+  await note("… 4 more hidden (1 dot entry, 3 ignored)");
+  assert.ok(!names().includes(".config"));
+  fireEvent.click(ignored);
+  await note("… 2 more hidden (dot entries)");
+  fireEvent.click(dots);
+  await waitFor(() => assert.deepEqual(names(),
+    [".config", "archive", "node_modules", "photos", ".env", "debug.log", "notes.md"]));
+
+  await expand("photos");
+  for (const hidden of [250, 50]) {
+    await note(`… ${hidden} more hidden (not loaded yet)`);
+    fireEvent.click(await note("Load more"));
+  }
+  await waitFor(() => assert.ok(!buttons().some(item => /Load more|more hidden/.test(item.textContent))));
+  await expand("archive");
+  await note("… at least 9,800 more hidden (not loaded yet, bb's 10,000-entry limit)");
+
+  const search = slot.getByRole("searchbox");
+  fireEvent.click(ignored);
+  fireEvent.click(dots);
+  fireEvent.change(search, { target: { value: "o" } });
+  await slot.findByText(/^1 file\. Partial results: .* 1 more in dot files and folders\. Ignored files were not searched\.$/);
+  fireEvent.click(ignored);
+  await waitFor(() => assert.equal(request("files.listPaths").query, "o"));
+  assert.deepEqual(request("files.listPaths").excludeNames, []);
+  fireEvent.click(ignored);
+  fireEvent.click(dots);
+  fireEvent.change(search, { target: { value: "" } });
+
+  // A capped list cannot say what Git ignores. An unreadable folder must not hide the rest.
+  listing = { paths: [{ kind: "file", path: "notes.md", folderPath: null }], truncated: true };
+  project.locked = "unreadable";
+  await refresh();
+  await note("… 7 more hidden (not checked for ignore rules)");
+  await slot.findByText(/could not check every entry against Git's ignore rules/);
 });

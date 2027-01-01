@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- **Files** in a thread loads each folder when you expand it, so large workspaces show every top-level folder. Folders show 200 entries at a time, with **Load more** for the rest.
+- Git-ignored entries are hidden until you turn on **Show ignored**. Turn off **Show dot files** to hide dot entries. Each folder says how many entries it hides and why.
+- A review of a file in an additional folder stays open while bb still lists that folder, even if the file itself is gone.
+
 ## 0.6.0
 
 - Compare refs in a checkout on any machine. When its machine is offline, commits are compared in the project's checkout on the first machine online. A ref the checkout lacks is fetched from its remote first, without tags or working tree changes.

@@ -1,8 +1,9 @@
 import { experimental_Icon as Icon, useSdk, type ExperimentalLiveFileTarget } from "@get-bb/plugin-sdk/app";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { listFiles, sameTarget } from "./listing";
-import { label } from "./paths";
-import { FileTree } from "./tree";
+import { displayPath, listFolder, loadOverview, searchFiles, type Overview, type Root } from "./listing";
+import { label, parents } from "./paths";
+import { buildRows, type LoadedFolder, type Row } from "./rows";
+import { FileTree, LazyTree } from "./tree";
 
 export interface FileBrowserProps {
   threadId: string;
@@ -21,7 +22,10 @@ export function FileBrowser(props: FileBrowserProps) {
   return <Browser key={JSON.stringify([threadId, environmentId])} {...props} environmentId={environmentId} />;
 }
 
-type Listing = Awaited<ReturnType<typeof listFiles>>;
+interface Request { overview: Overview; query: string; showIgnored: boolean; showDots: boolean }
+type Results = Awaited<ReturnType<typeof searchFiles>> & { request: Request };
+// Check Git's ignore rules again when a folder has new entries after this long.
+const recheckAfter = 5_000;
 
 // bb's Tailwind pass only scans the consuming plugin, not linked packages.
 const styles = `
@@ -30,15 +34,17 @@ const styles = `
     background: var(--background); color: var(--foreground); font-size: 12px;
   }
   .bb-file-browser > header {
-    display: flex; align-items: center; gap: 4px; padding: 8px; border-bottom: 1px solid var(--border);
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 8px; border-bottom: 1px solid var(--border);
   }
-  .bb-file-browser > header input {
+  .bb-file-browser > header input[type="search"] {
     flex: 1; min-width: 0; height: 36px; border: 1px solid var(--border); border-radius: 6px;
     background: var(--background); padding: 0 8px; font-size: 14px;
   }
   .bb-file-browser > header button {
     display: grid; place-items: center; cursor: pointer; width: 36px; height: 36px; border-radius: 6px;
   }
+  .bb-file-browser > header div { display: flex; flex-wrap: wrap; gap: 4px 16px; width: 100%; padding: 4px 2px 0 }
+  .bb-file-browser > header label { display: flex; align-items: center; gap: 6px; cursor: pointer }
   .bb-file-browser > header button:hover { background: var(--state-hover) }
   .bb-file-browser > header button:disabled { opacity: .5; cursor: default }
   .bb-file-browser > header :focus-visible { outline: 2px solid var(--ring, Highlight) }
@@ -47,7 +53,8 @@ const styles = `
     border-top: 1px solid var(--border); padding: 8px 12px; color: var(--muted-foreground);
   }
   @media (any-pointer: coarse) {
-    .bb-file-browser > header input { height: 44px; font-size: 16px }
+    .bb-file-browser > header input[type="search"] { height: 44px; font-size: 16px }
+    .bb-file-browser > header label { min-height: 44px }
     .bb-file-browser > header button { height: 44px; width: 44px }
   }
 `;
@@ -55,63 +62,155 @@ const styles = `
 function Browser({ threadId, environmentId, selected, onSelect, onSelectedPath, onRefresh }: FileBrowserProps & { environmentId: string }) {
   const sdk = useSdk();
   const [query, setQuery] = useState("");
-  const [refresh, setRefresh] = useState(0);
+  const [showIgnored, setShowIgnored] = useState(false);
+  const [showDots, setShowDots] = useState(true);
   const [loading, setLoading] = useState(true);
-  const [listing, setListing] = useState<Listing>();
-  const extras = useRef<Listing["extras"]>(new Map());
+  const [checks, setChecks] = useState(0);
+  const [overview, setOverview] = useState<Overview>();
+  const [results, setResults] = useState<Results>();
+  // A refresh starts a new generation. Older folders stay visible until they reload.
+  const [generation, setGeneration] = useState(0);
+  // These keys are folder rows in the tree, such as "Workspace/docs/".
+  const [folders, setFolders] = useState<ReadonlyMap<string, LoadedFolder>>(new Map());
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [pages, setPages] = useState<ReadonlyMap<string, number>>(new Map());
 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    setLoading(true);
-    const timer = setTimeout(async () => {
-      const next = await listFiles(sdk, threadId, environmentId, query, signal, query ? extras.current : undefined);
+    void loadOverview(sdk, threadId, environmentId, signal).then(next => {
       if (signal.aborted) return;
-      extras.current = next.extras;
-      setListing(next);
+      setOverview(next);
       setLoading(false);
-    }, query ? 200 : 0);
+    });
+    return () => controller.abort();
+  }, [sdk, threadId, environmentId, generation, checks]);
+
+  const request = useMemo(() => query && overview ? { overview, query, showIgnored, showDots } : undefined,
+    [overview, query, showIgnored, showDots]);
+  useEffect(() => {
+    if (!request) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(async () => {
+      const next = await searchFiles(sdk, threadId, environmentId, request.overview, request, signal);
+      if (!signal.aborted) setResults({ ...next, request });
+    }, 200);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [threadId, environmentId, sdk, query, refresh]);
+  }, [sdk, threadId, environmentId, request]);
 
-  const current = listing?.query === query ? listing : undefined;
-  const count = current?.paths.length ?? 0;
-  const selectedPath = useMemo(() => {
-    if (!current || !selected) return;
-    for (const [path, target] of current.targets) if (sameTarget(target, selected)) return path;
-  }, [current, selected]);
+  const rows = useMemo(() => buildRows(overview?.roots ?? [], folders, pages, { showIgnored, showDots }),
+    [overview, folders, pages, showIgnored, showDots]);
+  const requests = useRef(new Map<string, AbortController>());
+  useEffect(() => () => {
+    for (const controller of requests.current.values()) controller.abort();
+    requests.current.clear();
+  }, [sdk, generation]);
+  useEffect(() => {
+    if (query || !overview) return;
+    async function load(key: string, { root, path }: { root: Root; path: string }) {
+      const controller = new AbortController();
+      const { signal } = controller;
+      requests.current.set(key, controller);
+      const startedAt = Date.now();
+      const folder = await listFolder(sdk, root, path, signal).catch(() => ({ error: true as const }));
+      if (signal.aborted) return;
+      requests.current.delete(key);
+      setFolders(folders => new Map(folders).set(key, { ...folder, rootId: root.id, generation }));
+      // An entry created after the last check is missing from it, like an ignored one.
+      if (!("error" in folder) && root.git && startedAt - overview!.checkedAt > recheckAfter
+        && folder.entries.some(({ name }) => !root.git!.listed.has(path ? path + "/" + name : name))) setChecks(n => n + 1);
+    }
+    for (const key of expanded) {
+      const row = rows.get(key);
+      if (row?.kind !== "folder" || requests.current.has(key)) continue;
+      const folder = folders.get(key);
+      if (folder?.rootId === row.root.id && folder.generation === generation) continue;
+      if (parents(key).every(parent => expanded.has(parent))) void load(key, row);
+    }
+  }, [sdk, query, overview, generation, rows, folders, expanded]);
+
+  const selectedPath = useMemo(() => overview && selected ? displayPath(overview.roots, selected) : undefined, [overview, selected]);
   useLayoutEffect(() => {
-    if (!current || loading || selected?.kind !== "host") return;
+    if (!overview || loading || selected?.kind !== "host") return;
     if (selectedPath) onSelectedPath?.(label(selectedPath));
-    else if (current.completeEnvironment) onSelectedPath?.(null);
-  }, [current, loading, selected, selectedPath, onSelectedPath]);
+    else if (overview.completeExtras) onSelectedPath?.(null);
+  }, [overview, loading, selected, selectedPath, onSelectedPath]);
+
+  function search(value: string) {
+    setQuery(value);
+    if (query && !value) {
+      // The folders may have changed during the search.
+      setLoading(true);
+      setChecks(n => n + 1);
+    }
+  }
+  function activate(key: string, row: Row) {
+    if (row.kind === "file" && !loading) onSelect(row.root.target(row.path), key);
+    if (row.kind === "more") setPages(pages => new Map(pages).set(row.folder, (pages.get(row.folder) ?? 1) + 1));
+    if (row.kind === "retry") setFolders(folders => {
+      const next = new Map(folders);
+      next.delete(row.folder);
+      return next;
+    });
+  }
+
+  const found = query && results?.query === query ? results : undefined;
+  const searching = !!query && (!found || found.request !== request);
+  const uncheckable = !showIgnored && overview?.roots.some(root => root.git && !root.git.complete);
+  const errors = [...overview?.errors ?? [], ...found?.errors ?? []];
+  const status = loading || searching ? ["Loading files…"] : found ? [
+    found.paths.length ? `${found.paths.length.toLocaleString("en")} ${found.paths.length === 1 ? "file" : "files"}.` : "No matching files.",
+    found.truncated && "Partial results: bb returns up to 10,000 matches per search. Refine your search to see more.",
+    found.dots > 0 && `${found.dots.toLocaleString("en")} more in dot files and folders.`,
+    !showIgnored && "Ignored files were not searched.",
+  ] : [
+    uncheckable && "bb could not check every entry against Git's ignore rules. Turn on Show ignored to see the unchecked entries.",
+    overview && !overview.completeExtras && !overview.errors.length && "Some additional folders may be missing because bb's list reached its 10,000-entry limit.",
+  ];
+  const message = status.filter(Boolean).join(" ");
   return <div className="bb-file-browser">
     <style>{styles}</style>
     <header>
       <input type="search" aria-label="Search files" placeholder="Search files" value={query} maxLength={256}
-        onChange={event => setQuery(event.currentTarget.value)} />
+        onChange={event => search(event.currentTarget.value)} />
       <button type="button" aria-label="Refresh files" title="Refresh files" disabled={loading}
-        onClick={() => { setRefresh(n => n + 1); onRefresh?.(); }}>
+        onClick={() => { setLoading(true); setGeneration(n => n + 1); onRefresh?.(); }}>
         <Icon name="RotateCcw" aria-hidden />
       </button>
+      <div>
+        <label title="Entries that Git ignores, and folders that bb skips, such as node_modules">
+          <input type="checkbox" checked={showIgnored} onChange={event => setShowIgnored(event.currentTarget.checked)} />
+          Show ignored
+        </label>
+        <label title="Files and folders whose names start with a dot">
+          <input type="checkbox" checked={showDots} onChange={event => setShowDots(event.currentTarget.checked)} />
+          Show dot files
+        </label>
+      </div>
     </header>
-    {current?.errors.map(error => <p key={error} role="alert">{error}</p>)}
+    {errors.map(error => <p key={error} role="alert">{error}</p>)}
     <div style={{ minHeight: 0, flex: 1, paddingBlock: 4 }}>
-      {current && current.roots.length > 0 && <FileTree paths={current.paths} roots={current.roots}
-        selectedPath={selectedPath} initialExpansion={query ? "open" : "closed"}
+      {query ? found && found.roots.length > 0 && <FileTree paths={found.paths} roots={found.roots}
+        selectedPath={selectedPath} initialExpansion="open"
         onSelect={path => {
-          const target = current.targets.get(path);
-          if (target && !loading) onSelect(target, label(path));
-        }} />}
+          const target = found.targets.get(path);
+          if (!target || loading || searching) return;
+          // Show the file in its folder when the search is cleared.
+          setExpanded(expanded => new Set([...expanded, ...parents(label(path))]));
+          onSelect(target, label(path));
+        }} />
+      : overview && overview.roots.length > 0 && <LazyTree rows={rows} roots={overview.roots.map(root => root.label)}
+        expanded={expanded} selected={selectedPath && label(selectedPath)} onActivate={activate}
+        onToggle={(folder, open) => setExpanded(expanded => {
+          const next = new Set(expanded);
+          if (open) next.add(folder); else next.delete(folder);
+          return next;
+        })} />}
     </div>
-    <div role="status">
-      {loading ? "Loading files…" : !current || !current.roots.length ? null :
-        current.truncated ? `Showing ${count.toLocaleString()} files. Refine your search to see more.` :
-        count ? `${count.toLocaleString()} ${count === 1 ? "file" : "files"}` :
-        query ? "No matching files." : "No files found."}
-    </div>
+    {message && <div role="status">{message}</div>}
   </div>;
 }
