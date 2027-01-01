@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- See each machine's free and total space in the machine list before any scan, read with dysk.
+- The navigation badge counts machines below their low-space threshold. Set `lowSpaceGB` per machine in the Machines setting; a machine without it is never counted.
+- New setting **Free space refresh (seconds)**, default 900. The bb server reads free space on that cadence, also while the page is closed. The read only runs dysk: it never scans or cleans.
+
 ## 0.5.1
 
 - Scan again after upgrading. Ended agent sessions from an older scan cannot be reviewed.

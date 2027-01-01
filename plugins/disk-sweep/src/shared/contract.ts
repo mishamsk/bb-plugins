@@ -8,10 +8,13 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
-  dockerSchema, extraCapacitySchema, itemSchema, machineSchema, machineStateSchema, operationSchema, outcomeSchema, refusalSchema, reportSchema,
+  dockerSchema, extraCapacitySchema, itemSchema, machineFreeSpaceSchema, machineSchema, machineStateSchema, operationSchema, outcomeSchema, refusalSchema, reportSchema,
   reviewedPlanSchema, selectionSchema, shellInfoSchema, snapshotsSchema, sourceStatusSchema, toolStatusSchema, uncoveredSchema, volumeSchema,
 } from "./model.ts";
 import { limits, resolvedMachineSchema } from "./settings.ts";
+
+/** RPC tag of free-space readings and the badge. */
+export const freeSpaceTag = "free-space";
 
 const machine = resolvedMachineSchema;
 /**
@@ -143,6 +146,21 @@ export const uiContract = defineRpcContract({
   machines: {
     input: z.null(),
     output: z.object({ machines: z.array(machineSchema) }).strict(),
+  },
+  /**
+   * Each machine's main volume as dysk last read it, no scan. The first call after bb starts, and
+   * `refresh: true`, wait for a fresh read of every online machine; otherwise the last readings.
+   */
+  freeSpace: {
+    input: z.object({ refresh: z.boolean().optional() }).strict().nullable(),
+    output: z.object({ machines: z.array(machineFreeSpaceSchema) }).strict(),
+    tags: () => [freeSpaceTag],
+  },
+  /** Machines whose last reading is below their set low-space threshold. Never reads a machine. */
+  badge: {
+    input: z.null(),
+    output: z.object({ count: z.number().int().nonnegative() }).strict(),
+    tags: () => [freeSpaceTag],
   },
   state: {
     input: z.object({ machineId: z.string().min(1) }).strict(),

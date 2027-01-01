@@ -12,7 +12,7 @@ import { hostContract, hostSignals } from "../shared/contract.ts";
 import { digestOperation, sealOperation } from "../shared/digest.ts";
 import {
   fillGain, forceActionId, inInventory, itemSchema, operationId, reportSchema, type Item, type Machine, type MachineState, type Operation, type Outcome, type Refusal,
-  type Report, type ReviewedPlan, type Run, type Selection, type SourceStatus,
+  type Report, type ReviewedPlan, type Run, type Selection, type SourceStatus, type Volume,
 } from "../shared/model.ts";
 import { limits, resolveMachine, type ResolvedMachine } from "../shared/settings.ts";
 import { totals } from "../shared/overlap.ts";
@@ -30,6 +30,8 @@ export type ServerDeps = {
   settings(): Promise<{ machines: string; scanTimeoutMinutes: number }>;
   storeDir(): string;
   publish(machineId: string): void;
+  /** A main-volume reading taken by a scan or a cleanup, for the free-space view. */
+  onVolume?(machineId: string, volume: Volume): void;
   log(text: string): void;
   now(): number;
 };
@@ -237,6 +239,7 @@ export class ServerService {
         sources: [...scan.sources, ...statuses], items: [...scan.items, ...filled], errors: [...scan.errors, ...errors],
       });
       entry.report = report;
+      if (report.volume) this.deps.onVolume?.(machine.id, report.volume);
       entry.scan = { state: "done", startedAt, progress: null, error: null };
       await this.save(machine.id, report).catch(error => this.deps.log(`Could not save the report: ${errorText(error)}`));
       return report;
@@ -395,7 +398,11 @@ export class ServerService {
     const signal = new AbortController().signal;
     try {
       const resolved = await this.resolved(machine);
-      const free = async () => (await this.deps.host.call("volume", { machine: resolved }, { hostId: machine.id, timeoutMs: 60000 }).catch(() => null))?.volume?.availableBytes ?? null;
+      const free = async () => {
+        const volume = (await this.deps.host.call("volume", { machine: resolved }, { hostId: machine.id, timeoutMs: 60000 }).catch(() => null))?.volume ?? null;
+        if (volume) this.deps.onVolume?.(machine.id, volume);
+        return volume?.availableBytes ?? null;
+      };
       run.freeBefore = await free();
       for (const operation of plan.operations) {
         const outcome = await this.applyOne(resolved, machine, operation, signal).catch((error): Outcome => ({

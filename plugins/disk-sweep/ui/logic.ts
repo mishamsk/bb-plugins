@@ -1,7 +1,7 @@
 // Owner: C. Pure page logic: selection, archived shortcuts, totals and formatting. No React, so
 // tests/ui.test.ts covers it directly.
 import { forceActionId, inInventory, removeImageActionId } from "../src/shared/model.ts";
-import type { ActionOffer, Estimate, Item, Machine, MachineState, Operation, Outcome, Report, ReviewedPlan, Run, Selection, SourceId, ThreadLink } from "../src/shared/model.ts";
+import type { ActionOffer, Estimate, Item, Machine, MachineFreeSpace, MachineState, Operation, Outcome, Report, ReviewedPlan, Run, Selection, SourceId, ThreadLink } from "../src/shared/model.ts";
 import { limits } from "../src/shared/settings.ts";
 
 // ── Formatting ────────────────────────────────────────────────────────────────────────────────
@@ -61,6 +61,13 @@ export function ago(at: number, now: number): string {
   const hours = Math.round(minutes / 60);
   if (hours < 36) return `${hours} h ago`;
   return `${Math.round(hours / 24)} d ago`;
+}
+
+/** One machine's free space for the machine picker, from the last dysk reading (no scan). */
+export function freeSpaceText(row: MachineFreeSpace | undefined, loading: boolean): string {
+  if (row?.volume) return `${formatBytes(row.volume.availableBytes)} free of ${formatBytes(row.volume.totalBytes)}`;
+  if (row?.error) return "Free space could not be read";
+  return loading ? "Reading free space…" : "Free space not read yet";
 }
 
 // ── Sections and groups ───────────────────────────────────────────────────────────────────────

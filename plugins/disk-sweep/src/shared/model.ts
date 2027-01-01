@@ -359,6 +359,21 @@ export const machineSchema = z.object({
 }).strict();
 export type Machine = z.infer<typeof machineSchema>;
 
+/**
+ * One machine's main volume as dysk last read it, without a scan. `volume` and `readAt` keep the
+ * last good reading when a later read fails (`error`) or the machine is offline. `lowSpaceBytes` is
+ * the machine's threshold, null when none is set; `low` is true only below a set threshold.
+ */
+export const machineFreeSpaceSchema = z.object({
+  machineId: z.string(),
+  volume: volumeSchema.nullable(),
+  readAt: z.number().nullable(),
+  error: z.string().nullable(),
+  lowSpaceBytes: bytes.nullable(),
+  low: z.boolean(),
+}).strict();
+export type MachineFreeSpace = z.infer<typeof machineFreeSpaceSchema>;
+
 export const scanJobSchema = z.object({
   state: z.enum(["idle", "running", "done", "failed", "cancelled"]),
   startedAt: z.number().nullable(),

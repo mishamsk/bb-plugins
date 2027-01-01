@@ -6,7 +6,7 @@ import { Button } from "../components/ui/button.tsx";
 import { Icon } from "../components/ui/icon.tsx";
 import { cn } from "../lib/utils.ts";
 import { stateChannel, uiContract } from "../src/shared/contract.ts";
-import type { Item, Machine, MachineState, Operation } from "../src/shared/model.ts";
+import type { Item, Machine, MachineFreeSpace, MachineState, Operation } from "../src/shared/model.ts";
 import { limits } from "../src/shared/settings.ts";
 import { DockerPanel } from "./docker.tsx";
 import { ItemSections } from "./items.tsx";
@@ -34,6 +34,8 @@ export function DiskSweepPage() {
   const rpc = useRpc<typeof uiContract>();
   const navigate = useBbNavigate();
   const machines = useRpcQuery({ contract: uiContract, method: "machines", input: null });
+  // Free space from dysk, read without a scan; the server refreshes it in the background.
+  const freeSpace = useRpcQuery({ contract: uiContract, method: "freeSpace", input: {} });
   const [machineId, setMachineId] = useState<string | null>(null);
   const [state, setState] = useState<MachineState | null>(null);
   const [stateError, setStateError] = useState<string | null>(null);
@@ -146,6 +148,7 @@ export function DiskSweepPage() {
 
   return <DiskSweepView
     machines={machines.data?.machines} machinesLoading={machines.isLoading} machinesError={machines.error?.message ?? null}
+    freeSpace={freeSpace.data?.machines} freeSpaceLoading={freeSpace.isLoading}
     machineId={machineId} machine={machine} onSelectMachine={selectMachine}
     state={state} stateError={stateError} busy={busy} actionError={actionError} now={now}
     selection={selection} setSelection={setSelection} applied={applied}
@@ -156,6 +159,7 @@ export function DiskSweepPage() {
 
 export type DiskSweepViewProps = {
   machines: Machine[] | undefined; machinesLoading: boolean; machinesError: string | null;
+  freeSpace: MachineFreeSpace[] | undefined; freeSpaceLoading: boolean;
   machineId: string | null; machine: Machine | null; onSelectMachine: (id: string) => void;
   state: MachineState | null; stateError: string | null;
   busy: null | "scan" | "dryRun" | "apply" | "discard"; actionError: { kind: "scan" | "dryRun" | "apply" | "discard"; text: string } | null; now: number;
@@ -249,7 +253,8 @@ export function DiskSweepView(props: DiskSweepViewProps) {
         </header>
 
         <section aria-label="Machine and scan" className="space-y-4 rounded-xl border border-border bg-card p-4 @min-[40rem]:p-5">
-          <MachinePicker machines={props.machines} loading={props.machinesLoading} error={props.machinesError} selected={props.machineId} onSelect={props.onSelectMachine} />
+          <MachinePicker machines={props.machines} loading={props.machinesLoading} error={props.machinesError} selected={props.machineId} onSelect={props.onSelectMachine}
+            freeSpace={props.freeSpace} freeSpaceLoading={props.freeSpaceLoading} now={now} />
           {props.machineId ? <ScanControl buttonRef={scanButton} machine={props.machine} state={state} busy={busy === "scan"} now={now} onScan={props.onScan} onCancel={props.onCancel} /> : null}
           {props.stateError ? <Banner tone="critical" title="Could not read this machine's state">{props.stateError}</Banner> : null}
           {props.actionError?.kind === "scan" ? <Banner tone="critical" title="The scan did not start">{props.actionError.text}</Banner> : null}
@@ -274,6 +279,13 @@ export function DiskSweepView(props: DiskSweepViewProps) {
       </div>
     </div>
   </>;
+}
+
+/** The nav badge: machines below their low-space threshold by the last dysk reading, if any. */
+export function useLowSpaceBadge() {
+  const { data } = useRpcQuery({ contract: uiContract, method: "badge", input: null });
+  const count = data?.count ?? 0;
+  return count > 0 ? { count, tone: "warning" as const, label: `${count} machine${count === 1 ? "" : "s"} low on space` } : null;
 }
 
 function EmptyScan() {

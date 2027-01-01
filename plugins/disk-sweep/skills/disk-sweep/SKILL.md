@@ -6,6 +6,7 @@ description: Read a machine's disk report with the Disk Sweep plugin (bb disk-sw
 # Disk Sweep
 
 - `bb disk-sweep scan --machine <id-or-name>` scans one machine and prints its report: main volume, Trash and purgeable local Time Machine snapshots (macOS), caches, old tool releases, bb worktrees and thread storage, agent temporary files, developer artifacts and app caches, local Docker or OrbStack usage, and uncovered space. Add `--json` for the full report.
+- For free space only, do not scan: `bb plugin rpc call disk-sweep freeSpace --json` returns each machine's last dysk reading (`volume.availableBytes`, `volume.totalBytes`, `readAt`), its threshold (`lowSpaceBytes`) and `low`. The server refreshes it in the background; it never scans or cleans.
 - A scan is read-only, but it runs dust over caches and the home folder and can take minutes. Run it only when asked.
 - There is no cleanup command. Point the user to the Disk Sweep page to select items, review the dry run and confirm. Do not call the plugin's page RPCs (`dryRun`, `apply`) yourself: a cleanup is the user's decision.
 - After an upgrade, suggest a fresh scan before selecting actions. Saved reports retain the older action list.
@@ -15,4 +16,4 @@ description: Read a machine's disk report with the Disk Sweep plugin (bb disk-sw
 - Force remove, clearing all of a Go cache, pip's cache or a separate cache, leftover thread storage folders, agent temporary files and the storage of idle open threads are individual user decisions on the page. Never run a row's `command` yourself.
 - Snapshot size is a lower bound of space only those snapshots hold; never add it to free space. `extraCapacity` estimates what macOS may free on demand and can cover the same space; never add it to anything.
 - If dust or dysk is missing, the scan stops and says so. Tools from mise may need a launcher in settings.
-- Per-machine settings (`bb plugin config disk-sweep`): `machines` JSON with `shell`, `binaries` (absolute path or fixed launcher list such as `["/path/to/mise","x","--","dust"]`) and `disabled` tools. Change them only when the user asks.
+- Per-machine settings (`bb plugin config disk-sweep`): `machines` JSON with `shell`, `binaries` (absolute path or fixed launcher list such as `["/path/to/mise","x","--","dust"]`, dysk included), `disabled` tools and `lowSpaceGB` (the badge counts the machine below this many GB free); `refreshSeconds` sets how often free space is read. Change them only when the user asks.
