@@ -24,6 +24,8 @@ These notes stay in memory and are lost when bb reloads. **Share as file** and *
 
 **Clear all** asks for confirmation and clears just this file, including earlier revisions. Other files and Changes reviews stay intact. Files has no Viewed marks.
 
+The separate [Files](../file-tree) plugin has comments in its own viewer. It keeps its notes apart from Annotate's, even on the same file.
+
 ## Review Changes
 
 1. Choose **Changes** in Annotate, or expand a patch in bb’s **Changes** and click **Annotate changes** beside **Annotate**. If several repositories have the same path, Annotate matches the patch or asks you to select the file. The tree shows parent folders as **↑**. Notes and exports keep bb’s original paths.

@@ -3,9 +3,8 @@ import { setImmediate as tick } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { getSingularPatch } from "@pierre/diffs";
-import { lineNote, type Note } from "./annotations.ts";
+import { collectReview, lineNote, reviewDraft, type Note } from "bb-annotation";
 import { changesContext, comparison, matchingPaths, patchKey, type ChangedFile, type Target } from "./git.ts";
-import { collectReview, reviewDraft } from "./review.ts";
 
 const base = { mergeBaseBranch: "trunk", baseRef: "abc123", commits: [] };
 const all = comparison(base, "all");

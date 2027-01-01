@@ -1,18 +1,25 @@
 import type { PluginBrowserBbSdk } from "@get-bb/plugin-sdk/app";
-import { z } from "zod";
-import { formatFiles, type Note } from "./annotations.ts";
-import type { ChangedFile, Target } from "./git.ts";
+import { formatFiles, type Note } from "./annotations";
 
-const savedReview = z.array(z.object({
-  path: z.string().min(1),
-  revision: z.string().min(1),
-  notes: z.array(z.object({
-    start: z.int().nonnegative(), end: z.int().nonnegative(),
-    mark: z.enum([" ", "+", "-"]), comment: z.string(),
-  }).refine(note => note.start <= note.end)),
-}));
-export type FileNotes = z.infer<typeof savedReview>[number];
-type FileRef = Pick<ChangedFile, "path" | "revision">;
+type FileRef = { path: string; revision: string };
+export type FileNotes = FileRef & { notes: Note[] };
+
+function isNote(value: unknown) {
+  const { start, end, mark, comment } = (value ?? {}) as Partial<Note>;
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start! >= 0 && start! <= end!
+    && [" ", "+", "-"].includes(mark!) && typeof comment === "string";
+}
+
+function isFileNotes(value: unknown): value is FileNotes {
+  const { path, revision, notes } = (value ?? {}) as Partial<FileNotes>;
+  return typeof path === "string" && !!path && typeof revision === "string" && !!revision
+    && Array.isArray(notes) && notes.every(isNote);
+}
+
+function parseReview(value: unknown) {
+  if (!Array.isArray(value) || !value.every(isFileNotes)) throw new Error("Invalid saved notes");
+  return value;
+}
 
 function matches(entry: FileNotes, file: FileRef) {
   return entry.path === file.path && entry.revision === file.revision;
@@ -50,7 +57,8 @@ const limit = "Notes exceed the thread’s 256 KiB limit. Copy or shorten them b
 // shares the writer, including edits made while an older write is in flight.
 const drafts = new Map<string, ReturnType<typeof createDraft>>();
 
-export type ReviewTarget = Target | { type: "file"; id: string } | { type: "refs"; from: string; to: string };
+/** What the notes are on, such as a file or a comparison. Part of the saved key. */
+export type ReviewTarget = { type: string; [detail: string]: string };
 
 export function reviewDraft(threads: Metadata, threadId: string, environmentId: string, target: ReviewTarget,
   onBackgroundError: (message: string) => void) {
@@ -81,7 +89,7 @@ function createDraft(threads: Metadata, threadId: string, key: string, id: strin
     publish({ entries: null, saving: false, error: null });
     try {
       const metadata = await threads.getPluginMetadata({ threadId });
-      const entries = savedReview.parse(Object.hasOwn(metadata, key) ? metadata[key] : []);
+      const entries = parseReview(Object.hasOwn(metadata, key) ? metadata[key] : []);
       publish({ entries, saving: false, error: null });
     } catch {
       publish({ entries: null, saving: false, error: "Could not load notes. Editing is paused to protect saved notes." });

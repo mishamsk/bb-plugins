@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-annotate",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "type": "module",
   "author": "mishamsk",
   "license": "MIT",
@@ -34,6 +34,7 @@
     "@get-bb/plugin-sdk": "0.6.255",
     "@noble/hashes": "^2.5.1",
     "@pierre/trees": "1.5.0",
+    "bb-annotation": "file:../../packages/annotation",
     "bb-file-tree": "file:../../packages/file-tree",
     "zod": "^4.6.7"
   },

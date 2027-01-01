@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.1
+
+- A new line comment takes the keyboard focus, so you can type right away.
+- The comment editor, saved notes and exports moved to a package shared with the Files plugin. Your saved notes stay as they are.
+
 ## 0.7.0
 
 - **Files** in a thread loads each folder when you expand it, so large workspaces show every top-level folder. Folders show 200 entries at a time, with **Load more** for the rest.

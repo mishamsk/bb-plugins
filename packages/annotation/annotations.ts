@@ -1,11 +1,12 @@
 import type { FileDiffMetadata, SelectedLineRange } from "@pierre/diffs";
 
-export interface Note {
+// A type rather than an interface, so that it also counts as JSON metadata.
+export type Note = {
   start: number;
   end: number;
   mark: " " | "+" | "-";
   comment: string;
-}
+};
 
 // Pierre labels both context and changed lines by pane. revdiff uses the
 // new line number for context, even when selected in the old pane.

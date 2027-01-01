@@ -9,11 +9,11 @@ import type { GitStatusEntry } from "@pierre/trees";
 import * as Pierre from "@pierre/trees/react";
 import { FileTree, FileTreeProvider } from "bb-file-tree";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import type { Note } from "./annotations";
-import { button, Editor, showDialog } from "./editor";
+import {
+  button, collectReview, EarlierNotes, Editor, Message, ReviewFooter, showDialog, useDraft, Warning,
+  type Context, type Note,
+} from "bb-annotation";
 import { changesContext, comparison, git, matchingPaths, patchKey, treePath, type ChangedFile, type ChangeSet, type Target } from "./git";
-import { collectReview } from "./review";
-import { EarlierNotes, Message, ReviewFooter, useDraft, Warning, type Context } from "./draft";
 import { Files, type Selection } from "./files";
 
 type Request = Required<Context> & { source?: { path: string; patch: string } };

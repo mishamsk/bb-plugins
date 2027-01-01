@@ -7,11 +7,13 @@ after(() => window.close());
 for (const key of [
   "window", "document", "Element", "HTMLElement", "HTMLDivElement", "HTMLStyleElement",
   "HTMLTemplateElement", "HTMLButtonElement", "HTMLInputElement", "ShadowRoot", "SVGElement",
-  "customElements", "Node", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame",
+  "customElements", "FormData", "Node", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame",
 ]) globalThis[key] = window[key];
-globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+globalThis.CSSStyleSheet = class { replaceSync() {} };
 // Tall enough that the virtualized tree renders every row.
 Object.defineProperty(window.HTMLElement.prototype, "clientHeight", { value: 50_000 });
+window.HTMLElement.prototype.scrollIntoView = () => {};
 // tsx uses the classic JSX runtime for the linked package in node_modules.
 globalThis.React = await import("react");
 
@@ -19,6 +21,7 @@ const { loadPluginApp, renderSlot } = await import("@get-bb/plugin-sdk/testing/a
 const { fireEvent, waitFor } = await import("@testing-library/react");
 const app = await loadPluginApp(() => import("../app.tsx"));
 const tab = app.tabs.find(tab => tab.title === "Files");
+const [viewer] = app.fileOpeners;
 const storage = "Thread storage · outside workspace";
 
 // Like bb: a depth-first walk that stops at the limit, skips excluded names and
@@ -91,6 +94,7 @@ test("Files browses, searches and previews exact targets across roots", async t 
   const previews = () => slot.inspection.navigateCalls.map(call => {
     assert.equal(call.method, "experimental_openFilePreview");
     assert.equal(call.options.location, null);
+    assert.equal(call.options.opener, viewer.id);
     return call.options.target;
   });
 
@@ -224,4 +228,51 @@ test("Files shows every top-level folder and counts the entries it hides", async
   fireEvent.change(search, { target: { value: "" } });
   await note("new.txt");
   assert.equal((await note("photo-449")).getAttribute("aria-selected"), "true");
+});
+
+test("The viewer toggles line numbers and exports a saved note", async t => {
+  assert.deepEqual(viewer.extensions, []);
+  const metadata = {};
+  const scope = { kind: "thread", threadId: "thread-one", environmentId: "env-one", projectId: "project-one" };
+  const openViewer = (path, kind, range = null) => {
+    const slot = renderSlot(viewer, {
+      path, source: { kind, threadId: "thread-one", environmentId: "env-one", projectId: null },
+      experimental_lineRange: range, Original: () => "bb preview",
+    }, { composer: { scope }, sdk: {
+      environments: { get: async () => ({ projectId: "project-one", hostId: "machine-two" }) },
+      files: { read: async () => ({ content: "one\ntwo\n", contentEncoding: "utf8" }) },
+      projects: { fileContent: async () => ({ content: "# Guide\n", contentEncoding: "utf8" }) },
+      threads: {
+        getPluginMetadata: async () => metadata,
+        updatePluginMetadata: async ({ set }) => Object.assign(metadata, set),
+      },
+    } });
+    t.after(() => slot.lifecycle.unmount());
+    return slot;
+  };
+
+  const slot = openViewer("/extra/shared/main.ts", "host", { startLineNumber: 2, endLineNumber: 2 });
+  const numbers = await slot.findByLabelText("Line numbers");
+  const code = () => slot.container.querySelector("diffs-container").shadowRoot.querySelector("pre");
+  await waitFor(() => assert.ok(code()));
+  assert.equal(numbers.checked, true);
+  assert.equal(code().hasAttribute("data-disable-line-numbers"), false);
+  fireEvent.click(numbers);
+  await waitFor(() => assert.equal(code().hasAttribute("data-disable-line-numbers"), true));
+  const { hostId, path } = slot.inspection.sdkCalls.find(call => call.method === "files.read").args[0];
+  assert.deepEqual([hostId, path], ["machine-two", "/extra/shared/main.ts"]);
+
+  fireEvent.click(slot.getByText("Comment on selection"));
+  fireEvent.change(await slot.findByLabelText("Comment on /extra/shared/main.ts:2 ( )"), { target: { value: "Rename this" } });
+  await slot.findByText("1 note · Saved", { exact: false });
+  assert.match(JSON.stringify(metadata), /Rename this/);
+  fireEvent.click(slot.getByText("Copy to clipboard"));
+  await slot.findByText("Copied");
+  assert.match(slot.inspection.experimental_clipboardWrites[0].text, /## \/extra\/shared\/main\.ts:2 \( \)\n\*\*#1\*\* Rename this/);
+
+  const guide = openViewer("docs/guide.md", "workspace");
+  assert.ok(guide.getByText("bb preview"));
+  fireEvent.click(guide.getByText("Source"));
+  await guide.findByText("Comment on file");
+  assert.equal(guide.queryByText("bb preview"), null);
 });

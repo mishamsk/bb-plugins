@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import { getSingularPatch } from "@pierre/diffs";
-import { lineNote } from "./annotations.ts";
+import { lineNote } from "bb-annotation";
 import hostEntry from "./host.ts";
 import { splitPatches, Unmerged, type Endpoint, type RefFile } from "./refs.ts";
 import plugin from "./server.ts";

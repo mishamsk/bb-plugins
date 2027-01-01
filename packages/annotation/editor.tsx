@@ -10,7 +10,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { getSingularPatch, type LineAnnotation, type SelectedLineRange } from "@pierre/diffs";
 import { File, FileDiff } from "@pierre/diffs/react";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { lineNote, location, reviewMarkdown, type Note } from "./annotations";
 import { saveReview } from "./source";
 
@@ -23,23 +23,44 @@ export function showDialog(dialog: HTMLDialogElement | null) {
   dialog?.showModal();
 }
 
-export function Editor({ viewer, notes, setNotes, actions, unavailable }: {
+export function Editor({ viewer, notes, setNotes, actions, unavailable, lineNumbers = true }: {
   viewer: Viewer;
   notes: Note[];
   setNotes: (update: (current: Note[]) => Note[]) => void;
   actions: ReactNode;
   unavailable?: ReactNode;
+  lineNumbers?: boolean;
 }) {
   const theme = useCodeTheme();
   const target = "content" in viewer ? viewer.highlightedLines : null;
   const [selection, setSelection] = useState<SelectedLineRange | null>(target);
-  const revealTarget = useCallback((node: HTMLElement, _instance: unknown, phase: string) => {
-    if (target && phase === "mount") requestAnimationFrame(() => {
-      node.shadowRoot?.querySelector(`[data-line="${target.start}"]`)?.scrollIntoView({ block: "center" });
+  const code = useRef<HTMLElement | null>(null);
+  const revealTarget = useCallback(() => {
+    if (target) requestAnimationFrame(() => {
+      code.current?.shadowRoot?.querySelector(`[data-line="${target.start}"]`)?.scrollIntoView({ block: "center" });
     });
   }, [target]);
+  const rendered = useCallback((node: HTMLElement, _instance: unknown, phase: string) => {
+    code.current = node;
+    if (phase === "mount") revealTarget();
+  }, [revealTarget]);
+  // A new target object in an open editor moves to those lines again.
+  const shown = useRef(target);
+  useEffect(() => {
+    if (shown.current === target) return;
+    shown.current = target;
+    setSelection(target);
+    revealTarget();
+  }, [target, revealTarget]);
   const [status, setStatus] = useState("");
   const [focus, setFocus] = useState<Note | null>(null);
+  // A new comment can take focus only once Pierre has made room for it.
+  const comment = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!focus) return;
+    const frame = requestAnimationFrame(() => comment.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [focus]);
   const patch = "patch" in viewer ? viewer.patch : null;
   const diff = useMemo(() => {
     if (!patch) return;
@@ -72,18 +93,19 @@ export function Editor({ viewer, notes, setNotes, actions, unavailable }: {
     themeType: theme.mode,
     overflow: viewer.overflow,
     disableFileHeader: true,
+    disableLineNumbers: !lineNumbers,
     enableLineSelection: true,
     enableGutterUtility: true,
     onLineSelectionStart: setSelection,
     onLineSelectionChange: setSelection,
-    onPostRender: revealTarget,
+    onPostRender: rendered,
     onGutterUtilityClick: useCallback((range: SelectedLineRange) => add(lineNote(range, diff)), [add, diff]),
   };
 
   function editor(note: Note) {
     return <div key={location(note)} className="flex items-start gap-2 border-y border-border bg-card p-2 font-sans text-xs text-foreground">
       <span className="pt-1 font-mono">{note.start ? location(note).slice(1) : "File"}</span>
-      <textarea autoFocus={focus === note} rows={2} aria-label={`Comment on ${viewer.path}${location(note)}`}
+      <textarea ref={focus === note ? comment : undefined} rows={2} aria-label={`Comment on ${viewer.path}${location(note)}`}
         className="max-h-[30dvh] min-w-0 flex-1 resize-y rounded-md border border-border bg-background p-2 text-sm"
         placeholder="Add a comment…" value={note.comment}
         onChange={event => {

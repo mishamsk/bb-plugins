@@ -1,0 +1,12 @@
+{
+  "name": "bb-annotation",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared text and diff comments, saved notes and exports for bb plugins.",
+  "license": "MIT",
+  "exports": "./index.tsx",
+  "bb": {
+    "pluginTailwindContent": ["*.tsx"]
+  }
+}

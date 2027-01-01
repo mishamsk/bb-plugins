@@ -9,8 +9,7 @@ import {
   type PluginSourceCodeRendererProps,
 } from "@get-bb/plugin-sdk/app";
 import { createContext, useContext, useMemo, useState } from "react";
-import { formatNotes, type Note } from "./annotations";
-import { button, Editor, ExportButtons, showDialog, type Viewer } from "./editor";
+import { button, Editor, ExportButtons, formatNotes, showDialog, type Note, type Viewer } from "bb-annotation";
 import { AnnotateOverlay, openAnnotate } from "./changes";
 import { ProjectBrowser } from "./browser";
 import { digest, readSource } from "./source";

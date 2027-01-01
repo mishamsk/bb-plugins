@@ -1,12 +1,9 @@
 import { experimental_useRpcQuery as useQuery, useRpc, useSdk, type PluginBrowserBbSdk } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import type { Note } from "./annotations";
+import { button, collectReview, Editor, Message, ReviewFooter, useDraft, Warning, type Note } from "bb-annotation";
 import { Tree } from "./changes";
-import { Message, ReviewFooter, useDraft, Warning } from "./draft";
-import { button, Editor } from "./editor";
 import { Files, type Selection } from "./files";
 import { refsContract, type Endpoint, type RefFile } from "./refs";
-import { collectReview } from "./review";
 import { digest, type Checkout } from "./source";
 
 type Project = Awaited<ReturnType<PluginBrowserBbSdk["projects"]["list"]>>[number];

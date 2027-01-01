@@ -5,12 +5,15 @@ import {
 import * as Pierre from "@pierre/trees/react";
 import { FileBrowser, FileTreeProvider } from "bb-file-tree";
 import { useState } from "react";
+import { FileViewer } from "./viewer";
 
 export default definePluginApp(app => {
   app.slots.experimental_tab({
     context: { kind: "thread" }, availability: "fixed", layout: "flush",
     id: "files", title: "Files", icon: "FolderOpen", component: FilesTab,
   });
+  // Without extensions, only files opened from this tab use the viewer.
+  app.slots.fileOpener({ id: "viewer", title: "Files", extensions: [], component: FileViewer });
 });
 
 function FilesTab({ threadId, environment }: ExperimentalThreadTabProps) {
@@ -26,7 +29,7 @@ function Files({ threadId, environmentId }: { threadId: string; environmentId: s
   const [failed, setFailed] = useState(false);
 
   function open(target: ExperimentalLiveFileTarget) {
-    const opened = navigate.experimental_openFilePreview({ target, location: null });
+    const opened = navigate.experimental_openFilePreview({ target, location: null, opener: "viewer" });
     if (opened) setSelected(target);
     setFailed(!opened);
   }
