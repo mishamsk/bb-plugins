@@ -57,9 +57,9 @@ control [opens the same detail](#links) for decisions and ordinary
 `needs-human` requests. Comment and Resolve leave the issue open and send
 no notifications.
 
-The page is read-only on Kata except for writes on items that need you:
-**Comment** and **Resolve**, and **Reply** on decision cards (see
-[Writes](#writes)). Without `writeActor` it
+The page is read-only on Kata except for writes on items that need you
+(**Comment** and **Resolve**, and **Reply** on decision cards) and the
+one-click closes on any open item (see [Writes](#writes)). Without `writeActor` it
 writes nothing at all.
 
 ## Data contract
@@ -80,7 +80,7 @@ in.
 | By initiative (agents only) | The same read. Open issues labelled `initiativeLabel` whose `laneKey` is one of `initiativeLaneValues` are listed, in that order, then by `rankKey`. Totals follow the rules shared with Mission control (see [Initiatives](#initiatives)); a project that cannot be read or is cut off makes every total partial and is named in a warning. |
 | Initiative of an item | Its nearest ancestor labelled `initiativeLabel`, in any project, following parent links by UID, with its stage (shown when rows group by initiative, and in the detail). Other tabs place rows with the open list, and with All tasks' read when it is cached. |
 | Recent | Per shown project, every closed item (`kata list --status closed`, page by page with Kata's cursor, up to 2,000 per project) joined with `kata audit closes` for the reason, message, evidence kinds and actor. Kata cannot filter or sort by close time, so the whole list is read. An item is in the `recentDays` window by its close time, or else its latest close event, never by its last update; an item with neither, or with one that does not parse, is left out and counted in a warning. An item listed twice (a reimport can move it between pages) shows once. An item with a close event in the window that no page listed, because it closed while the pages were read, is read with `kata show`, with its parent from the links, and shown when it is still closed. Recent says so when such an item cannot be read (one Kata no longer finds was deleted, and is left out). Without a project's close log, Recent says it may be incomplete. A project with more than 2,000 closed items counts as cut off. The project list is read again once it is a cache period old, and on a refresh. Kata reports evidence kinds (commit, pr, test), not their values. |
-| Exclusions | `excludedProjects` and `excludedLabels` filter what the lists show; they are not access control. A direct link to an excluded item still opens its detail, as do links from rows to their parents and initiatives. Writes stay limited to items flagged for attention. |
+| Exclusions | `excludedProjects` and `excludedLabels` filter what the lists show; they are not access control. A direct link to an excluded item still opens its detail, as do links from rows to their parents and initiatives. Answers stay limited to items that need you; any open item can be closed from its detail. |
 | Decisions | Open items in any project labelled `decisionLabel` (`kata list --all --label <l> --status open`), and closed ones whose close time is in the `recentDays` window (`--status closed`), up to 2,000 each, read apart: when the closed read fails, the open tickets still show and only the closed section says it could not be read. They are listed even when their project is in `excludedProjects`; that is the one exception. A ticket with any of `excludedLabels` stays hidden, and someday never hides one. |
 | Thread Info tab | All tasks' read of every issue, from the same cache, and the parent of each bb thread up to a match (see [Thread Info tab](#thread-info-tab)). |
 | Detail | `kata show <ref>`, plus `kata digest --project-id <id> --since <recentDays>d` filtered to the item for Activity. The kata CLI cannot list one item's events, so Activity covers only the recent window. |
@@ -359,12 +359,14 @@ and the request of a send whose outcome is not known.
 ## Writes
 
 Comment and Resolve show only on items flagged with one of `attentionValues`,
-Reply and Finish only on open decision cards, and all of them only when
+Reply and Finish only on open decision cards, the one-click closes on every
+open item, and all of them only when
 `writeActor`, `attentionKey` and `attentionValues` are set and Kata would
 record the writes as `writeActor`. The plugin checks every kata call against a
 fixed table before it starts: the reads above, `meta get`, `status`, and these
-writes: `comment`, `meta unset` of the two attention keys, and `meta set` of
-`decision.answer_id` with `--if-match`. Nothing else can run.
+writes: `comment`, `meta unset` of the two attention keys, `meta set` of
+`decision.answer_id` with `--if-match`, and the three closes below, word for
+word. Nothing else can run.
 
 **The actor.** Replies post as `writeActor`, passed to kata as one argument
 (`--as=<actor>`). The plugin follows Kata's actor rule (anything but blank or
@@ -376,7 +378,7 @@ carries an identity, Kata records every write as the token's actor and ignores
 page says writes are off and names both. `kata status <ref> --json` reports the
 identity. The page asks it when it shows the item (again after a cache period or
 a refresh), and kata rereads its credentials on every run (a token file may
-change), so right before every comment and every clear, retries included, the
+change), so right before every comment, clear and close, retries included, the
 plugin runs `kata status` again with the same environment, then checks the
 write scope once more, and only then starts the step. Unless Kata would record
 the step as the actor shown and the scope is still live, that step and the rest
@@ -405,6 +407,25 @@ then acts on exactly what the confirmation showed.
 4. `kata meta unset <ref> <attentionMessageKey> --if-match <R2> --if-value=<message> --as=<actor> --json`,
    when there was a message.
 
+**Close as not doing**, **Close as duplicate** and **Close as already done**
+close the item on one click: no confirmation and nothing to fill in. Each is
+one call at the revision R the page showed:
+
+`kata close <ref> <reason> --if-match <R> --as=<actor> --idempotency-key bb-ktv-<id> --json`
+
+| Button | Reason | Message |
+| --- | --- | --- |
+| Close as not doing | `--wontfix` | Closed as not doing by the human, with one click in the Kata task view. No further work is planned. |
+| Close as duplicate | `--wontfix` | Closed as a duplicate by the human, with one click in the Kata task view. No duplicate target was given. |
+| Close as already done | `--done --evidence=external:<actor>` | Closed as already done by the human, with one click in the Kata task view. |
+
+Kata's own `duplicate` reason needs the other issue, which the button does not
+ask for, and `--done` needs evidence, so the write actor vouches for it. If the
+item changed since you opened it, nothing is closed. When Kata refuses (the item
+has open children, or needs a verified claim, say), its reason shows and nothing
+is closed. The attention keys and labels are left to Kata; a closed item no
+longer counts as needing you.
+
 The `--if-value` guards send the values exactly as Kata stores them; the page
 trims them only for display.
 
@@ -424,7 +445,7 @@ after it hides it.
 Every item detail carries its `writer`: a write scope (a random value the
 plugin keeps in memory), the actor and the attention keys a write would use.
 The composer and the Resolve confirmation show these from the same detail read
-as the item, never from the list. Comment and Resolve send back the scope, actor
+as the item, never from the list. Comment, Resolve and the closes send back the scope, actor
 and attention key they showed; if any differs from the live ones, nothing is
 written and the page reads the item again. An open confirmation closes, saying
 why, when a newer read brings another scope, actor, key or item state. The

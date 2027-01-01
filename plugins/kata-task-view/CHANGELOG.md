@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.0
+
+- **Close as not doing**, **Close as duplicate** and **Close as already done** on any open item's detail close it with one click, with a fixed message and nothing to fill in. They show when writes are on, flagged or not. If the item changed since you opened it, nothing is closed; when Kata refuses the close (open children, say), its reason shows. Kata's `duplicate` reason needs a target, so a duplicate closes as `wontfix` and its message says so. See [Writes](README.md#writes).
+
 ## 0.17.1
 
 - An item opens faster. Its detail now reads the item, its project's recent activity and the writer's identity at once instead of one after another; the identity is still used only for an item that needs you, and read at most once per cache period. Measured in bb on an open decision card, with an empty cache: the detail read 249–280 ms → 176 ms, the page 313–405 ms → 293 ms; warm loads read no Kata and are unchanged (about 190–220 ms). What the detail shows is unchanged, also when one of these reads fails. With the DNS fallback, or a `GODEBUG` in `kataEnv`, Kata calls run one at a time and the detail reads in the old order.

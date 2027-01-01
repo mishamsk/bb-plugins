@@ -522,6 +522,52 @@ test("serves every tab, an item's detail, and the two writes through the plugin'
   await harness.lifecycle.dispose();
 });
 
+test("one click closes any open item with a fixed reason, and nothing when it changed or Kata refuses", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kata-task-view-"));
+  const kataLog = join(dir, "kata.log");
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "kata-task-view",
+    settings: {
+      kataExecutable: join(fixtures, "fake-kata.mjs"), kataServer: "https://kata.example", kataEnv: `FAKE_KATA_LOG=${kataLog}; FAKE_KATA_STATE=${join(dir, "state.json")}`,
+      attentionKey: "attention", attentionValues: "needs-human", writeActor: "tester",
+    },
+  });
+  await plugin(bb);
+  const read = async (ref: string) => await harness.behavior.callRpc("detail", { ref }) as TaskDetail;
+  const close = async (ref: string, as: string, revision?: number) => {
+    const { item, writer } = await read(ref);
+    return await harness.behavior.callRpc("close", { ref, as, requestId: `req-${ref.slice(-2)}-close`, revision: revision ?? item!.revision, scope: writer!.scope, actor: writer!.actor, attentionKey: writer!.attentionKey }) as WriteResult;
+  };
+  const closes = () => logLines(kataLog).map(entry => entry.args).filter(args => args[0] === "close");
+  const openRefs = async () => (await harness.behavior.callRpc("view", { tab: "all" }) as TaskView).items.map(item => item.ref);
+  assert.ok((await openRefs()).includes("acme#a4"));
+
+  // None of these items is flagged.
+  const fixed = [
+    ["acme#a4", "not-doing", "Closed as not doing, by tester.", ["--wontfix", "--message=Closed as not doing by the human, with one click in the Kata task view. No further work is planned."]],
+    ["acme#a3", "duplicate", "Closed as duplicate, by tester.", ["--wontfix", "--message=Closed as a duplicate by the human, with one click in the Kata task view. No duplicate target was given."]],
+    ["tools#t1", "already-done", "Closed as already done, by tester.", ["--done", "--message=Closed as already done by the human, with one click in the Kata task view.", "--evidence=external:tester"]],
+  ] as const;
+  for (const [ref, as, message, flags] of fixed) {
+    const result = await close(ref, as);
+    assert.deepEqual([result.status, result.message], ["ok", message]);
+    const args = closes().at(-1)!;
+    assert.match(args.at(-2)!, /^bb-ktv-[0-9a-f]{40}$/);
+    assert.deepEqual(args, ["close", ref, ...flags, "--if-match", "3", "--as=tester", "--idempotency-key", args.at(-2), "--json"]);
+    // Read again at once: the item is closed, can no longer be written to, and left the lists.
+    const after = await read(ref);
+    assert.deepEqual([after.item!.status, after.writer, (await openRefs()).includes(ref)], ["closed", null, false]);
+  }
+
+  const stale = await close("acme#a2", "not-doing", 2);
+  assert.deepEqual([stale.status, stale.message], ["conflict", "The item changed since it was read. Nothing was closed; review it and try again."]);
+  // Kata answers this refusal as a conflict too, but the item did not change: its own reason shows.
+  const parent = await close("acme#a1", "already-done");
+  assert.deepEqual([parent.status, parent.message], ["error", "Nothing was closed: refusing — issue has 1 open children"]);
+  assert.deepEqual([(await read("acme#a2")).item!.status, (await read("acme#a1")).item!.status], ["open", "open"]);
+  await harness.lifecycle.dispose();
+});
+
 test("the thread Info row lists the sites of the initiatives a thread leads or holds a ticket under, or its nearest ancestor's", async () => {
   const dir = mkdtempSync(join(tmpdir(), "kata-task-view-info-"));
   const parents: Record<string, string | null> = { thr_child: "thr_helper", thr_helper: "thr_dev", thr_dev: "thr_one", thr_billing: "thr_one", thr_unplaced: "thr_one", thr_alone: null };

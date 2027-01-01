@@ -4,7 +4,7 @@
 import { KataHttp } from "bb-kata-http/index.ts";
 import { z } from "zod";
 import { ANSWER_KEY } from "bb-initiative-rollup/index.ts";
-import type { KataErrorKind } from "./contract.ts";
+import type { CloseKind, KataErrorKind } from "./contract.ts";
 import { effectiveSecrets, ExecutableMissingError, holdsShortSecret, redact, redactEvery, resolveExecutable, runProcess } from "./exec.ts";
 
 /** What the kata layer needs from the settings. */
@@ -288,6 +288,18 @@ export const isValidActor = (actor: string) =>
   actor !== "" && actor === actor.trim() && actor.normalize("NFKC").toLowerCase() !== "bootstrap" && !actor.includes("\0");
 export const MAX_BODY = 20_000;
 
+/**
+ * What each one-click close writes. Kata's own `duplicate` reason needs another issue as its
+ * target, so a duplicate without one closes as wontfix and its message says so.
+ */
+export const CLOSES: Record<CloseKind, { reason: "--wontfix" | "--done"; message: string }> = {
+  "not-doing": { reason: "--wontfix", message: "Closed as not doing by the human, with one click in the Kata task view. No further work is planned." },
+  duplicate: { reason: "--wontfix", message: "Closed as a duplicate by the human, with one click in the Kata task view. No duplicate target was given." },
+  "already-done": { reason: "--done", message: "Closed as already done by the human, with one click in the Kata task view." },
+};
+/** Kata takes `--done` only with evidence: the account that vouches for it, the write actor. */
+const doneEvidence = (actor: string) => `external:${actor}`;
+
 // ---------------------------------------------------------------------------------------------
 // The command allowlist. Every kata call is checked against it before anything starts.
 
@@ -310,6 +322,9 @@ const actorIs = (flags: Map<string, string[]>, policy: KataSettings) => {
 };
 const once = (flags: Map<string, string[]>, ...names: string[]) => names.every(name => (flags.get(name)?.length ?? 0) <= 1);
 
+/** An idempotency key of this plugin's. */
+const WRITE_KEY = /^bb-ktv-[A-Za-z0-9-]{8,64}$/;
+
 const COMMANDS: CommandSpec[] = [
   {
     words: ["list"], positional: [],
@@ -323,14 +338,15 @@ const COMMANDS: CommandSpec[] = [
   { words: ["meta", "get"], positional: [anyRef], flags: { "--json": "bool" } },
   // The effective actor: kata status reports the daemon's identity for the token, if it has one.
   { words: ["status"], positional: [anyRef], flags: { "--json": "bool" } },
-  // Writes: a comment, recording a decision's answer, and clearing the two configured attention
-  // keys. Each runs as the write actor, and every metadata write is guarded by the issue revision.
+  // Writes: a comment, recording a decision's answer, clearing the two configured attention keys,
+  // and the fixed one-click closes. Each runs as the write actor, and every one but the comment is
+  // guarded by the issue revision.
   {
     words: ["comment"], positional: [anyRef], write: true,
     flags: { "--body": "value", "--as": "value", "--idempotency-key": "value", "--json": "bool" },
     required: ["--body", "--as", "--idempotency-key"],
     check: (flags, policy) => actorIs(flags, policy) && once(flags, "--body", "--idempotency-key") && flags.get("--body")![0]!.trim() !== ""
-      && (flags.get("--body")![0]!.length <= MAX_BODY) && /^bb-ktv-[A-Za-z0-9-]{8,64}$/.test(flags.get("--idempotency-key")![0]!),
+      && (flags.get("--body")![0]!.length <= MAX_BODY) && WRITE_KEY.test(flags.get("--idempotency-key")![0]!),
   },
   {
     words: ["meta", "set"], write: true,
@@ -346,12 +362,24 @@ const COMMANDS: CommandSpec[] = [
     required: ["--if-match", "--if-value", "--as"],
     check: (flags, policy) => actorIs(flags, policy) && once(flags, "--if-match", "--if-value") && /^\d+$/.test(flags.get("--if-match")![0]!),
   },
+  {
+    words: ["close"], positional: [anyRef], write: true,
+    flags: { "--wontfix": "bool", "--done": "bool", "--message": "value", "--evidence": "value", "--if-match": "value", "--as": "value", "--idempotency-key": "value", "--json": "bool" },
+    required: ["--message", "--if-match", "--as", "--idempotency-key"],
+    check: (flags, policy) => {
+      const evidence = flags.get("--evidence") ?? [];
+      return actorIs(flags, policy) && once(flags, "--message", "--if-match", "--idempotency-key") && flags.has("--wontfix") !== flags.has("--done")
+        && Object.values(CLOSES).some(close => flags.has(close.reason) && flags.get("--message")![0] === close.message)
+        && (flags.has("--done") ? evidence.length === 1 && evidence[0] === doneEvidence(policy.writeActor) : evidence.length === 0)
+        && /^\d+$/.test(flags.get("--if-match")![0]!) && WRITE_KEY.test(flags.get("--idempotency-key")![0]!);
+    },
+  },
 ];
 
 /**
  * Throw unless `args` is one of the allowed kata commands with only its allowed flags. A value
- * may follow its flag or be joined to it with `=`; `--body`, `--if-value` and `--as` must use `=`, so
- * free text never stands on its own as an argument.
+ * may follow its flag or be joined to it with `=`; `--body`, `--message`, `--if-value` and `--as` must use `=`,
+ * so free text never stands on its own as an argument.
  */
 export function assertAllowed(args: readonly string[], policy: KataSettings): void {
   const refuse = (): never => { throw new KataError("refused", `The plugin does not run kata ${args.slice(0, 2).filter(arg => !arg.startsWith("-")).join(" ") || "with these arguments"}.`); };
@@ -373,7 +401,7 @@ export function assertAllowed(args: readonly string[], policy: KataSettings): vo
     if (kind === "value") {
       if (eq > 0) value = token.slice(eq + 1);
       else {
-        if (name === "--body" || name === "--if-value" || name === "--as") return refuse();
+        if (name === "--body" || name === "--message" || name === "--if-value" || name === "--as") return refuse();
         const next = args[index++];
         if (next === undefined || next.startsWith("-")) return refuse();
         value = next;
@@ -394,6 +422,11 @@ export const writeArgs = {
     ["meta", "unset", ref, key, "--if-match", String(ifMatch), `--if-value=${ifValue}`, `--as=${actor}`, "--json"],
   answer: (ref: string, commentId: string, ifMatch: number, actor: string) =>
     ["meta", "set", ref, ANSWER_KEY, commentId, "--if-match", String(ifMatch), `--as=${actor}`, "--json"],
+  close: (ref: string, as: CloseKind, ifMatch: number, actor: string, key: string) => {
+    const { reason, message } = CLOSES[as];
+    return ["close", ref, reason, `--message=${message}`, ...reason === "--done" ? [`--evidence=${doneEvidence(actor)}`] : [],
+      "--if-match", String(ifMatch), `--as=${actor}`, "--idempotency-key", `bb-ktv-${key}`, "--json"];
+  },
 };
 
 /** The issue revision a write printed, wherever kata put it; null when it printed none. */
@@ -412,7 +445,7 @@ function tokenActorOf(status: z.infer<typeof statusSchema>): string | null {
 }
 /** The code of the refusal when Kata would record a write as someone other than shown. */
 export const ACTOR_MISMATCH = "actor_mismatch";
-const isWrite = (args: readonly string[]) => args[0] === "comment" || (args[0] === "meta" && (args[1] === "unset" || args[1] === "set"));
+const isWrite = (args: readonly string[]) => args[0] === "comment" || args[0] === "close" || (args[0] === "meta" && (args[1] === "unset" || args[1] === "set"));
 
 export function revisionOf(raw: unknown): number | null {
   const record = (raw ?? {}) as Record<string, unknown>;
@@ -634,6 +667,12 @@ export class KataClient {
     return { revision: revisionOf(raw), actor: textAt(raw, "event", "actor") };
   }
 
+  /** Close the issue in one of the fixed ways, only if it is still at `ifMatch`. */
+  async close(ref: string, as: CloseKind, ifMatch: number, key: string): Promise<WriteReceipt> {
+    const raw = await this.run(writeArgs.close(ref, as, ifMatch, this.config.writeActor, key));
+    return { revision: revisionOf(raw), actor: textAt(raw, "event", "actor") };
+  }
+
   /**
    * kata's environment. KATA_SERVER is always the configured endpoint: kata never replaces an
    * explicit target, while without one it may start or pick a local daemon. A `--daemon`
@@ -795,7 +834,7 @@ export class KataClient {
       // right before each write, with the same environment, Kata must confirm who it would
       // record. The settings may change while it answers, so they are checked again after it,
       // and the write spawns with no other wait in between.
-      await this.confirmActor(config, executable, env, args[0] === "comment" ? args[1]! : args[2]!, signal);
+      await this.confirmActor(config, executable, env, args[0] === "meta" ? args[2]! : args[1]!, signal);
       await this.beforeLaunch?.();
     }
     let result;

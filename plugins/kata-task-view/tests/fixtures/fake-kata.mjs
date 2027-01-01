@@ -85,6 +85,10 @@ const readState = () => statePath && existsSync(statePath)
   : { revision: 7, metadata: { attention: "needs-human", attention_msg: "Pick the rollout date" } };
 const writeState = state => { if (statePath) writeFileSync(statePath, JSON.stringify(state)); };
 
+// The refs closed so far.
+const closesPath = statePath ? `${statePath}.closes` : null;
+const readCloses = () => closesPath && existsSync(closesPath) ? JSON.parse(readFileSync(closesPath, "utf8")) : [];
+
 // Decision cards live in plans (which the tests exclude), and one stands alone in tools. plans#d1's
 // state is in its own file, which meta unset, comments and show on d1 use.
 const decisionPath = env.FAKE_KATA_DECISION_STATE;
@@ -141,7 +145,7 @@ const open = () => {
     issue("acme#a4", { title: "Tidy the docs", priority: 3, blocked_by: [{ qualified_id: "acme#a9", status: "closed" }], updated_at: daysAgo(3) }),
     issue("tools#t1", { title: "Ship the CLI flag", owner: "bo", priority: 0, parent: { qualified_id: "plans#one", status: "open" } }),
     issue("tools#t2", { title: "Scratch work", labels: ["scratch"] }),
-  ];
+  ].filter(item => !readCloses().includes(item.qualified_id));
 };
 
 /** By initiative reads every issue of a project, open and closed. */
@@ -242,6 +246,14 @@ if (words === "projects list") {
   // With the set-author file, Kata records the answer as that actor.
   const setAuthor = env.FAKE_KATA_SET_AUTHOR_FILE && existsSync(env.FAKE_KATA_SET_AUTHOR_FILE) ? readFileSync(env.FAKE_KATA_SET_AUTHOR_FILE, "utf8") : null;
   print({ issue: { revision: state.revision }, event: { actor: setAuthor ?? recordedActor() }, changed: true });
+} else if (args[0] === "close") {
+  // Like Kata, a stale revision exits 6 and an issue with open children is refused with exit 5.
+  const closed = readCloses();
+  const target = open().find(item => item.qualified_id === args[1]);
+  if (Number(flag("--if-match")) !== target.revision) fail(6, "revision_conflict", `issue revision is ${target.revision}`);
+  if (target.child_counts?.open) fail(5, "parent_has_open_children", `refusing — issue has ${target.child_counts.open} open children`);
+  writeFileSync(closesPath, JSON.stringify([...closed, args[1]]));
+  print({ issue: { revision: target.revision + 1, status: "closed" }, event: { actor: recordedActor() }, changed: true });
 } else if (args[0] === "comment") {
   // Indistinguishable to the caller from a lost response after commit.
   if (env.FAKE_KATA_COMMENT_LOST_FILE && existsSync(env.FAKE_KATA_COMMENT_LOST_FILE)
@@ -305,7 +317,7 @@ if (words === "projects list") {
   // With the foreign file, Kata answers the ref with an issue of another project (tools).
   const foreign = env.FAKE_KATA_FOREIGN_FILE && existsSync(env.FAKE_KATA_FOREIGN_FILE) ? { project_id: 2 } : {};
   print({
-    web_url, issue: { ...subject, ...foreign, body: "Decide **when** to roll out." }, links, children: [],
+    web_url, issue: { ...subject, ...foreign, ...readCloses().includes(ref) ? { status: "closed", closed_reason: "done" } : {}, body: "Decide **when** to roll out." }, links, children: [],
     comments: [{ uid: "cmt-friday", author: "bo", body: "Friday works for me.", created_at: daysAgo(1) }, ...card?.comments ?? []],
     ...card?.truncated ? { comments_truncated: true } : {},
   });

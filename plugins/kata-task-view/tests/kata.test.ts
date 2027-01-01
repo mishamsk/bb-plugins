@@ -22,6 +22,10 @@ test("only the allowed kata commands run, and writes only as the write actor", a
   const client = new KataClient(settings({ FAKE_KATA_LOG: log }), new KataConnections());
   const refused = [
     ["close", "acme#a1", "--done", "--json"],
+    // Only the fixed closes, and only at a revision.
+    writeArgs.close("acme#a1", "already-done", 7, "tester", "12345678").filter(arg => !arg.startsWith("--evidence=")),
+    writeArgs.close("acme#a1", "not-doing", 7, "tester", "12345678").filter(arg => arg !== "--if-match" && arg !== "7"),
+    writeArgs.close("acme#a1", "not-doing", 7, "tester", "12345678").map(arg => arg.startsWith("--message=") ? "--message=Something else" : arg),
     ["meta", "set", "acme#a1", "attention", "ok", "--as", "tester", "--json"],
     // Only a decision's answer is set, only at a revision, and never to a value that reads as a flag.
     ["meta", "set", "acme#a1", "decision.answer_id", "cmt001", "--as=tester", "--json"],

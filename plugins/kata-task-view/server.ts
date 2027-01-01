@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { HUMAN_ATTENTION } from "bb-initiative-rollup/index.ts";
 import { deliverAnswer, deliveryView, dropPending, PENDING_MAX_AGE_MS, readDelivery, readPending, saveDelivery, savePending, type DeliveryContext, type PendingAnswer } from "./delivery.ts";
-import { DEFAULT_FILTERS, detailTag, rpcContract, tags, type Coordinator, type Tab, type TaskDetail, type TaskFilters, type TaskView, type ThreadInitiative, type ThreadNames, type UnavailablePart, type WriteResult } from "./contract.ts";
+import { DEFAULT_FILTERS, detailTag, rpcContract, tags, type CloseKind, type Coordinator, type Tab, type TaskDetail, type TaskFilters, type TaskView, type ThreadInitiative, type ThreadNames, type UnavailablePart, type WriteResult } from "./contract.ts";
 import { inheritedKataEnv, WriteScopes } from "./scope.ts";
 import { ACTOR_MISMATCH, certainlyNotWritten, isIdempotencyMismatch, KataClient, KataConnections, KataError, MAX_BODY, type KataCloseRow, type KataDigest, type KataIssue, type KataProject, type KataShow } from "./kata.ts";
 import { allTasks, answerIdOf, buildInitiatives, classifyThread, decisionGroups, detailLinks, detailThreadIds, initiativesByThread, initiativeThreads, isDecision, issueActivity, ItemBuilder, namesOf, parseDecision, showIssue, tabCounts, tabItems, THREAD_ID, threadIdsIn, threadRows, viewThreadIds, type ThreadRow, type ViewData } from "./model.ts";
@@ -792,20 +792,21 @@ export default async function plugin(bb: BbPluginApi) {
       return missingDetail(run.config, ref, uid, `${ref} now names another issue than the one linked here.`);
     }
     if (result.missing && uid) return { ...result, missing: { movedTo: movedTo(run.config, uid, ref) } };
-    // The writer is worked out as the detail is served, so it is always the live one; only an
-    // item that needs attention, or an open decision card, can be answered.
-    if (!result.item || result.item.status === "closed" || (!result.item.attention && !result.decision)) return result;
+    // The writer is worked out as the detail is served, so it is always the live one. Any open
+    // item can be closed, and one that needs attention, or a decision card, answered.
+    if (!result.item || result.item.status === "closed") return result;
     return { ...result, ...await (early ?? writerState(run.config, run.kata, ref, refresh, deadline(run))) };
   }
 
   // Writes: a comment; Resolve (the comment, then clearing the attention value and message with
-  // --if-match); and Reply on a decision card. They run one at a time, are never aborted once
+  // --if-match); Reply on a decision card; and the one-click closes. They run one at a time, are never aborted once
   // started, and check the write scope before each kata launch instead.
   /** What the page showed: the writer of the detail read it acts on (scope, actor, attention key). */
   type Shown = { scope: string; actor: string; attentionKey: string };
   type Guarded = { revision: number; attention: string; message: string | null };
   type ReplyRequest = { kind: "reply"; ref: string; uid: string; body: string; requestId: string; revision: number; attention: string | null; message: string | null } & Shown;
-  type WriteRequest = (({ kind: "comment"; ref: string; body: string; requestId: string }
+  type CloseRequest = { kind: "close"; ref: string; as: CloseKind; requestId: string; revision: number } & Shown;
+  type WriteRequest = CloseRequest | (({ kind: "comment"; ref: string; body: string; requestId: string }
     | ({ kind: "resolve"; ref: string; body: string; requestId: string } & Guarded)) & Shown) | ReplyRequest;
   /** What a reply leaves for after the queue: the answer to send to the creator, if any. */
   type Facts = { generation: number; delivery?: Omit<DeliveryContext, "sdk" | "kv"> };
@@ -816,7 +817,7 @@ export default async function plugin(bb: BbPluginApi) {
   function write(request: WriteRequest): Promise<WriteResult> {
     const facts: Facts = { generation: settingsGeneration };
     const enqueue = () => {
-      const job = writeQueue.then(() => request.kind === "reply" ? runReply(request, facts) : runWrite(request));
+      const job = writeQueue.then(() => request.kind === "reply" ? runReply(request, facts) : request.kind === "close" ? runClose(request) : runWrite(request));
       writeQueue = job.catch(() => {});
       return job;
     };
@@ -956,7 +957,7 @@ export default async function plugin(bb: BbPluginApi) {
   };
 
   /** A comment, or Resolve: the comment, then the flag and message cleared under the revision shown. */
-  async function runWrite(request: Exclude<WriteRequest, ReplyRequest>): Promise<WriteResult> {
+  async function runWrite(request: Exclude<WriteRequest, ReplyRequest | CloseRequest>): Promise<WriteResult> {
     const started = await session(request);
     if (started.refused) return started.refused;
     const s = started as Session;
@@ -1000,6 +1001,37 @@ export default async function plugin(bb: BbPluginApi) {
       afterWrite(ref);
     }
   }
+
+  /** A one-click close: one kata write at the revision shown. Kata's own refusals are passed on. */
+  async function runClose(request: CloseRequest): Promise<WriteResult> {
+    const started = await session(request);
+    if (started.refused) return started.refused;
+    const { kata, log } = started as Session;
+    const { ref } = request;
+    const result = (status: WriteResult["status"], message: string): WriteResult => ({ status, step: null, posted: "no", message, fresh: null });
+    try {
+      let actor: string | null;
+      try { ({ actor } = await kata.close(ref, request.as, request.revision, idempotencyKey(request.scope, request.requestId))); } catch (error) {
+        const { kind, message } = failureOf(error);
+        const code = error instanceof KataError ? error.code : null;
+        if (code === ACTOR_MISMATCH) forgetIdentity();
+        log("close", code ?? kind);
+        // Kata answers other refusals, such as open children, as conflicts too: only this one is a change.
+        if (code === "revision_conflict") return result("conflict", "The item changed since it was read. Nothing was closed; review it and try again.");
+        if (certainlyNotWritten(error) || code === "close.throttled") return result("error", `Nothing was closed: ${message}`);
+        return result("unknown", `Whether the item was closed is not known (${message}). Reload to check.`);
+      }
+      log("close", "closed");
+      if (actor !== null && actor !== request.actor) {
+        forgetIdentity();
+        return { ...result("ok", `Closed as ${actor}, not as ${request.actor} as shown. Kata records writes with this token as ${actor}; check the Kata token and writeActor.`), wroteAs: actor };
+      }
+      return result("ok", `${CLOSED_AS[request.as]}${actor ? `, by ${actor}.` : ". Kata did not report by whom."}`);
+    } finally {
+      afterWrite(ref);
+    }
+  }
+  const CLOSED_AS: Record<CloseKind, string> = { "not-doing": "Closed as not doing", duplicate: "Closed as duplicate", "already-done": "Closed as already done" };
 
   type Session = Exclude<Awaited<ReturnType<typeof session>>, { refused: WriteResult }>;
   /**
@@ -1228,6 +1260,7 @@ export default async function plugin(bb: BbPluginApi) {
     comment: input => write({ kind: "comment", ...input }),
     resolve: input => write({ kind: "resolve", ...input }),
     reply: input => write({ kind: "reply", ...input }),
+    close: input => write({ kind: "close", ...input }),
   }, { experimental_discoverable: true });
 
 }

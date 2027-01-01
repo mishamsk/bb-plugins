@@ -3,6 +3,7 @@ import { annotateTarget, CardSection as Section, CardText, DecisionPanel, WriteO
 import type { ReplyCall } from "bb-kata-decision-card/types.ts";
 import { useCallback, useEffect, useMemo } from "react";
 import { rpcContract } from "../contract.ts";
+import { CloseActions } from "./close.tsx";
 import { currentDetail, currentWriteResult } from "./current.ts";
 import { ago, cx } from "./format.ts";
 import { Glyph } from "./icons.tsx";
@@ -89,6 +90,7 @@ export function DetailPane({ itemRef, uid, onClose, onOpen, now }: {
             : detail?.writesOff ? <p className="mt-2 text-xs text-warning-text">{detail.writesOff}</p>
             : <p className="mt-2 text-xs text-muted-foreground">Read-only: set <code className="font-mono">writeActor</code> to answer from here.</p>}
         </section> : null}
+        <CloseActions item={item} writer={detail?.writer ?? null} writesOff={item.attention || detail?.decision ? null : detail?.writesOff ?? null} />
         {item.blockedBy.length > 0 ? <Section title="Blocked by">
           <ul className="space-y-1">{item.blockedBy.map(peer => <li key={peer.ref}><RefButton refText={peer.ref} title={peer.title} onOpen={onOpen} /></li>)}</ul>
         </Section> : null}

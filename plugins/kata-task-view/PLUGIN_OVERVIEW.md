@@ -26,6 +26,10 @@ With a write actor set, **Comment** posts a reply on a flagged item as that acto
 
 On a decision card, review the question, options, recommendation and links. **Reply** posts your answer and notes as one comment, records its UID in `decision.answer_id`, clears the flag under the same guard and sends the answer once to the creator alone. The card stays open for its creator and shows its answer and delivery. **Finish** completes a reply that stopped part way, never posting or sending twice.
 
+## Closing items
+
+With a write actor set, every open item's detail has **Close as not doing**, **Close as duplicate** and **Close as already done**. Each closes the item with one click and a fixed message, only if it has stayed unchanged since you opened it.
+
 ## Requirements
 
 Use BB 0.51 or later with the kata CLI on the bb server machine.

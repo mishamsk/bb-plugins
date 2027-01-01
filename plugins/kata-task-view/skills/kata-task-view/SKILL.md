@@ -151,7 +151,8 @@ Resolve leave the task open and send no notification.
 
 ## What the page writes
 
-Only on items flagged with one of `attentionValues` (and open decision cards), and only when
+Answers only on items flagged with one of `attentionValues` (and open decision
+cards), the one-click closes on any open item, and both only when
 `writeActor` is set and Kata would record writes as that actor (a Kata token
 with another identity turns writes off). Writes run as that actor:
 
@@ -177,6 +178,15 @@ with another identity turns writes off). Writes run as that actor:
   saved (at most once), clears a flag or message left behind, and sends a
   pending or failed delivery. It posts nothing new.
 
+- **Close as not doing**, **Close as duplicate**, **Close as already done**, on
+  any open item: one `kata close <ref> --if-match <revision>` with a fixed
+  message that starts `Closed as … by the human, with one click in the Kata task view`.
+  Not doing and duplicate close as `wontfix` (a duplicate names no target);
+  already done closes as `done` with evidence `external:<writeActor>`. Such a
+  close is the user's decision, not a claim that the work was verified. These
+  buttons are for the user; close your own work with `kata close` and real
+  evidence.
+
 A card takes one answer: a recorded `decision.answer_id`, or an answer the
 plugin is still saving for that card UID, refuses another. The plugin's own
 records (per card UID, and per card UID and answer id for delivery) stop
@@ -200,6 +210,6 @@ archived creator leaves the answer on the card.
   subscription limits alone never hold it. Known limits queue the message
   until two minutes past reset.
 
-The plugin never closes, relabels, reassigns or moves items. Read the user's
+Apart from those one-click closes, the plugin never closes, relabels, reassigns or moves items. Read the user's
 answer with `kata show <ref> --json`: on a decision card it is the comment
 whose `uid` equals `decision.answer_id`.

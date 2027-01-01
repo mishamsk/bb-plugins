@@ -396,6 +396,10 @@ const guardedInput = z.object({
   revision: z.number().int().nonnegative(), attention: z.string().min(1), message: z.string().nullable(),
 }).strict();
 
+/** The one-click closes; what each writes is fixed (see `CLOSES` in kata.ts). */
+export const closeKindSchema = z.enum(["not-doing", "duplicate", "already-done"]);
+export type CloseKind = z.infer<typeof closeKindSchema>;
+
 /** An initiative a bb thread works on, with its site. */
 export const threadInitiativeSchema = z.object({ ref: z.string(), uid: z.string().nullable(), title: z.string(), site: z.string() }).strict();
 export type ThreadInitiative = z.infer<typeof threadInitiativeSchema>;
@@ -446,6 +450,11 @@ export const rpcContract = defineRpcContract({
   resolve: {
     experimental_description: "Post a comment and clear the item's attention flag and message, only if the item has not changed since it was read.",
     input: guardedInput,
+    output: writeResultSchema,
+  },
+  close: {
+    experimental_description: "The human's one-click close of an open item as not doing, duplicate or already done, with a fixed message, only if the item has not changed since it was read.",
+    input: z.object({ ref: refInput, as: closeKindSchema, requestId: requestIdInput, ...writerInput, revision: z.number().int().nonnegative() }).strict(),
     output: writeResultSchema,
   },
 });
