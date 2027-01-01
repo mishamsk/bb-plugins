@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { JSDOM } from "jsdom";
+import { listPaths, many } from "../../../packages/file-tree/fake-listing.mjs";
 
 const { window } = new JSDOM("<!doctype html>", { pretendToBeVisual: true });
 after(() => window.close());
@@ -23,26 +24,6 @@ const app = await loadPluginApp(() => import("../app.tsx"));
 const tab = app.tabs.find(tab => tab.title === "Files");
 const [viewer] = app.fileOpeners;
 const storage = "Thread storage · outside workspace";
-
-// Like bb: a depth-first walk that stops at the limit, skips excluded names and
-// fails on an unreadable folder. Folders are nested objects, files are true.
-function listPaths(tree, { excludeNames = [], limit: max, query }) {
-  let paths = [];
-  const limit = query ? Infinity : max;
-  function walk(folder, prefix) {
-    if (folder === "unreadable") throw new Error("EACCES");
-    for (const [name, child] of Object.entries(folder)) {
-      if (paths.length > limit) return;
-      const path = prefix + name;
-      if (excludeNames.includes(name) || excludeNames.includes(path)) continue;
-      paths.push({ kind: child === true ? "file" : "directory", name, path });
-      if (child !== true) walk(child, path + "/");
-    }
-  }
-  walk(tree, "");
-  if (query) paths = paths.filter(row => row.kind === "file" && row.path.includes(query));
-  return { paths: paths.slice(0, max), truncated: paths.length > max };
-}
 
 function openFiles(t, sdk) {
   const slot = renderSlot(tab, { threadId: "thread-one", environment: { id: "env-one" } }, { sdk, openFilePreview: () => true });
@@ -147,7 +128,6 @@ test("Files browses, searches and previews exact targets across roots", async t 
 });
 
 test("Files shows every top-level folder and counts the entries it hides", async t => {
-  const many = (count, prefix) => Object.fromEntries(Array.from({ length: count }, (_, i) => [prefix + i, true]));
   const project = {
     archive: many(10_001, "scan-"), photos: many(450, "photo-"), node_modules: { pkg: many(3, "file-") },
     ".config": { "app.json": true }, "notes.md": true, "debug.log": true, ".env": true,

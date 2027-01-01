@@ -9,7 +9,7 @@ import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/
 import { getSingularPatch } from "@pierre/diffs";
 import { lineNote } from "bb-annotation";
 import hostEntry from "./host.ts";
-import { splitPatches, Unmerged, type Endpoint, type RefFile } from "./refs.ts";
+import { resolved, splitPatches, Unmerged, type Endpoint, type RefFile } from "./refs.ts";
 import plugin from "./server.ts";
 
 type Diff = { from: string; to: string; files: RefFile[]; hostId: string; machine: string };
@@ -44,13 +44,15 @@ function fixture(t: TestContext, online = { desk: true, laptop: true }) {
   const checkout = { projectId: "demo", environmentId: "env" };
   const side = (ref: string): Endpoint => ref === "worktree" ? { worktree: true } : { ref };
   const diff = (from: string, to: string) => harness.callRpc("diffRefs", { checkout, from: side(from), to: side(to) }) as Promise<Diff>;
+  const patch = async ({ from, to, hostId }: Diff, { path, previousPath }: RefFile) => (await harness.callRpc("refPatch",
+    { checkout, hostId, from: resolved(from), to: resolved(to), path, previousPath }) as { patch: string | null }).patch;
   const suggest = () => harness.callRpc("refSuggestions", { checkout }) as Promise<{ branches: string[]; commits: { sha: string }[] }>;
   const machines = () => harness.experimental_hostRpcCalls.map(call => call.hostId);
-  return { path, git, diff, suggest, machines };
+  return { path, git, diff, patch, suggest, machines };
 }
 
 test("two refs become one patch per file, including renames, submodules and type changes", async t => {
-  const { path, git, diff } = fixture(t);
+  const { path, git, diff, patch } = fixture(t);
   const write = (name: string, text: string) => writeFileSync(join(path, name), text);
   const submodule = (digit: string) => git("update-index", "--add", "--cacheinfo", `160000,${digit.repeat(40)},sub`);
   const commit = (message: string) => { git("commit", "-qm", message); return git("rev-parse", "HEAD"); };
@@ -71,13 +73,15 @@ test("two refs become one patch per file, including renames, submodules and type
   assert.deepEqual([result.from, result.to], [from, to]);
   assert.deepEqual(result.files.map(file => [file.path, file.changeKind]),
     [["link", "type_changed"], ["new \"name\".txt", "renamed"], ["sub", "modified"], ["text.txt", "added"]]);
+  const patches = await Promise.all(result.files.map(file => patch(result, file)));
   // The review shows and annotates both sides of a type change.
-  const link = getSingularPatch(result.files[0].patch);
+  const link = getSingularPatch(patches[0]!);
   assert.deepEqual([link.deletionLines, link.additionLines], [["file\n"], ["target"]]);
   for (const [side, mark] of [["deletions", "-"], ["additions", "+"]] as const) {
     assert.deepEqual(lineNote({ start: 1, end: 1, side }, link), { start: 1, end: 1, mark, comment: "" });
   }
-  assert.match(result.files[3].patch, /\n\+diff --git a\/x b\/x\n\+carriage\rdiff --git a\/y b\/y\n$/);
+  assert.match(patches[1]!, /\nrename from old name\.txt\n/);
+  assert.match(patches[3]!, /\n\+diff --git a\/x b\/x\n\+carriage\rdiff --git a\/y b\/y\n$/);
   assert.deepEqual((await diff("HEAD", to)).files, []);
 
   for (const ref of ["--output=leak", "missing", `${from}..${to}`]) {
@@ -88,7 +92,7 @@ test("two refs become one patch per file, including renames, submodules and type
 });
 
 test("a ref only on the remote is fetched and compared, and the worktree side includes untracked files", async t => {
-  const { path, git, diff, suggest, machines } = fixture(t);
+  const { path, git, diff, patch, suggest, machines } = fixture(t);
   const remote = mkdtempSync(join(tmpdir(), "annotate-remote-"));
   t.after(() => rmSync(remote, { recursive: true }));
   execFileSync("git", ["init", "-q", "--bare", remote]);
@@ -124,6 +128,10 @@ test("a ref only on the remote is fetched and compared, and the worktree side in
   const worktree = await diff("HEAD", "worktree");
   assert.equal(worktree.to, "worktree");
   assert.deepEqual(worktree.files.map(file => [file.path, file.changeKind]), [["a.txt", "modified"], ["new.txt", "added"]]);
+  assert.match((await patch(worktree, worktree.files[1]))!, /\n\+fresh\n$/);
+  writeFileSync(join(path, "a.txt"), "one\n");
+  await assert.rejects(patch(worktree, worktree.files[0]), /no longer differs/);
+  writeFileSync(join(path, "a.txt"), "edited\n");
   assert.deepEqual((await diff("worktree", "HEAD")).files.map(file => file.changeKind), ["modified", "deleted"]);
   // The checkout's own index is untouched.
   assert.equal(git("status", "--porcelain"), status);
@@ -132,6 +140,28 @@ test("a ref only on the remote is fetched and compared, and the worktree side in
   assert.ok(branches.length > 0 && !branches.includes("topic"));
   assert.equal(commits[0].sha, git("rev-parse", "HEAD"));
   assert.deepEqual(new Set(machines()), new Set(["desk"]));
+});
+
+test("a list larger than one reply arrives whole, and only a patch has a size limit", async t => {
+  const { path, git, diff, patch, machines } = fixture(t);
+  git("commit", "-q", "--allow-empty", "-m", "one");
+  // Long paths, so that 10,001 files need more than 8 MB.
+  const folder = Array.from({ length: 4 }, () => "d".repeat(225)).join("/");
+  writeFileSync(join(path, "big.txt"), "x".repeat(9 * 1024 * 1024));
+  const blob = (file: string) => git("hash-object", "-w", file);
+  const big = blob("big.txt");
+  writeFileSync(join(path, "small.txt"), "small\n");
+  const small = blob("small.txt");
+  const input = Array.from({ length: 10_001 }, (_, i) => `100644 ${small}\t${folder}/${i}.txt\n`).join("")
+    + `100644 ${big}\tz-big.txt\n`;
+  execFileSync("git", ["update-index", "--add", "--index-info"], { cwd: path, input });
+  git("commit", "-qm", "two");
+
+  const result = await diff("HEAD^", "HEAD");
+  assert.ok(machines().length > 1);
+  assert.equal(new Set(result.files.map(file => file.path)).size, 10_002);
+  assert.match((await patch(result, result.files[10_000]))!, /\n\+small\n$/);
+  assert.equal(await patch(result, result.files[10_001]), null);
 });
 
 test("commits are compared on another machine when the checkout's is offline, the worktree is not", async t => {

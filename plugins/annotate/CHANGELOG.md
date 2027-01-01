@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0
+
+- **Files** in a project works like Files in a thread. Folders load when you expand them, so every top-level entry shows, 200 at a time with **Load more** for the rest. **Show ignored** and **Show dot files** choose what is hidden, and each folder says how many entries it hides and why.
+- **Diff** lists every changed file, however many there are. Each patch loads when you open the file, so only a single patch over 8 MB is unavailable, and you can still comment on that file.
+
 ## 0.7.1
 
 - A new line comment takes the keyboard focus, so you can type right away.

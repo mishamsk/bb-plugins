@@ -1,25 +1,40 @@
 import { experimental_Icon as Icon, useSdk, type ExperimentalLiveFileTarget } from "@get-bb/plugin-sdk/app";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { displayPath, listFolder, loadOverview, searchFiles, type Folder, type Overview, type Root } from "./listing";
+import {
+  displayPath, listFolder, loadOverview, searchFiles, workspace,
+  type BrowserTarget, type CheckoutFileTarget, type Folder, type Overview, type ProjectCheckout, type Root, type Source,
+} from "./listing";
 import { label, parents } from "./paths";
 import { buildRows, type LoadedFolder, type Row } from "./rows";
 import { FileTree, LazyTree } from "./tree";
 
-export interface FileBrowserProps {
-  threadId: string;
-  environmentId: string | null;
-  selected?: ExperimentalLiveFileTarget | null;
-  onSelect: (target: ExperimentalLiveFileTarget, label: string) => void;
+interface BrowserProps<Target> {
+  selected?: Target | null;
+  onSelect: (target: Target, label: string) => void;
   onSelectedPath?: (label: string | null) => void;
   onRefresh?: () => void;
 }
+export type ThreadBrowserProps = BrowserProps<ExperimentalLiveFileTarget> & {
+  threadId: string; environmentId: string | null; checkout?: undefined;
+};
+export type CheckoutBrowserProps = BrowserProps<CheckoutFileTarget> & {
+  checkout: ProjectCheckout; threadId?: undefined; environmentId?: undefined;
+};
+export type FileBrowserProps = ThreadBrowserProps | CheckoutBrowserProps;
 
+/** Browses a thread's folders or, without a thread, one project checkout. */
 export function FileBrowser(props: FileBrowserProps) {
+  // Each source only returns its own kind of target.
+  const browser = props as BrowserProps<BrowserTarget>;
+  if (props.checkout) {
+    const { hostId, path, route } = props.checkout;
+    return <Browser key={JSON.stringify([hostId, path, route])} {...browser} source={{ checkout: props.checkout }} />;
+  }
   const { threadId, environmentId } = props;
   if (!environmentId) return <p role="status" style={{ padding: 12 }}>
     Files and thread storage are unavailable because this thread has no environment.
   </p>;
-  return <Browser key={JSON.stringify([threadId, environmentId])} {...props} environmentId={environmentId} />;
+  return <Browser key={JSON.stringify([threadId, environmentId])} {...browser} source={{ threadId, environmentId }} />;
 }
 
 interface Request { overview: Overview; query: string; showIgnored: boolean; showDots: boolean }
@@ -75,8 +90,10 @@ const styles = `
   }
 `;
 
-function Browser({ threadId, environmentId, selected, onSelect, onSelectedPath, onRefresh }: FileBrowserProps & { environmentId: string }) {
+function Browser({ source: initialSource, selected, onSelect, onSelectedPath, onRefresh }: BrowserProps<BrowserTarget> & { source: Source }) {
   const sdk = useSdk();
+  // The key changes with the source, so keep one object for the effects.
+  const [source] = useState(initialSource);
   const [query, setQuery] = useState("");
   const [showIgnored, setShowIgnored] = useState(false);
   const [showDots, setShowDots] = useState(true);
@@ -88,7 +105,9 @@ function Browser({ threadId, environmentId, selected, onSelect, onSelectedPath, 
   const [generation, setGeneration] = useState(0);
   // These keys are folder rows in the tree, such as "Workspace/docs/".
   const [folders, setFolders] = useState<ReadonlyMap<string, LoadedFolder>>(new Map());
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() =>
+    // A checkout is the only root, so open it.
+    new Set("checkout" in source ? [workspace + "/"] : []));
   const [pages, setPages] = useState<ReadonlyMap<string, number>>(new Map());
   // The last file opened from a search, shown even beyond its folder's page.
   const [opened, setOpened] = useState<string>();
@@ -96,13 +115,13 @@ function Browser({ threadId, environmentId, selected, onSelect, onSelectedPath, 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    void loadOverview(sdk, threadId, environmentId, signal).then(next => {
+    void loadOverview(sdk, source, signal).then(next => {
       if (signal.aborted) return;
       setOverview(next);
       setLoading(false);
     });
     return () => controller.abort();
-  }, [sdk, threadId, environmentId, generation, checks]);
+  }, [sdk, source, generation, checks]);
 
   const request = useMemo(() => query && overview ? { overview, query, showIgnored, showDots } : undefined,
     [overview, query, showIgnored, showDots]);
@@ -111,14 +130,14 @@ function Browser({ threadId, environmentId, selected, onSelect, onSelectedPath, 
     const controller = new AbortController();
     const { signal } = controller;
     const timer = setTimeout(async () => {
-      const next = await searchFiles(sdk, threadId, environmentId, request.overview, request, signal);
+      const next = await searchFiles(sdk, source, request.overview, request, signal);
       if (!signal.aborted) setResults({ ...next, request });
     }, 200);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [sdk, threadId, environmentId, request]);
+  }, [sdk, source, request]);
 
   const rows = useMemo(() => buildRows(overview?.roots ?? [], folders, pages, { showIgnored, showDots }, opened),
     [overview, folders, pages, showIgnored, showDots, opened]);

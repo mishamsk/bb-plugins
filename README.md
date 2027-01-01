@@ -12,7 +12,7 @@ The [Justfile](Justfile) provides recipes for local development, installation, a
 
 ## Shared code
 
-[`packages/file-tree`](packages/file-tree) provides the searchable browser shared by Files and Annotate, and a virtualized Pierre tree with keyboard navigation, selection and optional Git status. Each plugin supplies its own Pierre import.
+[`packages/file-tree`](packages/file-tree) provides the searchable browser shared by Files and Annotate, for a thread or a project checkout, and a virtualized Pierre tree with keyboard navigation, selection and optional Git status. Each plugin supplies its own Pierre import.
 
 [`packages/annotation`](packages/annotation) holds the comment editor, saved notes and exports shared by Annotate and the viewer in Files. Each plugin passes its own hash function and keeps its own notes.
 

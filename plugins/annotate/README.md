@@ -5,12 +5,13 @@ Choose **Annotate** in the thread header or thread menu to save notes in bb. The
 ## Browse a project without a thread
 
 1. Choose **Annotate** in the sidebar, then a project and one of its checkouts. The list has the project's own checkout on each machine and every ready bb environment. Worktrees that bb doesn't know about are not listed.
-2. In **Files**, search or expand the checkout and choose a UTF-8 text file. Additional folders and thread storage are not shown.
+2. In **Files**, search or expand **Workspace**, the checkout's folder, and choose a UTF-8 text file. The tree works as in a thread, with the same toggles, paging and notes on hidden entries. Additional folders and thread storage are not shown.
 3. In **Diff**, enter or pick two commits, branches or tags. Suggestions list the checkout's local branches, its latest 10 commits and **Current worktree**, the checkout's working state with uncommitted and untracked files. Annotate compares them directly, like `git diff <from> <to>`, and lists the changed files.
    - Commits are compared on the checkout's machine. When it is offline, Annotate uses the project's own checkout on the first machine that is online and names that machine in the title.
    - A ref that the checkout doesn't have is fetched once from its remote: the current branch's remote, else `origin`, else the only remote. The fetch takes no tags and changes no branch, files or index.
    - **Current worktree** needs the checkout's own machine to be online, and no unresolved conflicts. Untracked nested repositories are left out.
-   - A comparison must be under 8 MB.
+   - The tree lists every changed file. Patches load when you open a file, or right away for files that already have notes. If the worktree changes after you compare, a file you open later shows its newer state. Compare again to refresh the list.
+   - bb sends at most 8 MB from a machine in one reply. A larger patch is not shown, but you can still comment on the file.
 4. Comment as in a thread review and choose **Copy to clipboard**. Files copies the open file's notes and Diff copies the whole comparison's.
 
 These notes stay in memory and are lost when bb reloads. **Share as file** and **Send to composer** need a thread.
@@ -55,6 +56,16 @@ The thread has a 256 KiB limit for Annotate metadata across both modes. If savin
 Open a file link in chat and click **Annotate** below the file path or above **Preview / Raw** for Markdown. For a single patch, expand the file in **Changes** and click **Annotate**. Use the same comment and export controls. This dialog is temporary. Closing it discards its notes.
 
 The single-file dialog uses bb's source text or supplied patch. A link to a line opens at that line. For live Markdown files, **Annotate** reads the source on click so line numbers refer to the Markdown source.
+
+## File trees
+
+All trees use the [shared Pierre tree](../../packages/file-tree), which renders only the visible rows.
+
+| Tree | Where its list comes from | Limit |
+| --- | --- | --- |
+| Files, in a thread or a project | bb's file listings | bb returns up to 10,000 entries per request. Folders load one at a time and say what they hide. See [the limits](../file-tree#limits-in-bbs-sdk). |
+| Changes | bb's Git plugin | bb can truncate the list or a patch. Annotate says so. |
+| Diff | Annotate's own Git comparison | No limit on files. One patch must be under 8 MB. |
 
 ## Output
 

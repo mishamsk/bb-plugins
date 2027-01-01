@@ -1,5 +1,5 @@
 import { experimental_PluginRpcRefusal as Refusal, type BbPluginApi } from "@get-bb/plugin-sdk";
-import { hostContract, refsContract } from "./refs.ts";
+import { hostContract, refsContract, resolved, type RefFile } from "./refs.ts";
 
 type Checkout = { projectId: string; environmentId: string } | { projectId: string; hostId: string };
 type Place = { hostId: string; path: string };
@@ -64,10 +64,28 @@ export default function plugin(bb: BbPluginApi) {
         }
       }
       const { hostId, path } = target;
+      // A long list takes several replies. Later ones compare the same commits.
+      const files: RefFile[][] = [];
+      let sides = { from, to };
+      for (let after: string | null = null; ;) {
+        const result = await reach(hostId, name(hostId), signal,
+          () => host.call("diff", { path, ...sides, after }, { hostId, signal, timeoutMs: compareTimeout }));
+        if (!result.ok) throw new Refusal({ code: "invalid", message: result.message });
+        files.push(result.files);
+        if (!result.more) return { from: result.from, to: result.to, files: files.flat(), hostId, machine: name(hostId) };
+        sides = { from: resolved(result.from), to: resolved(result.to) };
+        after = result.files.at(-1)!.path;
+      }
+    },
+
+    async refPatch({ checkout, hostId, ...file }, { experimental_signal: signal }) {
+      const { list, name } = await places(checkout, signal);
+      const place = list.find(item => item.hostId === hostId);
+      if (!place) throw new Refusal({ code: "not_found", message: "This checkout is no longer on that machine. Compare again." });
       const result = await reach(hostId, name(hostId), signal,
-        () => host.call("diff", { path, from, to }, { hostId, signal, timeoutMs: compareTimeout }));
+        () => host.call("patch", { checkout: place.path, file }, { hostId, signal, timeoutMs: compareTimeout }));
       if (!result.ok) throw new Refusal({ code: "invalid", message: result.message });
-      return { from: result.from, to: result.to, files: result.files, hostId, machine: name(hostId) };
+      return { patch: result.patch };
     },
 
     // Suggestions come from the checkout's machine, else the first one online.

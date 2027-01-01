@@ -73,7 +73,8 @@ one saved in between, so a shared store could lose comments.
 
 ## How it works
 
-The [shared browser](../../packages/file-tree) makes only bb SDK requests. It
+The [shared browser](../../packages/file-tree), which
+[Annotate](../annotate) uses too, makes only bb SDK requests. It
 runs no shell commands and reads no file contents. The viewer reads only the
 file it shows. It uses the [shared annotation code](../../packages/annotation).
 

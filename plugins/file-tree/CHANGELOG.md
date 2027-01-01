@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0
+
+- The file browser now also powers Annotate's project view, so both work the same. Nothing changes in the **Files** tab.
+
 ## 0.4.0
 
 - Files opened from the tree use a new viewer tab instead of bb's preview. Line numbers are on, and a **Line numbers** toggle hides them.

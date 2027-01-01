@@ -2,11 +2,50 @@ import type { ExperimentalLiveFileTarget, useSdk } from "@get-bb/plugin-sdk/app"
 import { compareNames, isFilePath } from "./paths";
 
 type Sdk = ReturnType<typeof useSdk>;
-const workspace = "Workspace";
+export const workspace = "Workspace";
 const storage = "Thread storage · outside workspace";
 // The most that one bb listing returns, and the most folders it can skip.
 const maxEntries = 10_000;
 const maxExclusions = 100;
+
+/** A project's checkout on a machine, and how bb's project calls address it. */
+export interface ProjectCheckout {
+  hostId: string;
+  path: string;
+  route: { projectId: string; environmentId: string } | { projectId: string; hostId: string };
+}
+/** A file in a project checkout. Its path is relative to the checkout. */
+export type CheckoutFileTarget = { kind: "checkout"; checkout: ProjectCheckout; path: string };
+export type BrowserTarget = ExperimentalLiveFileTarget | CheckoutFileTarget;
+// What the roots come from: a thread's folders, or one project checkout.
+export type Source = { threadId: string; environmentId: string } | { checkout: ProjectCheckout };
+
+// The workspace, as bb lists it under Git's ignore rules.
+function listWorkspace(sdk: Sdk, source: Source, options: Omit<Parameters<Sdk["environments"]["paths"]>[0], "environmentId">) {
+  if ("threadId" in source) return sdk.environments.paths({ ...options, environmentId: source.environmentId });
+  const { route } = source.checkout;
+  return "environmentId" in route
+    ? sdk.environments.paths({ ...options, folders: "main", environmentId: route.environmentId })
+    : sdk.projects.paths({ ...options, folders: "main", ...route });
+}
+
+// Whether a folder is in a Git repository.
+async function findGit(sdk: Sdk, source: Source, signal: AbortSignal): Promise<(folder: string) => boolean> {
+  const owner = "threadId" in source ? source : source.checkout.route;
+  if ("environmentId" in owner) {
+    const { repos } = await sdk.environments.experimental_repos({ environmentId: owner.environmentId, signal });
+    return folder => repos.some(({ path, rootPath }) => path === folder || hostFolder(rootPath)?.relative(folder) !== undefined);
+  }
+  if ("threadId" in source) return () => false;
+  // bb names repositories only for an environment. Look for .git in the
+  // checkout and the folders above it. Asking bb for branches would fetch them.
+  const { hostId, path } = source.checkout;
+  const folder = hostFolder(path);
+  if (!folder) return () => false;
+  const paths = path.split(/[\\/]/).map((_, level) => folder.absolute("../".repeat(level) + ".git"));
+  const { existence } = await sdk.hosts.pathsExist({ hostId, paths });
+  return () => Object.values(existence).some(Boolean);
+}
 
 // Keep absolute paths exclusively in host targets and listing requests.
 function hostFolder(folder: string) {
@@ -62,7 +101,7 @@ function extraFolders(folders: Set<string>, known?: Extras) {
 export interface Root extends HostFolder {
   id: string;
   hostId: string;
-  target: (path: string) => ExperimentalLiveFileTarget;
+  target: (path: string) => BrowserTarget;
   // What bb lists under Git's ignore rules. Null outside Git.
   git: { listed: ReadonlySet<string>; complete: boolean } | null;
 }
@@ -81,16 +120,17 @@ function makeRoot(folder: HostFolder, hostId: string, git: Root["git"] = null,
   return { ...folder, id: JSON.stringify([hostId, folder.absolute("")]), hostId, git, target };
 }
 
-export function sameTarget(a: ExperimentalLiveFileTarget, b: ExperimentalLiveFileTarget) {
+export function sameTarget(a: BrowserTarget, b: BrowserTarget) {
   if (a.path !== b.path) return false;
   switch (a.kind) {
     case "workspace": return b.kind === a.kind && a.environmentId === b.environmentId && a.experimental_ref === b.experimental_ref;
     case "thread-storage": return b.kind === a.kind && a.threadId === b.threadId;
     case "host": return b.kind === a.kind && a.hostId === b.hostId;
+    case "checkout": return b.kind === a.kind && a.checkout.hostId === b.checkout.hostId && a.checkout.path === b.checkout.path;
   }
 }
 
-export function displayPath(roots: Root[], target: ExperimentalLiveFileTarget) {
+export function displayPath(roots: Root[], target: BrowserTarget) {
   for (const root of roots) {
     const path = target.kind === "host" ? root.relative(target.path) : target.path;
     if (path && sameTarget(root.target(path), target)) return root.label + "/" + path;
@@ -119,7 +159,8 @@ export async function isCurrentExtraFile(sdk: Sdk, environmentId: string,
 }
 
 // Find the roots and what Git ignores in them. Folder contents load later.
-export async function loadOverview(sdk: Sdk, threadId: string, environmentId: string, signal: AbortSignal): Promise<Overview> {
+export async function loadOverview(sdk: Sdk, source: Source, signal: AbortSignal): Promise<Overview> {
+  const thread = "threadId" in source ? source : undefined;
   const checkedAt = Date.now();
   const errors: string[] = [];
   async function attempt<T>(request: Promise<T>, error: string) {
@@ -130,15 +171,15 @@ export async function loadOverview(sdk: Sdk, threadId: string, environmentId: st
     }
   }
   // Separate requests keep a large workspace from using up the extra folders' limit.
-  const list = (folders: "main" | "extra") => sdk.environments.paths({
-    environmentId, folders, includeFiles: true, includeDirectories: true, limit: maxEntries, signal,
+  const list = (folders: "main" | "extra") => listWorkspace(sdk, source, {
+    folders, includeFiles: true, includeDirectories: true, limit: maxEntries, signal,
   });
-  const [environment, repos, main, extra, location] = await Promise.all([
-    attempt(sdk.environments.get({ environmentId, signal }), "Could not load workspace files."),
-    attempt(sdk.environments.experimental_repos({ environmentId, signal }), "Could not check which folders use Git."),
+  const [environment, inGit, main, extra, location] = await Promise.all([
+    thread && attempt(sdk.environments.get({ environmentId: thread.environmentId, signal }), "Could not load workspace files."),
+    attempt(findGit(sdk, source, signal), "Could not check which folders use Git."),
     attempt(list("main"), "Could not check which workspace files Git ignores."),
-    attempt(list("extra"), "Could not load additional folders."),
-    attempt(sdk.threads.storageLocation({ threadId, signal }), "Could not load thread storage."),
+    thread && attempt(list("extra"), "Could not load additional folders."),
+    thread && attempt(sdk.threads.storageLocation({ threadId: thread.threadId, signal }), "Could not load thread storage."),
   ]);
 
   const listed = new Map<string | null, Set<string>>();
@@ -151,27 +192,28 @@ export async function loadOverview(sdk: Sdk, threadId: string, environmentId: st
     }
   }
   // Without an answer about Git, check entries as if the folder used it.
-  const usesGit = (folder: string) => !repos || repos.repos.some(({ path, rootPath }) =>
-    path === folder || hostFolder(rootPath)?.relative(folder) !== undefined);
   const gitFor = (folder: string, key: string | null, complete: boolean) =>
-    usesGit(folder) ? { listed: listed.get(key) ?? new Set<string>(), complete } : null;
+    !inGit || inGit(folder) ? { listed: listed.get(key) ?? new Set<string>(), complete } : null;
 
   const roots: Root[] = [];
   const extras = extraFolders(new Set([...listed.keys()].filter(key => key !== null)));
-  const hostId = environment?.id === environmentId ? environment.hostId : undefined;
-  if (environment && hostId) {
-    const folder = environment.path && hostFolder(environment.path);
-    if (!environment.path || !folder) errors.push("Could not load workspace files.");
+  const place = "checkout" in source ? source.checkout : environment?.id === source.environmentId ? environment : undefined;
+  const hostId = place?.hostId;
+  if (place && hostId) {
+    const folder = place.path && hostFolder(place.path);
+    if (!place.path || !folder) errors.push("Could not load workspace files.");
     else roots.push(makeRoot({ ...folder, label: workspace }, hostId,
-      gitFor(environment.path, null, !!main && !main.truncated), path => ({ kind: "workspace", environmentId, path })));
+      gitFor(place.path, null, !!main && !main.truncated), path => "checkout" in source
+        ? { kind: "checkout", checkout: source.checkout, path }
+        : { kind: "workspace", environmentId: source.environmentId, path }));
   }
   const stored = location && hostFolder(location.storageRootPath);
-  if (stored) roots.push(makeRoot({ ...stored, label: storage }, location.hostId, null,
-    path => ({ kind: "thread-storage", threadId, path })));
+  if (thread && stored) roots.push(makeRoot({ ...stored, label: storage }, location.hostId, null,
+    path => ({ kind: "thread-storage", threadId: thread.threadId, path })));
   if (hostId) for (const [folder, item] of extras) {
     roots.push(makeRoot(item, hostId, gitFor(folder, folder, !!extra && !extra.truncated)));
   }
-  return { roots, extras, hostId, completeExtras: !!hostId && !!extra && !extra.truncated, checkedAt, errors };
+  return { roots, extras, hostId, completeExtras: !thread || !!hostId && !!extra && !extra.truncated, checkedAt, errors };
 }
 
 export interface Folder {
@@ -237,11 +279,11 @@ export async function listFolder(sdk: Sdk, root: Root, path: string, signal: Abo
   return { entries, limit };
 }
 
-export async function searchFiles(sdk: Sdk, threadId: string, environmentId: string, overview: Overview,
+export async function searchFiles(sdk: Sdk, source: Source, overview: Overview,
   { query, showIgnored, showDots }: { query: string; showIgnored: boolean; showDots: boolean }, signal: AbortSignal) {
   // Every endpoint searches beyond its own first 10,000 results.
   const options = { query, includeFiles: true, includeDirectories: false, limit: maxEntries, signal };
-  const targets = new Map<string, ExperimentalLiveFileTarget>();
+  const targets = new Map<string, BrowserTarget>();
   const errors: string[] = [];
   const { hostId } = overview;
   let { roots } = overview;
@@ -275,8 +317,8 @@ export async function searchFiles(sdk: Sdk, threadId: string, environmentId: str
     truncated ||= result.truncated;
     for (const { path } of result.paths) add(root, path);
   }
-  async function searchEnvironment() {
-    const result = await sdk.environments.paths({ ...options, environmentId });
+  async function searchWorkspace() {
+    const result = await listWorkspace(sdk, source, options);
     truncated ||= result.truncated;
     // Keep earlier root names even when only one of two namesakes matches.
     const extras = extraFolders(new Set(result.paths.flatMap(row => row.folderPath ?? [])), overview.extras);
@@ -288,7 +330,7 @@ export async function searchFiles(sdk: Sdk, threadId: string, environmentId: str
     }
     for (const { path, folderPath } of result.paths) add(byFolder.get(folderPath), path);
   }
-  async function searchStorage() {
+  async function searchStorage(threadId: string) {
     const result = await sdk.threads.storagePaths({ ...options, threadId });
     truncated ||= result.truncated;
     const root = roots.find(root => root.label === storage);
@@ -304,6 +346,7 @@ export async function searchFiles(sdk: Sdk, threadId: string, environmentId: str
   }
   await Promise.all(showIgnored
     ? roots.map(root => attempt(searchRoot(root), `Could not search ${root.label}.`))
-    : [attempt(searchEnvironment(), "Could not search the workspace."), attempt(searchStorage(), "Could not search thread storage.")]);
+    : [attempt(searchWorkspace(), "Could not search the workspace."),
+      ..."threadId" in source ? [attempt(searchStorage(source.threadId), "Could not search thread storage.")] : []]);
   return { query, paths: [...targets.keys()], targets, roots: roots.map(root => root.label), truncated, dots, errors };
 }

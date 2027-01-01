@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { JSDOM } from "jsdom";
+import { listPaths, many } from "../../packages/file-tree/fake-listing.mjs";
 // Initialize the SDK's query cache in Node before the fake DOM installs
 // window, so its browser eviction timers don't keep the test process alive.
 import "@tanstack/react-query";
@@ -14,6 +15,8 @@ for (const key of [
 ]) globalThis[key] = window[key];
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 globalThis.CSSStyleSheet = class { replaceSync() {} };
+// Tall enough that the virtualized tree renders a few pages of rows.
+Object.defineProperty(window.HTMLElement.prototype, "clientHeight", { value: 20_000 });
 window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
 globalThis.React = await import("react");
 
@@ -567,33 +570,74 @@ test("unavailable Git still lets Files append notes to the owning composer", asy
   assert.deepEqual(slot.inspection.composer.submits, []);
 });
 
-test("the project page browses a checkout's files and compares two refs without a thread", async t => {
+function openProject(t, { sdk = {}, rpc = {} } = {}) {
+  const checkouts = {
+    "/work/demo": { archive: many(10_001, "scan-"), photos: many(450, "photo-"), src: { deep: { "nested.txt": true } },
+      ".config": { "app.json": true }, "main.txt": true, "debug.log": true },
+    "/work/tree": { "tree.txt": true },
+  };
   const environment = { id: "tree", hostId: "server", path: "/work/tree", branchName: "feature", name: null };
+  // What Git does not ignore, at the top level or by search.
+  const workspace = path => ({ query }) => ({ truncated: false, paths: (query ? listPaths(checkouts[path], { limit: 10_000, query }).paths
+    : Object.keys(checkouts[path]).map(path => ({ kind: "file", path })))
+    .filter(row => row.path !== "debug.log").map(row => ({ ...row, folderPath: null })) });
   const slot = renderSlot(app.navPanels[0], { subPath: "" }, {
     composer: { scope: { kind: "new-thread", projectId: null } },
     sdk: {
       projects: {
         list: () => [{ id: "empty", name: "Empty", sources: [] },
           { id: "demo", name: "Demo", sources: [{ hostId: "server", path: "/work/demo", isDefault: true }] }],
-        paths: ({ environmentId }) => ({ truncated: false,
-          paths: [environmentId ? "tree.txt" : "main.txt", "src/deep/nested.txt"].map(path => ({ kind: "file", path, folderPath: null })) }),
+        paths: workspace("/work/demo"),
         fileContent: () => text("private text"),
       },
-      environments: { list: ({ projectId }) => projectId === "demo" ? [environment] : [] },
-      hosts: { list: () => [{ id: "server", name: "Server" }] },
+      environments: { list: ({ projectId }) => projectId === "demo" ? [environment] : [], paths: workspace("/work/tree"),
+        experimental_repos: () => ({ repos: [], truncated: false }) },
+      hosts: { list: () => [{ id: "server", name: "Server" }],
+        pathsExist: ({ paths }) => ({ existence: Object.fromEntries(paths.map(path => [path, path === "/work/demo/.git"])) }) },
+      files: { listPaths: args => {
+        const root = Object.keys(checkouts).find(root => args.path.startsWith(root));
+        return listPaths(args.path.slice(root.length + 1).split("/").filter(Boolean)
+          .reduce((folder, name) => folder[name], checkouts[root]), args);
+      } },
+      ...sdk,
     },
     rpc: {
       refSuggestions: () => ({ branches: ["main"], commits: [{ sha: "c".repeat(40), subject: "Latest" }] }),
-      diffRefs: () => ({ from: "a".repeat(40), to: "worktree", hostId: "server", machine: "Server",
-        files: [{ path: "b.ts", changeKind: "added", patch: patch("private text") }] }),
+      ...rpc,
     },
   });
   t.after(() => slot.lifecycle.unmount());
-  const open = async path => {
-    const row = () => slot.container.querySelector("file-tree-container")?.shadowRoot.querySelector(`[data-bb-file="${path}"]`);
-    await waitFor(() => assert.ok(row()));
-    fireEvent.click(row());
+  const tree = () => slot.container.querySelector("file-tree-container")?.shadowRoot;
+  const rows = () => [...tree()?.querySelectorAll("button") ?? []];
+  const findRow = predicate => waitFor(() => {
+    const row = rows().find(predicate);
+    assert.ok(row);
+    return row;
+  });
+  return {
+    slot, tree, rows, findRow,
+    open: async path => fireEvent.click(await findRow(row => row.dataset.bbFile === path)),
+    choose: async () => {
+      await slot.findByText("Demo");
+      fireEvent.change(slot.getByLabelText("Project"), { target: { value: "demo" } });
+    },
+    compare: async () => {
+      fireEvent.click(await slot.findByText("Diff"));
+      fireEvent.change(slot.getByLabelText("From ref"), { target: { value: "main" } });
+      fireEvent.change(slot.getByLabelText("To ref"), { target: { value: "Current worktree" } });
+      fireEvent.click(slot.getByText("Compare"));
+    },
   };
+}
+
+const compared = { from: "a".repeat(40), to: "worktree", hostId: "server", machine: "Server" };
+const added = path => ({ path, previousPath: null, changeKind: "added" });
+
+test("the project page browses a checkout's files and compares two refs without a thread", async t => {
+  const { slot, findRow, open, choose, compare } = openProject(t, { rpc: {
+    diffRefs: () => ({ ...compared, files: [added("b.ts")] }),
+    refPatch: () => ({ patch: patch("private text") }),
+  } });
   const comment = async (path, value) => {
     fireEvent.click(await slot.findByText("Comment on file"));
     fireEvent.change(slot.getByLabelText(`Comment on ${path} (file-level)`), { target: { value } });
@@ -601,36 +645,87 @@ test("the project page browses a checkout's files and compares two refs without 
     await slot.findByText("Copied");
     return slot.inspection.experimental_clipboardWrites.at(-1).text;
   };
-  await slot.findByText("Demo");
-  fireEvent.change(slot.getByLabelText("Project"), { target: { value: "demo" } });
-  // A search reveals matches in folders that were listed collapsed.
-  const nested = () => slot.container.querySelector("file-tree-container")?.shadowRoot.querySelector('[data-bb-file="src/deep/nested.txt"]');
-  await waitFor(() => assert.ok(slot.container.querySelector("file-tree-container")));
-  assert.equal(nested(), null);
-  fireEvent.change(slot.getByLabelText("Search files"), { target: { value: "nested" } });
-  await waitFor(() => assert.ok(nested()));
+  await choose();
   // The project's own checkout works without an environment.
-  await open("main.txt");
-  assert.match(await comment("main.txt", "Main note"), /File · Demo · \/work\/demo · main\.txt · SHA-256 [\s\S]*Main note/);
+  await open("Workspace/main.txt");
+  assert.match(await comment("main.txt", "Main note"), /File · Demo · \/work\/demo · main\.txt · SHA-256 [\s\S]*## main\.txt \(file-level\)[\s\S]*Main note/);
   assert.equal(slot.queryByText("Share as file"), null);
+  fireEvent.change(slot.getByLabelText("Search files"), { target: { value: "nested" } });
+  await open("Workspace/src/deep/nested.txt");
+  await slot.findByText("src/deep/nested.txt");
 
   const picker = slot.getByLabelText("Checkout");
   fireEvent.change(picker, { target: { value: within(picker).getByText("feature · /work/tree").value } });
-  await open("tree.txt");
+  await open("Workspace/tree.txt");
   await slot.findByText("Comment on file");
   assert.deepEqual(slot.inspection.sdkCalls.filter(call => call.method === "projects.fileContent").at(-1).args[0].environmentId, "tree");
 
   fireEvent.click(slot.getByText("Diff"));
-  fireEvent.change(slot.getByLabelText("From ref"), { target: { value: "main" } });
   // Suggestions: the current worktree, local branches and the latest commits.
   await waitFor(() => assert.deepEqual([...slot.container.querySelectorAll("#annotate-refs option")].map(option => option.value),
     ["Current worktree", "main", "c".repeat(12)]));
-  fireEvent.change(slot.getByLabelText("To ref"), { target: { value: "Current worktree" } });
-  fireEvent.click(slot.getByText("Compare"));
+  await compare();
+  await findRow(row => row.dataset.bbFile === "b.ts");
   const copied = await comment("b.ts", "Diff note");
   assert.match(copied, /Diff · Demo · feature · \/work\/tree · main \(a{12}\) → Current worktree/);
   assert.ok(copied.endsWith("## b.ts (file-level)\n**#1** Diff note\n"));
-  assert.deepEqual(slot.inspection.rpcCalls.filter(call => call.method === "diffRefs").map(call => call.input), [
-    { checkout: { projectId: "demo", environmentId: "tree" }, from: { ref: "main" }, to: { worktree: true } }]);
+  const checkout = { projectId: "demo", environmentId: "tree" };
+  assert.deepEqual(slot.inspection.rpcCalls.filter(call => call.method !== "refSuggestions").map(call => call.input), [
+    { checkout, from: { ref: "main" }, to: { worktree: true } },
+    { checkout, hostId: "server", from: { ref: "a".repeat(40) }, to: { worktree: true }, path: "b.ts", previousPath: null },
+  ]);
   assert.ok(slot.inspection.sdkCalls.every(call => !call.method.startsWith("threads.")));
+});
+
+test("a project's Files show every top-level entry, toggles and pages like the Files tab", async t => {
+  const { slot, rows, findRow, choose } = openProject(t);
+  const names = () => rows().filter(row => row.getAttribute("aria-level") === "2").map(row => row.textContent.replace(/[\ufeff\u200e]/g, ""));
+  const note = text => findRow(row => row.textContent.includes(text));
+  await choose();
+  // The first folder alone exceeds bb's limit.
+  await note("… 1 more hidden (ignored)");
+  assert.deepEqual(names(), [".config", "archive", "photos", "src", "main.txt", "… 1 more hidden (ignored)"]);
+  fireEvent.click(slot.getByLabelText("Show dot files"));
+  await note("… 2 more hidden (1 dot entry, 1 ignored)");
+  fireEvent.click(slot.getByLabelText("Show ignored"));
+  await note("… 1 more hidden (dot entry)");
+  assert.deepEqual(names().slice(0, 5), ["archive", "photos", "src", "debug.log", "main.txt"]);
+  fireEvent.click(await findRow(row => row.textContent === "photos"));
+  await note("… 250 more hidden (not loaded yet)");
+  fireEvent.click(await note("Load more"));
+  await note("… 50 more hidden (not loaded yet)");
+  assert.equal(slot.queryByRole("alert"), null);
+});
+
+test("a comparison of more than 10,000 files lists them all and loads only the open patch", async t => {
+  const files = [...Array.from({ length: 10_001 }, (_, i) => added(`generated/${i}.ts`)), added("last.ts")];
+  const { slot, tree, open, choose, compare } = openProject(t, { rpc: {
+    diffRefs: () => ({ ...compared, files }),
+    refPatch: ({ path }) => path === "last.ts" ? { patch: patch("last") } : { patch: null },
+  } });
+  await choose();
+  await compare();
+  await slot.findByText("10,002 files");
+  await slot.findByText(/This patch is larger than 8 MB/);
+  // The last row renders once it scrolls into view.
+  const scroller = await waitFor(() => {
+    const element = tree()?.querySelector("[data-file-tree-virtualized-scroll]");
+    assert.ok(element);
+    return element;
+  });
+  scroller.scrollTop = 1e6;
+  fireEvent.scroll(scroller);
+  await open("last.ts");
+  await slot.findByText("last.ts");
+  await waitFor(() => assert.deepEqual(slot.inspection.rpcCalls.filter(call => call.method === "refPatch").map(call => call.input.path),
+    ["generated/0.ts", "last.ts"]));
+  fireEvent.click(await slot.findByText("Comment on file"));
+  fireEvent.change(slot.getByLabelText("Comment on last.ts (file-level)"), { target: { value: "Keep" } });
+  // The next comparison checks the note's patch before export, without opening the file.
+  await compare();
+  await slot.findByText(/This patch is larger than 8 MB/);
+  await waitFor(() => assert.equal(slot.getByText("Copy to clipboard").disabled, false));
+  fireEvent.click(slot.getByText("Copy to clipboard"));
+  await slot.findByText("Copied");
+  assert.ok(slot.inspection.experimental_clipboardWrites[0].text.endsWith("## last.ts (file-level)\n**#1** Keep\n"));
 });

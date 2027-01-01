@@ -3,11 +3,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { button, collectReview, Editor, Message, ReviewFooter, useDraft, Warning, type Note } from "bb-annotation";
 import { Tree } from "./changes";
 import { Files, type Selection } from "./files";
-import { refsContract, type Endpoint, type RefFile } from "./refs";
+import { refsContract, resolved, type Endpoint, type RefFile } from "./refs";
 import { digest, type Checkout } from "./source";
 
 type Project = Awaited<ReturnType<PluginBrowserBbSdk["projects"]["list"]>>[number];
-type RefDiff = { from: string; to: string; files: RefFile[] };
+type RefDiff = { from: string; to: string; hostId: string; files: RefFile[] };
 // The checkout's working state, including uncommitted and untracked files.
 const worktree = "Current worktree";
 const endpoint = (text: string): Endpoint => text === worktree ? { worktree: true } : { ref: text };
@@ -28,7 +28,7 @@ async function loadCheckouts(sdk: PluginBrowserBbSdk, { id: projectId, name, sou
     const id = JSON.stringify([projectId, hostId, path]);
     if (checkouts.has(id)) return;
     const label = [title, path, machines.size > 1 && (machines.get(hostId) ?? hostId)].filter(Boolean).join(" · ");
-    checkouts.set(id, { id, project: name, label, hostId, route });
+    checkouts.set(id, { id, project: name, label, hostId, path, route });
   }
   for (const { hostId, path } of [...sources].sort((a, b) => Number(b.isDefault) - Number(a.isDefault))) {
     const environment = environments.find(item => item.hostId === hostId && item.path === path);
@@ -164,40 +164,82 @@ function RefForm({ checkout, onDiff }: {
   </>;
 }
 
+type Loaded = { patch: string | null; revision: string } | { error: string };
+
+// Loads each patch once per comparison, so that it stays as it was annotated.
+function usePatches(checkout: Checkout, diff: RefDiff, paths: string[]) {
+  const rpc = useRpc<typeof refsContract>();
+  const [patches, setPatches] = useState<ReadonlyMap<string, Loaded>>(new Map());
+  const requested = useRef(new Set<string>());
+  useEffect(() => {
+    async function load({ path, previousPath }: RefFile) {
+      const loaded = await rpc.call("refPatch", {
+        checkout: checkout.route, hostId: diff.hostId, from: resolved(diff.from), to: resolved(diff.to), path, previousPath,
+      }).then(({ patch }): Loaded => ({ patch, revision: digest(patch ?? "too large") }),
+        (cause): Loaded => ({ error: cause instanceof Error ? cause.message : "Could not load this patch." }));
+      setPatches(patches => new Map(patches).set(path, loaded));
+    }
+    for (const path of paths) {
+      const file = !requested.current.has(path) && diff.files.find(file => file.path === path);
+      if (!file) continue;
+      requested.current.add(path);
+      void load(file);
+    }
+  });
+  function retry() {
+    for (const [path, loaded] of patches) if ("error" in loaded) requested.current.delete(path);
+    setPatches(patches => new Map([...patches].filter(([, loaded]) => !("error" in loaded))));
+  }
+  return { patches, retry };
+}
+
 function RefReview({ checkout, title, diff }: { checkout: Checkout; title: string; diff: RefDiff }) {
   const context = { environmentId: checkout.id };
   const { draft, entries, error } = useDraft(context, { type: "refs", from: diff.from, to: diff.to });
-  // The working tree changes, so a file's patch identifies its revision and
-  // notes on text that has since changed move to Earlier notes.
-  const files = useMemo(() => diff.files.map(file => ({ ...file, revision: digest(file.patch) })), [diff]);
   const [selected, select] = useState<string>();
   const [browse, setBrowse] = useState(false);
-  const file = files.find(item => item.path === selected) ?? files[0];
+  const file = diff.files.find(item => item.path === selected) ?? diff.files[0];
+  const listed = useMemo(() => new Set(diff.files.map(item => item.path)), [diff]);
+  // The working tree changes, so a file's patch identifies its revision and
+  // notes on text that has since changed are not exported. Files with notes
+  // from an earlier comparison load too, to check them.
+  const noted = [...new Set(entries?.map(entry => entry.path))].filter(path => listed.has(path));
+  const { patches, retry } = usePatches(checkout, diff, entries && file ? [file.path, ...noted] : []);
+  const loaded = file && patches.get(file.path);
+  const revision = loaded && "revision" in loaded ? loaded.revision : undefined;
   const edit = useCallback((update: (current: Note[]) => Note[]) => {
-    if (file) draft.edit(file, update);
-  }, [draft, file]);
+    if (file && revision) draft.edit({ path: file.path, revision }, update);
+  }, [draft, file, revision]);
 
   if (!entries) return <Message>Loading notes…</Message>;
   if (!file) return <Message>No files changed between these refs.</Message>;
+  const files = [...patches].flatMap(([path, loaded]) => "revision" in loaded ? [{ path, revision: loaded.revision }] : []);
   const { current, output } = collectReview(entries, files);
+  const failed = noted.some(path => path !== file.path && "error" in (patches.get(path) ?? {}));
+  const unchecked = noted.some(path => !files.some(item => item.path === path));
   return <>
     {error && <Warning retry={draft.retry}>{error}</Warning>}
+    {failed && <Warning retry={retry}>Could not check every file with notes. Export paused.</Warning>}
     <div className="flex items-center gap-3 border-b border-border px-3 py-1.5 text-xs">
       <button type="button" aria-expanded={browse} className={button + " md:hidden"}
         onClick={() => setBrowse(!browse)}>{browse ? "Back to diff" : "Browse"}</button>
-      <strong>{files.length} {files.length === 1 ? "file" : "files"}</strong>
+      <strong>{diff.files.length.toLocaleString("en")} {diff.files.length === 1 ? "file" : "files"}</strong>
       <span className="truncate font-mono text-muted-foreground">{title}</span>
     </div>
     <div className="flex min-h-0 flex-1">
       <aside aria-label="Changed files" className={`w-[clamp(13rem,23vw,22rem)] shrink-0 border-r border-border max-md:w-full ${browse ? "" : "max-md:hidden"}`}>
-        <Tree files={files} selected={file.path} onSelect={path => { select(path); setBrowse(false); }} />
+        <Tree files={diff.files} selected={file.path} onSelect={path => { select(path); setBrowse(false); }} />
       </aside>
       <section className={`flex min-w-0 flex-1 flex-col ${browse ? "max-md:hidden" : ""}`}>
-        <Editor key={file.path} viewer={{ path: file.path, patch: file.patch, view: "unified", overflow: "scroll" }}
-          notes={current.get(file.path) ?? []} setNotes={edit} actions={null} />
+        {!loaded ? <Message>Loading {file.path}…</Message>
+          : "error" in loaded ? <Warning retry={retry}>{file.path} · {loaded.error}</Warning>
+          : <Editor key={file.path} viewer={{ path: file.path, patch: loaded.patch ?? "", view: "unified", overflow: "scroll" }}
+              unavailable={loaded.patch === null ? "This patch is larger than 8 MB, the most bb can send from a machine." : undefined}
+              notes={current.get(file.path) ?? []} setNotes={edit} actions={null} />}
       </section>
     </div>
-    <ReviewFooter {...context} draft={draft} context={`Diff · ${checkout.project} · ${checkout.label} · ${title}`} output={output} close={() => {}}
+    <ReviewFooter {...context} draft={draft} context={`Diff · ${checkout.project} · ${checkout.label} · ${title}`}
+      output={unchecked ? "" : output} close={() => {}}
       count={[...current.values()].flat().filter(note => note.comment.trim()).length} />
   </>;
 }

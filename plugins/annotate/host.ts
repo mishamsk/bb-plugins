@@ -4,23 +4,23 @@ import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
-import { hostContract, splitPatches, Unmerged, type Endpoint } from "./refs.ts";
+import { hostContract, parseFiles, splitPatches, Unmerged, type Endpoint, type RefFile } from "./refs.ts";
 
 // Host RPC output is capped at 8 MiB. Leave room for the rest of the reply.
 const limit = 8 * 1024 * 1024 - 64 * 1024;
-const tooLarge = "This diff is larger than 8 MB, the most bb can send from a machine. Compare closer refs.";
 
 /** A refusal the user should read as written. */
 class Refused extends Error {}
+class TooLarge extends Error {}
 type Failure = Error & { code?: string | number; stderr?: string };
 
-function git(cwd: string, args: string[], signal: AbortSignal, env: Record<string, string> = {}) {
+function git(cwd: string, args: string[], signal: AbortSignal, env: Record<string, string> = {}, maxBuffer = Infinity) {
   return new Promise<string>((done, fail) => execFile("git", args, {
-    cwd, signal, maxBuffer: limit, encoding: "utf8",
+    cwd, signal, maxBuffer, encoding: "utf8",
     env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", ...env },
   }, (error, stdout, stderr) => {
     if (!error) return done(stdout);
-    if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return fail(new Refused(tooLarge));
+    if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return fail(new TooLarge());
     // A string code means git did not run: not found, a missing folder or an abort.
     if (typeof error.code === "string" && !signal.aborted) return fail(new Refused(`Could not run git in ${cwd}.`));
     fail(Object.assign(error, { stderr }));
@@ -35,7 +35,7 @@ function reason(stderr = "") {
 }
 
 function checkout(path: string, signal: AbortSignal) {
-  const run = (args: string[], env?: Record<string, string>) => git(path, args, signal, env);
+  const run = (args: string[], env?: Record<string, string>, maxBuffer?: number) => git(path, args, signal, env, maxBuffer);
   const commits = new Map<string, Promise<string>>();
   let remote: Promise<string | null> | undefined;
 
@@ -94,51 +94,84 @@ function checkout(path: string, signal: AbortSignal) {
     return sha;
   }
 
-  // A copy of the index that also lists untracked files, so the working tree
-  // side includes them. The checkout's own index stays untouched.
-  async function worktreeIndex(dir: string) {
+  // A copy of the index that also lists untracked files, all or just the given
+  // ones, so the working tree side includes them. The checkout's own index
+  // stays untouched.
+  async function worktreeIndex(dir: string, paths: string[]) {
     const index = join(dir, "index");
     const current = resolve(path, (await run(["rev-parse", "--git-path", "index"])).trim());
     await copyFile(current, index).catch((error: Failure) => { if (error.code !== "ENOENT") throw error; });
-    const env = { GIT_INDEX_FILE: index };
+    const env = { GIT_INDEX_FILE: index, GIT_LITERAL_PATHSPECS: "1" };
     // Directories are nested repositories, which a commit cannot be compared with.
-    const untracked = (await run(["ls-files", "-z", "--others", "--exclude-standard"], env))
+    const untracked = (await run(["ls-files", "-z", "--others", "--exclude-standard", "--", ...paths], env))
       .split("\0").filter(item => item && !item.endsWith("/"));
     if (untracked.length) {
       const list = join(dir, "untracked");
       await writeFile(list, untracked.join("\0"));
-      await run(["add", "--intent-to-add", `--pathspec-from-file=${list}`, "--pathspec-file-nul"],
-        { ...env, GIT_LITERAL_PATHSPECS: "1" });
+      await run(["add", "--intent-to-add", `--pathspec-from-file=${list}`, "--pathspec-file-nul"], env);
     }
     return env;
   }
 
-  async function diff(from: Endpoint, to: Endpoint) {
-    const a = "ref" in from ? await commit(from.ref) : null;
-    const b = "ref" in to ? await commit(to.ref) : null;
-    const result = { ok: true as const, from: a ?? "worktree", to: b ?? "worktree", files: [] as ReturnType<typeof splitPatches> };
-    if (!a && !b) return result;
+  // Runs git diff on all files or just the given ones. null is the working tree.
+  async function compare(a: string | null, b: string | null, format: string[], paths: string[] = [], maxBuffer?: number) {
     const dir = a && b ? null : await mkdtemp(join(tmpdir(), "annotate-"));
     try {
-      const env = dir ? await worktreeIndex(dir) : {};
+      const env = dir ? await worktreeIndex(dir, paths) : { GIT_LITERAL_PATHSPECS: "1" };
       // `git diff <commit>` compares it with the working tree, and -R swaps the sides.
       const sides = a && b ? [a, b] : a ? [a] : ["-R", b!];
       // A fixed layout and no external programs, whatever the user's git config
       // says. --relative keeps to the checkout if it is a repository subfolder.
-      // One run gives the names, then a NUL, then the patches, all from the same state.
-      const output = await run(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short",
-        "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--raw", "-z", "--patch", ...sides, "--"], env);
-      const cut = output.indexOf("\0\0");
-      if (output && cut < 0) throw new Error("Could not read the git diff output.");
-      result.files = splitPatches(output.slice(0, cut + 1), cut < 0 ? "" : output.slice(cut + 2));
-    } catch (error) {
-      if (error instanceof Unmerged) throw new Refused("This checkout has unresolved conflicts. Resolve them, then compare with the current worktree.");
-      throw error;
+      return await run(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--find-renames",
+        "--src-prefix=a/", "--dst-prefix=b/", "--relative", "-z", ...format, ...sides, "--", ...paths], env, maxBuffer);
     } finally {
       if (dir) await rm(dir, { recursive: true, force: true });
     }
-    if (Buffer.byteLength(JSON.stringify(result)) > limit) throw new Refused(tooLarge);
+  }
+
+  async function diff(from: Endpoint, to: Endpoint, after: string | null) {
+    const a = "ref" in from ? await commit(from.ref) : null;
+    const b = "ref" in to ? await commit(to.ref) : null;
+    const result = { ok: true as const, from: a ?? "worktree", to: b ?? "worktree", files: [] as RefFile[], more: false };
+    if (!a && !b) return result;
+    let files;
+    try {
+      files = parseFiles(await compare(a, b, ["--name-status"]));
+    } catch (error) {
+      if (error instanceof Unmerged) throw new Refused("This checkout has unresolved conflicts. Resolve them, then compare with the current worktree.");
+      throw error;
+    }
+    // Continuing by path and not by position stays right if the working tree changes in between.
+    files = files.filter(file => !after || file.path > after).sort((a, b) => a.path < b.path ? -1 : 1);
+    let size = 0;
+    for (const file of files) {
+      size += Buffer.byteLength(JSON.stringify(file)) + 1;
+      if (size > limit) {
+        result.more = true;
+        break;
+      }
+      result.files.push(file);
+    }
     return result;
+  }
+
+  async function patch({ from, to, path, previousPath }: { from: Endpoint; to: Endpoint; path: string; previousPath: string | null }) {
+    const a = "ref" in from ? await commit(from.ref) : null;
+    const b = "ref" in to ? await commit(to.ref) : null;
+    try {
+      // One run gives the names, then a NUL, then the patches. The paths can
+      // match more files, when a folder replaced a file.
+      const output = a || b ? await compare(a, b, ["--raw", "--patch"], previousPath ? [previousPath, path] : [path], limit) : "";
+      const cut = output.indexOf("\0\0");
+      if (output && cut < 0) throw new Error("Could not read the git diff output.");
+      const file = splitPatches(output.slice(0, cut + 1), output.slice(cut + 2)).find(file => file.path === path);
+      if (!file) throw new Refused("This file no longer differs. Compare again.");
+      return Buffer.byteLength(JSON.stringify(file.patch)) > limit ? null : file.patch;
+    } catch (error) {
+      if (error instanceof TooLarge) return null;
+      if (error instanceof Unmerged) throw new Refused("This file has an unresolved conflict. Resolve it, then compare again.");
+      throw error;
+    }
   }
 
   async function suggestions() {
@@ -152,20 +185,24 @@ function checkout(path: string, signal: AbortSignal) {
     };
   }
 
-  return { diff, suggestions };
+  return { diff, patch, suggestions };
+}
+
+async function refusable<T>(result: Promise<T>) {
+  try {
+    return await result;
+  } catch (error) {
+    if (error instanceof Refused) return { ok: false as const, message: error.message };
+    throw error;
+  }
 }
 
 export default experimental_defineHostEntry({
   contract: hostContract,
   handlers: {
     suggestions: ({ path }, { signal }) => checkout(path, signal).suggestions(),
-    async diff({ path, from, to }, { signal }) {
-      try {
-        return await checkout(path, signal).diff(from, to);
-      } catch (error) {
-        if (error instanceof Refused) return { ok: false as const, message: error.message };
-        throw error;
-      }
-    },
+    diff: ({ path, from, to, after }, { signal }) => refusable(checkout(path, signal).diff(from, to, after)),
+    patch: ({ checkout: path, file }, { signal }) => refusable(
+      checkout(path, signal).patch(file).then(patch => ({ ok: true as const, patch }))),
   },
 });
