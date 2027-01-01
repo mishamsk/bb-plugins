@@ -1,10 +1,17 @@
 # Disk Sweep
 
-Manual disk review for one bb machine (persistent machines only). Pick a machine, scan it, select what to remove, review the exact dry run, and confirm. Nothing runs on its own: no schedules, free-space triggers or automatic cleanup.
+Manual disk review for one bb machine (persistent machines only). Pick a machine, scan it, select what to remove, review the exact dry run, and confirm. The machine list shows each machine's free space before any scan, and the navigation badge counts machines low on space. See [Free space and the badge](#free-space-and-the-badge). Scans and cleanups never run on their own: the only automatic work is that read-only free-space check.
 
 Fold sections or individual groups to keep their counts and controls in view. Select all eligible items across the inventory, within a section, or for one tool. Select **?** for what a section or figure means, and **Details** for what a row is and where it was found. Measured empty items are hidden. Unknown sizes and items with zero estimated gain stay visible.
 
 **Upgrading to 0.5.1** — Run a fresh scan before choosing actions. Ended agent sessions from an older scan cannot be reviewed. Saved reports keep the older rows and reasons, without the separate caches, leftover storage folders or agent temporary files.
+
+## Free space and the badge
+
+- **Machine list:** each machine shows its free and total space on the volume holding your home folder, as dysk reports it. No scan is needed. Hover a machine for when it was read and its low-space threshold.
+- **Badge:** the Disk Sweep entry in the navigation shows how many machines have less free space than their `lowSpaceGB` setting. A machine without that setting is never counted.
+- **Refresh:** the bb server reads every online machine every **Free space refresh** seconds, also while the page is closed. It also reads when the page first opens after bb starts, and keeps the figure a scan or cleanup reads. An offline machine keeps its last reading. A failed read keeps the last good one and says so.
+- **What it runs:** on each online machine, your login shell once to find tools (as a scan does), then `dysk --json` on your home folder. It never scans, cleans, prunes or measures folders.
 
 ## What it shows
 
@@ -94,17 +101,20 @@ Tools keep their own state: for example, a query can refresh a tool's own metada
   - `shell`: where tools are found. `"login"` (default) uses your login shell's environment, the way a new terminal starts. An absolute path, such as `"/bin/zsh"`, uses that shell as a login shell. `"none"` uses the bb worker's own environment.
   - `binaries`: per tool, an absolute path or a fixed launcher list. Disk Sweep appends its own arguments and never passes them through a shell.
   - `disabled`: tools or products to leave out on that machine: `npm`, `pnpm`, `uv`, `pip`, `ccache`, `go`, `docker`, `brew`, `mise`, `codex`, `vscode-server`, `zed`.
+  - `lowSpaceGB`: the badge counts the machine when its free space is below this many GB (1 GB = 10⁹ bytes, as shown). Not set: never counted.
 
   ```json
   {
     "*": { "shell": "login" },
     "<machine>": {
       "binaries": { "dust": ["/path/to/mise", "x", "--", "dust"], "dysk": "/path/to/dysk" },
-      "disabled": ["brew"]
+      "disabled": ["brew"],
+      "lowSpaceGB": 50
     }
   }
   ```
 - **Scan time limit (minutes):** default 15, at most 30 (bb's limit for one call to a machine).
+- **Free space refresh (seconds):** how often the server reads free space for the machine list and the badge. Default 900 (15 minutes), from 60 to 86400.
 
 ### Tools managed by mise
 
@@ -198,6 +208,8 @@ The page talks to the Disk Sweep server through plugin RPCs. Any signed-in bb us
 ## Command
 
 `bb disk-sweep scan --machine <id-or-name> [--json]` scans one machine and prints the report. It is read-only. Cleanup is available only from the Disk Sweep page.
+
+`bb plugin rpc call disk-sweep freeSpace --json` prints each machine's last free-space reading, with its threshold, without a scan.
 
 ## Development
 

@@ -10,7 +10,7 @@
 | `src/shared/source.ts` | lead | `HostSource`, `ServerSource`, `HostContext`, `ServerContext`, `ToolEnv` |
 | `src/shared/digest.ts` | lead | Canonical operation digest |
 | `host.ts`, `src/host/` | lead | Shell environment, tool resolution, dust/dysk, Trash, snapshots, space macOS may free, uncovered space, Docker usage, scan/plan/apply, step execution |
-| `server.ts`, `src/server/` | lead | Machines, scan and apply jobs, the held plan, CLI |
+| `server.ts`, `src/server/` | lead | Machines, scan and apply jobs, the held plan, CLI, free space and the badge (`freespace.ts`, background refresh) |
 | `src/sources/caches/` | A | `cachesSource`: npm, pnpm, uv, ccache, Go build and module caches, Docker build cache, brew, mise, pip; `standalone.ts` adds caches found outside a tool's own folder |
 | `src/sources/versions/` | A | `versionsSource`: old Codex, VS Code server, Zed server releases |
 | `src/sources/images/` | lead | `imagesSource`: unused Docker images, bound to engine, full ID and names; shown in the Docker panel |
