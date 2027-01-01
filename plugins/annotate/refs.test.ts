@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -162,6 +162,34 @@ test("a list larger than one reply arrives whole, and only a patch has a size li
   assert.equal(new Set(result.files.map(file => file.path)).size, 10_002);
   assert.match((await patch(result, result.files[10_000]))!, /\n\+small\n$/);
   assert.equal(await patch(result, result.files[10_001]), null);
+});
+
+test("a file's patch leaves out a folder that replaced it", async t => {
+  const { path, git, diff, patch } = fixture(t);
+  const write = (name: string, text: string) => writeFileSync(join(path, name), text);
+  write("vendor", "old\n");
+  write("[a]*", "old\n");
+  write("lib", "moved\n");
+  git("add", "-A");
+  git("commit", "-qm", "one");
+  for (const name of ["vendor", "[a]*", "lib"]) {
+    unlinkSync(join(path, name));
+    mkdirSync(join(path, name));
+    write(`${name}/big.txt`, "x".repeat(9 * 1024 * 1024));
+  }
+  write("lib/index.txt", "moved\n");
+  const check = async (from: string, to: string) => {
+    const result = await diff(from, to);
+    const open = (name: string) => patch(result, result.files.find(file => file.path === name)!);
+    assert.match((await open("vendor"))!, /\n-old\n$/);
+    assert.match((await open("[a]*"))!, /\n-old\n$/);
+    assert.match((await open("lib/index.txt"))!, /\nrename from lib\nrename to lib\/index\.txt\n$/);
+    assert.equal(await open("vendor/big.txt"), null);
+  };
+  await check("HEAD", "worktree");
+  git("add", "-A");
+  git("commit", "-qm", "two");
+  await check("HEAD^", "HEAD");
 });
 
 test("commits are compared on another machine when the checkout's is offline, the worktree is not", async t => {

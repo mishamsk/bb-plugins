@@ -109,8 +109,10 @@ function CheckoutView({ checkout, mode }: { checkout: Checkout; mode: "Files" | 
     <div hidden={mode === "Files"}><RefForm checkout={checkout} onDiff={setDiff} /></div>
     {/* Only sending to a composer closes a review, and there is none here. */}
     {mode === "Files" ? <Files environmentId={checkout.id} checkout={checkout} selection={selection} onSelect={select} close={() => {}} />
-      : diff ? <RefReview key={diff.result.from + diff.result.to} checkout={checkout} title={diff.title} diff={diff.result} />
-      : <Message>Enter two commits, branches or tags to compare.</Message>}
+      : !diff && <Message>Enter two commits, branches or tags to compare.</Message>}
+    {/* Stays mounted in Files, so that the loaded patches still match their notes. */}
+    {diff && <RefReview key={diff.result.from + diff.result.to} hidden={mode === "Files"}
+      checkout={checkout} title={diff.title} diff={diff.result} />}
   </>;
 }
 
@@ -193,7 +195,7 @@ function usePatches(checkout: Checkout, diff: RefDiff, paths: string[]) {
   return { patches, retry };
 }
 
-function RefReview({ checkout, title, diff }: { checkout: Checkout; title: string; diff: RefDiff }) {
+function RefReview({ checkout, title, diff, hidden }: { checkout: Checkout; title: string; diff: RefDiff; hidden: boolean }) {
   const context = { environmentId: checkout.id };
   const { draft, entries, error } = useDraft(context, { type: "refs", from: diff.from, to: diff.to });
   const [selected, select] = useState<string>();
@@ -211,6 +213,7 @@ function RefReview({ checkout, title, diff }: { checkout: Checkout; title: strin
     if (file && revision) draft.edit({ path: file.path, revision }, update);
   }, [draft, file, revision]);
 
+  if (hidden) return null;
   if (!entries) return <Message>Loading notes…</Message>;
   if (!file) return <Message>No files changed between these refs.</Message>;
   const files = [...patches].flatMap(([path, loaded]) => "revision" in loaded ? [{ path, revision: loaded.revision }] : []);

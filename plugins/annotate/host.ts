@@ -8,6 +8,8 @@ import { hostContract, parseFiles, splitPatches, Unmerged, type Endpoint, type R
 
 // Host RPC output is capped at 8 MiB. Leave room for the rest of the reply.
 const limit = 8 * 1024 * 1024 - 64 * 1024;
+// Git output to hold for a file that moved into or out of a folder of the same name.
+const folderLimit = 256 * 1024 * 1024;
 
 /** A refusal the user should read as written. */
 class Refused extends Error {}
@@ -94,36 +96,37 @@ function checkout(path: string, signal: AbortSignal) {
     return sha;
   }
 
-  // A copy of the index that also lists untracked files, all or just the given
-  // ones, so the working tree side includes them. The checkout's own index
+  // A copy of the index that also lists untracked files, all or just those the
+  // pathspecs match, so the working tree side includes them. The checkout's own index
   // stays untouched.
-  async function worktreeIndex(dir: string, paths: string[]) {
+  async function worktreeIndex(dir: string, pathspecs: string[]) {
     const index = join(dir, "index");
     const current = resolve(path, (await run(["rev-parse", "--git-path", "index"])).trim());
     await copyFile(current, index).catch((error: Failure) => { if (error.code !== "ENOENT") throw error; });
-    const env = { GIT_INDEX_FILE: index, GIT_LITERAL_PATHSPECS: "1" };
+    const env = { GIT_INDEX_FILE: index };
     // Directories are nested repositories, which a commit cannot be compared with.
-    const untracked = (await run(["ls-files", "-z", "--others", "--exclude-standard", "--", ...paths], env))
+    const untracked = (await run(["ls-files", "-z", "--others", "--exclude-standard", "--", ...pathspecs], env))
       .split("\0").filter(item => item && !item.endsWith("/"));
     if (untracked.length) {
       const list = join(dir, "untracked");
       await writeFile(list, untracked.join("\0"));
-      await run(["add", "--intent-to-add", `--pathspec-from-file=${list}`, "--pathspec-file-nul"], env);
+      await run(["add", "--intent-to-add", `--pathspec-from-file=${list}`, "--pathspec-file-nul"],
+        { ...env, GIT_LITERAL_PATHSPECS: "1" });
     }
     return env;
   }
 
-  // Runs git diff on all files or just the given ones. null is the working tree.
-  async function compare(a: string | null, b: string | null, format: string[], paths: string[] = [], maxBuffer?: number) {
+  // Runs git diff on all files or just those the pathspecs match. null is the working tree.
+  async function compare(a: string | null, b: string | null, format: string[], pathspecs: string[] = [], maxBuffer?: number) {
     const dir = a && b ? null : await mkdtemp(join(tmpdir(), "annotate-"));
     try {
-      const env = dir ? await worktreeIndex(dir, paths) : { GIT_LITERAL_PATHSPECS: "1" };
+      const env = dir ? await worktreeIndex(dir, pathspecs) : {};
       // `git diff <commit>` compares it with the working tree, and -R swaps the sides.
       const sides = a && b ? [a, b] : a ? [a] : ["-R", b!];
       // A fixed layout and no external programs, whatever the user's git config
       // says. --relative keeps to the checkout if it is a repository subfolder.
       return await run(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--find-renames",
-        "--src-prefix=a/", "--dst-prefix=b/", "--relative", "-z", ...format, ...sides, "--", ...paths], env, maxBuffer);
+        "--src-prefix=a/", "--dst-prefix=b/", "--relative", "-z", ...format, ...sides, "--", ...pathspecs], env, maxBuffer);
     } finally {
       if (dir) await rm(dir, { recursive: true, force: true });
     }
@@ -158,10 +161,16 @@ function checkout(path: string, signal: AbortSignal) {
   async function patch({ from, to, path, previousPath }: { from: Endpoint; to: Endpoint; path: string; previousPath: string | null }) {
     const a = "ref" in from ? await commit(from.ref) : null;
     const b = "ref" in to ? await commit(to.ref) : null;
+    // A path also matches the files under a folder that replaced it. Leave them
+    // out, so that the limit applies to this file alone. When the file moved into
+    // or out of that folder, git has to diff the whole folder, so allow for more.
+    const paths = previousPath ? [previousPath, path] : [path];
+    const nested = paths.some(folder => paths.some(item => item.startsWith(folder + "/")));
+    const pathspecs = [...paths.map(item => `:(literal)${item}`),
+      ...nested ? [] : paths.map(item => `:(exclude,glob)${item.replace(/[\\*?[]/g, "\\$&")}/**`)];
     try {
-      // One run gives the names, then a NUL, then the patches. The paths can
-      // match more files, when a folder replaced a file.
-      const output = a || b ? await compare(a, b, ["--raw", "--patch"], previousPath ? [previousPath, path] : [path], limit) : "";
+      // One run gives the names, then a NUL, then the patches.
+      const output = a || b ? await compare(a, b, ["--raw", "--patch"], pathspecs, nested ? folderLimit : limit) : "";
       const cut = output.indexOf("\0\0");
       if (output && cut < 0) throw new Error("Could not read the git diff output.");
       const file = splitPatches(output.slice(0, cut + 1), output.slice(cut + 2)).find(file => file.path === path);

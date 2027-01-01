@@ -634,9 +634,10 @@ const compared = { from: "a".repeat(40), to: "worktree", hostId: "server", machi
 const added = path => ({ path, previousPath: null, changeKind: "added" });
 
 test("the project page browses a checkout's files and compares two refs without a thread", async t => {
+  let edited = "private text";
   const { slot, findRow, open, choose, compare } = openProject(t, { rpc: {
     diffRefs: () => ({ ...compared, files: [added("b.ts")] }),
-    refPatch: () => ({ patch: patch("private text") }),
+    refPatch: () => ({ patch: patch(edited) }),
   } });
   const comment = async (path, value) => {
     fireEvent.click(await slot.findByText("Comment on file"));
@@ -669,6 +670,13 @@ test("the project page browses a checkout's files and compares two refs without 
   const copied = await comment("b.ts", "Diff note");
   assert.match(copied, /Diff · Demo · feature · \/work\/tree · main \(a{12}\) → Current worktree/);
   assert.ok(copied.endsWith("## b.ts (file-level)\n**#1** Diff note\n"));
+  // A visit to Files keeps the compared patch and its notes, even if the worktree changes.
+  edited = "changed text";
+  fireEvent.click(slot.getByText("Files"));
+  await findRow(row => row.dataset.bbFile === "Workspace/tree.txt");
+  fireEvent.click(slot.getByText("Diff"));
+  assert.equal((await slot.findByLabelText("Comment on b.ts (file-level)")).value, "Diff note");
+  assert.equal(slot.getByText("Copy to clipboard").disabled, false);
   const checkout = { projectId: "demo", environmentId: "tree" };
   assert.deepEqual(slot.inspection.rpcCalls.filter(call => call.method !== "refSuggestions").map(call => call.input), [
     { checkout, from: { ref: "main" }, to: { worktree: true } },
