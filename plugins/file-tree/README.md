@@ -46,7 +46,8 @@ runs no shell commands and reads no file contents.
 - `sdk.environments.experimental_repos` says which roots use Git. One
   `sdk.environments.paths` request for the workspace and one for the additional
   folders list what Git does not ignore. They run on each refresh, and again
-  when a folder opened later has unlisted entries.
+  when a folder opened later has unlisted names that earlier checks did not
+  leave out.
 - Searches use `sdk.environments.paths` and `sdk.threads.storagePaths`, or
   `sdk.files.listPaths` on each root with **Show ignored** on.
 
@@ -68,7 +69,9 @@ target with the absolute folder returned by bb and the host ID from
 - bb does not list symlinks or `.git`.
 - bb fails the whole listing if any subfolder cannot be read, or if the root
   itself is a symlink. The browser then uses `sdk.hosts.directory` to find the
-  folder's entries, and says when some may be missing.
+  folder's entries, and says when some may be missing. A search with **Show
+  ignored** on leaves out the top-level folders that fail, and everything else
+  with the same names, and says so.
 - An additional folder may be missing if it is empty or if the additional
   folders hold more than 10,000 entries.
 - bb's preview has no line number setting for plugins.

@@ -1,6 +1,6 @@
 import { experimental_Icon as Icon, useSdk, type ExperimentalLiveFileTarget } from "@get-bb/plugin-sdk/app";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { displayPath, listFolder, loadOverview, searchFiles, type Overview, type Root } from "./listing";
+import { displayPath, listFolder, loadOverview, searchFiles, type Folder, type Overview, type Root } from "./listing";
 import { label, parents } from "./paths";
 import { buildRows, type LoadedFolder, type Row } from "./rows";
 import { FileTree, LazyTree } from "./tree";
@@ -26,6 +26,22 @@ interface Request { overview: Overview; query: string; showIgnored: boolean; sho
 type Results = Awaited<ReturnType<typeof searchFiles>> & { request: Request };
 // Check Git's ignore rules again when a folder has new entries after this long.
 const recheckAfter = 5_000;
+
+// An entry created after the last check is missing from it, like an ignored one.
+// Names that an earlier check left out, such as dist, count as ignored, so each
+// of them causes at most one more check.
+function hasNewNames(overview: Overview, folders: ReadonlyMap<string, LoadedFolder>, root: Root, path: string, folder: Folder, startedAt: number) {
+  const { git } = root;
+  if (!git?.complete || startedAt - overview.checkedAt <= recheckAfter || path && !git.listed.has(path)) return false;
+  const unlisted = (path: string, { entries }: Folder) =>
+    entries.flatMap(({ name }) => git.listed.has(path ? path + "/" + name : name) ? [] : name);
+  const ignored = new Set<string>();
+  for (const other of folders.values()) {
+    if (other.error || other.rootId !== root.id || other.startedAt - overview.checkedAt > recheckAfter) continue;
+    for (const name of unlisted(other.path, other)) ignored.add(name);
+  }
+  return unlisted(path, folder).some(name => !ignored.has(name));
+}
 
 // bb's Tailwind pass only scans the consuming plugin, not linked packages.
 const styles = `
@@ -74,6 +90,8 @@ function Browser({ threadId, environmentId, selected, onSelect, onSelectedPath, 
   const [folders, setFolders] = useState<ReadonlyMap<string, LoadedFolder>>(new Map());
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [pages, setPages] = useState<ReadonlyMap<string, number>>(new Map());
+  // The last file opened from a search, shown even beyond its folder's page.
+  const [opened, setOpened] = useState<string>();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -102,8 +120,8 @@ function Browser({ threadId, environmentId, selected, onSelect, onSelectedPath, 
     };
   }, [sdk, threadId, environmentId, request]);
 
-  const rows = useMemo(() => buildRows(overview?.roots ?? [], folders, pages, { showIgnored, showDots }),
-    [overview, folders, pages, showIgnored, showDots]);
+  const rows = useMemo(() => buildRows(overview?.roots ?? [], folders, pages, { showIgnored, showDots }, opened),
+    [overview, folders, pages, showIgnored, showDots, opened]);
   const requests = useRef(new Map<string, AbortController>());
   useEffect(() => () => {
     for (const controller of requests.current.values()) controller.abort();
@@ -119,10 +137,8 @@ function Browser({ threadId, environmentId, selected, onSelect, onSelectedPath, 
       const folder = await listFolder(sdk, root, path, signal).catch(() => ({ error: true as const }));
       if (signal.aborted) return;
       requests.current.delete(key);
-      setFolders(folders => new Map(folders).set(key, { ...folder, rootId: root.id, generation }));
-      // An entry created after the last check is missing from it, like an ignored one.
-      if (!("error" in folder) && root.git && startedAt - overview!.checkedAt > recheckAfter
-        && folder.entries.some(({ name }) => !root.git!.listed.has(path ? path + "/" + name : name))) setChecks(n => n + 1);
+      setFolders(folders => new Map(folders).set(key, { ...folder, rootId: root.id, path, generation, startedAt }));
+      if (!("error" in folder) && hasNewNames(overview!, folders, root, path, folder, startedAt)) setChecks(n => n + 1);
     }
     for (const key of expanded) {
       const row = rows.get(key);
@@ -145,7 +161,7 @@ function Browser({ threadId, environmentId, selected, onSelect, onSelectedPath, 
     if (query && !value) {
       // The folders may have changed during the search.
       setLoading(true);
-      setChecks(n => n + 1);
+      setGeneration(n => n + 1);
     }
   }
   function activate(key: string, row: Row) {
@@ -201,6 +217,7 @@ function Browser({ threadId, environmentId, selected, onSelect, onSelectedPath, 
           if (!target || loading || searching) return;
           // Show the file in its folder when the search is cleared.
           setExpanded(expanded => new Set([...expanded, ...parents(label(path))]));
+          setOpened(path);
           onSelect(target, label(path));
         }} />
       : overview && overview.roots.length > 0 && <LazyTree rows={rows} roots={overview.roots.map(root => root.label)}

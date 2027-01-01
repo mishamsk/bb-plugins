@@ -23,8 +23,9 @@ const storage = "Thread storage · outside workspace";
 
 // Like bb: a depth-first walk that stops at the limit, skips excluded names and
 // fails on an unreadable folder. Folders are nested objects, files are true.
-function listPaths(tree, { excludeNames = [], limit }) {
-  const paths = [];
+function listPaths(tree, { excludeNames = [], limit: max, query }) {
+  let paths = [];
+  const limit = query ? Infinity : max;
   function walk(folder, prefix) {
     if (folder === "unreadable") throw new Error("EACCES");
     for (const [name, child] of Object.entries(folder)) {
@@ -36,7 +37,8 @@ function listPaths(tree, { excludeNames = [], limit }) {
     }
   }
   walk(tree, "");
-  return { paths: paths.slice(0, limit), truncated: paths.length > limit };
+  if (query) paths = paths.filter(row => row.kind === "file" && row.path.includes(query));
+  return { paths: paths.slice(0, max), truncated: paths.length > max };
 }
 
 function openFiles(t, sdk) {
@@ -212,4 +214,14 @@ test("Files shows every top-level folder and counts the entries it hides", async
   await refresh();
   await note("… 7 more hidden (not checked for ignore rules)");
   await slot.findByText(/could not check every entry against Git's ignore rules/);
+
+  // Leaving a search shows the opened file beyond the first page, and new files.
+  fireEvent.click(ignored);
+  fireEvent.change(search, { target: { value: "photo-449" } });
+  await slot.findByText(/Nothing named locked was searched\./);
+  fireEvent.click(await note("photo-449"));
+  project["new.txt"] = true;
+  fireEvent.change(search, { target: { value: "" } });
+  await note("new.txt");
+  assert.equal((await note("photo-449")).getAttribute("aria-selected"), "true");
 });

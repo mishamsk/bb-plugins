@@ -168,12 +168,8 @@ export function LazyTree({ rows, roots, expanded, selected, onToggle, onActivate
     const row = path && rows.get(path);
     if (!row) return;
     if (row.kind !== "file") model.restoreSelection(selected ? [selected] : [], selected ?? null);
-    if (row.kind === "more") {
-      // This row goes away with the last page. Stay beside the new entries.
-      const last = [...rows].filter(([key, { kind }]) => (kind === "file" || kind === "folder")
-        && parents(key.replace(/\/$/, "")).at(-1) === row.folder).at(-1);
-      if (last) model.focusPath(last[0]);
-    }
+    // This row goes away with the last page. Stay beside the new entries.
+    if (row.kind === "more") model.focusPath(row.last);
     onActivate(path, row);
   }} />;
 }

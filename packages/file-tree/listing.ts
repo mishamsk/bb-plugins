@@ -254,7 +254,24 @@ export async function searchFiles(sdk: Sdk, threadId: string, environmentId: str
   }
 
   async function searchRoot(root: Root) {
-    const result = await sdk.files.listPaths({ ...options, hostId: root.hostId, path: root.absolute(""), includeHidden: true, excludeNames: [] });
+    const list = (path: string, excludeNames: string[]) => sdk.files.listPaths({
+      ...options, hostId: root.hostId, path: root.absolute(path), includeHidden: true, excludeNames,
+    });
+    let result;
+    try {
+      result = await list("", []);
+    } catch {
+      signal.throwIfAborted();
+      // One unreadable folder fails the whole search. Find the top-level
+      // folders that fail and search again without them.
+      const { entries } = await listFolder(sdk, root, "", signal);
+      const names = entries.filter(entry => entry.directory).slice(0, maxExclusions).map(entry => entry.name);
+      const checks = await Promise.allSettled(names.map(async name => list(name, [])));
+      const unreadable = names.filter((_, i) => checks[i].status === "rejected");
+      result = await list("", unreadable);
+      // An exclusion applies to the name at any depth.
+      if (unreadable.length) errors.push(`Some folders in ${root.label} could not be read. Nothing named ${unreadable.join(" or ")} was searched.`);
+    }
     truncated ||= result.truncated;
     for (const { path } of result.paths) add(root, path);
   }

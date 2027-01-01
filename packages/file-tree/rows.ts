@@ -10,19 +10,23 @@ const mark = "\ufeff\u200e";
 export type Row =
   | { kind: "folder"; root: Root; path: string }
   | { kind: "file"; root: Root; path: string }
-  | { kind: "note" | "more" | "retry"; folder: string };
-export type LoadedFolder = ({ error?: undefined } & Folder | { error: true }) & { rootId: string; generation: number };
+  | { kind: "note" | "retry"; folder: string }
+  // The last row of the page that is already shown.
+  | { kind: "more"; folder: string; last: string };
+export type LoadedFolder = ({ error?: undefined } & Folder | { error: true }) & {
+  rootId: string; path: string; generation: number; startedAt: number;
+};
 export interface Filters { showIgnored: boolean; showDots: boolean }
 
 // One row per visible entry, keyed by its display path in the tree. Folder
 // keys end in a slash. Each folder says what it does not show.
 export function buildRows(roots: Root[], folders: ReadonlyMap<string, LoadedFolder>,
-  pages: ReadonlyMap<string, number>, { showIgnored, showDots }: Filters) {
+  pages: ReadonlyMap<string, number>, { showIgnored, showDots }: Filters, opened = "") {
   const rows = new Map<string, Row>();
 
   function addFolder(root: Root, path: string, key: string) {
     rows.set(key, { kind: "folder", root, path });
-    const add = (kind: "note" | "more" | "retry", text: string) => rows.set(key + mark + text, { kind, folder: key });
+    const add = (kind: "note" | "retry", text: string) => rows.set(key + mark + text, { kind, folder: key });
     const folder = folders.get(key);
     if (folder?.rootId !== root.id) return add("note", "Loading…");
     if (folder.error) return add("retry", "Could not load this folder. Try again");
@@ -36,7 +40,9 @@ export function buildRows(roots: Root[], folders: ReadonlyMap<string, LoadedFold
       else return true;
       return false;
     });
-    const shown = visible.slice(0, pageSize * (pages.get(key) ?? 1));
+    const page = pageSize * (pages.get(key) ?? 1);
+    const shown = visible.filter(({ name }, i) => i < page
+      || (opened + "/").startsWith(root.label + "/" + (path && path + "/") + name + "/"));
     for (const { name, directory } of shown) {
       const child = path ? path + "/" + name : name;
       if (directory) addFolder(root, child, key + label(name) + "/");
@@ -54,7 +60,10 @@ export function buildRows(roots: Root[], folders: ReadonlyMap<string, LoadedFold
     if (folder.limit) text.push(folder.limit);
     if (hidden) add("note", `… ${folder.limit ? "at least " : ""}${hidden.toLocaleString("en")} more hidden (${text.join(", ")})`);
     else if (folder.limit) add("note", `… more hidden (${folder.limit})`);
-    if (paged) add("more", "Load more");
+    if (paged) {
+      const { name, directory } = visible[page - 1];
+      rows.set(key + mark + "Load more", { kind: "more", folder: key, last: key + label(name) + (directory ? "/" : "") });
+    }
   }
 
   for (const root of roots) addFolder(root, "", label(root.label) + "/");
