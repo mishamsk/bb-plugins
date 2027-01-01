@@ -30,6 +30,8 @@ export const machineSettingsSchema = z.object({
   shell: shellSchema.optional(),
   binaries: z.partialRecord(toolIdSchema, binarySchema).optional(),
   disabled: z.array(featureIdSchema).optional(),
+  /** Free space below this many GB (10^9 bytes) counts the machine on the navigation badge. */
+  lowSpaceGB: z.number().positive().max(1_000_000).optional(),
 }).strict();
 export type MachineSettings = z.infer<typeof machineSettingsSchema>;
 
@@ -69,13 +71,26 @@ export function resolveMachine(text: string, machine: { id: string; name: string
   return { machineId: machine.id, shell, binaries, disabled: [...disabled] };
 }
 
-const machinesExample = '{"*": {"shell": "login"}, "<machine>": {"binaries": {"dust": ["/path/to/mise", "x", "--", "dust"]}, "disabled": ["brew"]}}';
+/**
+ * The machine's low-space threshold in bytes, merged like `resolveMachine` ("*", then name, then
+ * id); null when none is set, so the machine is never counted as low.
+ */
+export function lowSpaceBytes(text: string, machine: { id: string; name: string }): number | null {
+  const entries = parseMachinesSetting(text);
+  let gb: number | null = null;
+  for (const layer of [entries["*"], machine.name !== machine.id ? entries[machine.name] : undefined, entries[machine.id]]) {
+    if (layer?.lowSpaceGB !== undefined) gb = layer.lowSpaceGB;
+  }
+  return gb === null ? null : Math.round(gb * 1e9);
+}
+
+const machinesExample = '{"*": {"shell": "login"}, "<machine>": {"binaries": {"dust": ["/path/to/mise", "x", "--", "dust"]}, "disabled": ["brew"], "lowSpaceGB": 50}}';
 
 export const settingsDescriptors = {
   machines: {
     type: "string",
     label: "Machines",
-    description: `Per-machine JSON keyed by machine id, name or "*": shell ("login", "none" or an absolute path), binaries (absolute path or fixed argv per tool) and disabled tools. Example: ${machinesExample}`,
+    description: `Per-machine JSON keyed by machine id, name or "*": shell ("login", "none" or an absolute path), binaries (absolute path or fixed argv per tool, including dysk), disabled tools and lowSpaceGB (free space in GB below which the navigation badge counts the machine). Example: ${machinesExample}`,
     default: "{}",
     experimental_multiline: true,
     experimental_schema: z.string().refine(value => {
@@ -88,6 +103,13 @@ export const settingsDescriptors = {
     description: "Time limit for one machine scan, up to 30 minutes (bb's limit for one host call).",
     default: 15,
     experimental_schema: z.number().int().min(1).max(30),
+  },
+  refreshSeconds: {
+    type: "number",
+    label: "Free space refresh (seconds)",
+    description: "How often the bb server reads each online machine's free space with dysk, for the home view and the navigation badge, also while the page is closed. Read-only: it never scans or cleans.",
+    default: 900,
+    experimental_schema: z.number().int().min(60).max(86400),
   },
 } as const;
 

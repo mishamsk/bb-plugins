@@ -2,13 +2,16 @@
 import { Button } from "../components/ui/button.tsx";
 import { Icon } from "../components/ui/icon.tsx";
 import { cn } from "../lib/utils.ts";
-import type { Machine, MachineState } from "../src/shared/model.ts";
-import { ago, formatDuration, isMacPlatform, platformName, scanView } from "./logic.ts";
+import type { Machine, MachineFreeSpace, MachineState } from "../src/shared/model.ts";
+import { ago, formatBytes, formatDuration, freeSpaceText, isMacPlatform, platformName, scanView } from "./logic.ts";
 import { Banner, Eyebrow, Panel, Spinner, Tag, useHelp } from "./primitives.tsx";
 
-export function MachinePicker({ machines, loading, error, selected, onSelect }: {
+export function MachinePicker({ machines, loading, error, selected, onSelect, freeSpace, freeSpaceLoading, now }: {
   machines: Machine[] | undefined; loading: boolean; error: string | null; selected: string | null; onSelect: (id: string) => void;
+  /** Last dysk reading per machine, read without a scan. */
+  freeSpace: MachineFreeSpace[] | undefined; freeSpaceLoading: boolean; now: number;
 }) {
+  const spaceOf = new Map(freeSpace?.map(row => [row.machineId, row]));
   return <fieldset className="min-w-0 space-y-2">
     <legend className="mb-2 text-sm font-medium text-foreground">Machine</legend>
     {error ? <Banner tone="critical" title="Machines could not be listed">{error}</Banner> : null}
@@ -27,6 +30,7 @@ export function MachinePicker({ machines, loading, error, selected, onSelect }: 
             <span aria-hidden className={cn("inline-block size-1.5 rounded-full", machine.connected ? "bg-success" : "bg-muted-foreground/50")} />
             {machine.connected ? "Online" : "Offline"}{machine.platform ? ` · ${platformName(machine.platform)}` : ""}
           </span>
+          <FreeSpaceLine row={spaceOf.get(machine.id)} loading={freeSpaceLoading} now={now} />
         </span>
         <input type="radio" name="disk-sweep-machine" value={machine.id} checked={selected === machine.id}
           onChange={() => onSelect(machine.id)} className="size-4 shrink-0 accent-foreground" />
@@ -80,4 +84,16 @@ function ScanProgress({ progress, startedAt, now, hasPrevious }: { progress: str
     </div>
     {hasPrevious ? <Eyebrow>Results below are from the previous scan</Eyebrow> : null}
   </Panel>;
+}
+
+function FreeSpaceLine({ row, loading, now }: { row: MachineFreeSpace | undefined; loading: boolean; now: number }) {
+  const details = [
+    row?.readAt ? `Read by dysk ${ago(row.readAt, now)}` : null,
+    row?.error ? `Last read failed: ${row.error}` : null,
+    typeof row?.lowSpaceBytes === "number" ? `Low below ${formatBytes(row.lowSpaceBytes)}` : null,
+  ].filter(Boolean).join(" · ");
+  return <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground" title={details || undefined}>
+    <span className="truncate tabular-nums">{freeSpaceText(row, loading)}</span>
+    {row?.low ? <Tag tone="warning">Low space</Tag> : null}
+  </span>;
 }

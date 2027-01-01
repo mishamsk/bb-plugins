@@ -14,7 +14,7 @@ import { HostService, readWorktreeBranch } from "../src/host/service.ts";
 import { threadStorageSource, worktreesSource } from "../src/sources/bb/index.ts";
 import { hostContract } from "../src/shared/contract.ts";
 import { sealOperation } from "../src/shared/digest.ts";
-import { itemId, operationId, type Item, type MachineState, type ReviewedPlan } from "../src/shared/model.ts";
+import { itemId, operationId, type Item, type MachineFreeSpace, type MachineState, type ReviewedPlan } from "../src/shared/model.ts";
 import type { HostSource, ServerSource } from "../src/shared/source.ts";
 import { sections, selectAll, toggleItem } from "../ui/logic.ts";
 import { formatReport, reportJson } from "../src/server/format.ts";
@@ -230,6 +230,48 @@ test("scan, dry run and apply run only re-derived operations, once", async t => 
   const replaced = await (await service.beginApply({ machineId: "host-fixture", token: review.token, confirmCount: 1, acknowledged: [] }, me)).done;
   assert.deepEqual(replaced.outcomes.map(outcome => outcome.status), ["skipped"]);
   assert.ok((await lstat(join(releases, "1.1.0"))).isDirectory());
+});
+
+test("free space comes from dysk without a scan, and the badge counts machines below their own threshold", async t => {
+  const fixture = await fixtureRoot();
+  t.after(fixture.cleanup);
+  const dysk = await placeholderTool(join(fixture.root, "tools"), "dysk");
+  const free: Record<string, number> = { "host-alpha": 20e9, "host-beta": 80e9, "host-gamma": 5e9 };
+  const listed = (id: string, name: string) => ({ id, name, status: "connected", type: "persistent", lifecycle: { phase: "active" }, os: { family: "linux" } });
+  // A threshold by machine name and one by id; the third machine has none and is never counted.
+  const thresholds = (beta: number) => JSON.stringify({ "*": { shell: "none", binaries: { dysk: [dysk] } }, "alpha-box": { lowSpaceGB: 25 }, "host-beta": { lowSpaceGB: beta } });
+  const methods: string[] = [];
+  const fake = createFakePluginHost({
+    pluginId: "disk-sweep", experimental_hostEntry: true, settings: { machines: thresholds(75), refreshSeconds: 1800 },
+    sdk: { hosts: { list: async () => [listed("host-gamma", "gamma-box"), listed("host-alpha", "alpha-box"), listed("host-beta", "beta-box")] } } as never,
+    experimental_callHostRpc: async ({ method, input, hostId, signal }) => {
+      methods.push(method);
+      const { runner } = fixtureRunner({ volume: { mount: "/fixture", totalBytes: 500e9, freeBytes: free[hostId]! } });
+      const host = new HostService({ runner, sources: [], dataDir: join(fixture.root, hostId), home: fixture.root, platform: "linux", workerEnv: { PATH: "" }, loginShell: null, now: () => Date.now() });
+      const { machine } = hostContract.volume.input.parse(input);
+      return hostContract.volume.output.parse(await host.volume(machine, signal ?? new AbortController().signal));
+    },
+  });
+  t.after(() => fake.harness.lifecycle.dispose());
+  plugin(fake.bb);
+  assert.deepEqual(await fake.harness.callRpc("badge", null), { count: 0 });
+
+  // The background refresh reads every machine while no page is open, then refreshes the badge.
+  const refreshed = new Promise<void>(resolve => fake.harness.experimental_onRpcInvalidation(resolve));
+  const service = fake.harness.runService("free-space");
+  await refreshed;
+  assert.deepEqual(await fake.harness.callRpc("badge", null), { count: 1 });
+  const { machines } = await fake.harness.callRpc("freeSpace", {}) as { machines: MachineFreeSpace[] };
+  assert.deepEqual(machines.map(row => [row.machineId, row.volume?.totalBytes, row.volume?.availableBytes, row.lowSpaceBytes, row.low]), [
+    ["host-alpha", 500e9, 20e9, 25e9, true], ["host-beta", 500e9, 80e9, 75e9, false], ["host-gamma", 500e9, 5e9, null, false],
+  ]);
+  // Only the read-only dysk call ran: no scan, cleanup or prune.
+  assert.deepEqual([...new Set(methods)], ["volume"]);
+
+  await fake.harness.setSettings({ machines: thresholds(100) });
+  assert.deepEqual(await fake.harness.callRpc("badge", null), { count: 2 });
+  service.controller.abort();
+  await service.done;
 });
 
 test("the command line only scans, and prints a bounded report", async t => {
