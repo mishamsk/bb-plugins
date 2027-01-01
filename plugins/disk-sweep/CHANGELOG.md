@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- Scan again after upgrading. Ended agent sessions from an older scan cannot be reviewed.
+- A dry run of ended agent sessions covers only sessions the scan offered. Sessions that ended after the scan are never added, and the review says how many it includes.
+
 ## 0.5.0
 
 - Scan again after upgrading to see the new rows and commands.

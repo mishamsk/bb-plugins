@@ -142,14 +142,15 @@ function endedRow(project: string, sessions: readonly Session[], evidence: Evide
   const reason = projectBlock(evidence, basename(project));
   const block: Block | null = reason ? { status: "unavailable", reason, force: null }
     : ended.length === 0 ? { status: "busy", reason: "No ended session here", force: null } : null;
-  return toRow({ kind: "ended", path: project }, block, {
+  const row = toRow({ kind: "ended", path: project }, block, {
     label: `${ended.length} ended session${ended.length === 1 ? "" : "s"}`, group: "ended-sessions", actionId: removeEndedActionId, action: "Remove ended sessions' files",
     detail: `Project ${basename(project)}${kept ? ` · ${kept} kept, listed on their own` : ""}`, gain: { kind: kept ? "upTo" : "about", bytes: null },
   }, {
     title: `Remove temporary files of ended sessions in ${basename(project)}`, warning: warnings.ended, root: project, paths: ended.map(session => session.path), fingerprint: project,
-    effects: "Removes only the listed session folders. Before removal each session is checked again, and one that runs or changed since the review is skipped. "
+    effects: "Before removal each session is checked again, and one that runs or changed since the review is skipped. "
       + "The project folder, running sessions and all conversations stay. No session is stopped.",
   });
+  return block ? row : { ...row, item: { ...row.item, members: ended.map(session => session.id) } };
 }
 
 /** Null when the folder is gone by now. */
@@ -285,17 +286,29 @@ export const agentsSource: HostSource = {
     const refuse = (status: Refusal["status"], reason: string) => ({ ok: false as const, refusal: { itemId: item.id, actionId, status, reason } });
     const row = item.source === "agent-temp" && item.id === itemId("agent-temp", item.key) ? await readTarget(ctx, item.key) : null;
     if (!row) return refuse("changed", "The folder is gone or is not one of Claude Code's temporary folders");
-    const { block, removal } = row;
+    const { block } = row;
+    let { removal } = row, { gain } = item;
     const force = actionId === forceActionId;
     if (force && !block) return refuse("changed", "Nothing uses this folder any more. Scan again and remove it without force.");
     if (block && !(force && block.force)) return refuse(block.status, block.reason);
     if (!row.item.actions.some(action => action.id === actionId)) return refuse("unsupported", `Unknown action ${actionId}`);
+    if (row.target.kind === "ended") {
+      // Only sessions the scan offered. One that ended since then needs a new scan.
+      const offered = item.members;
+      if (!offered) return refuse("changed", "This scan does not say which sessions it offered. Scan again.");
+      const paths = removal.paths.filter(path => offered.includes(basename(path)));
+      if (paths.length === 0) return refuse("changed", "None of the sessions from the scan can be removed now. Scan again.");
+      if (paths.length < removal.paths.length && gain.kind === "about") gain = { ...gain, kind: "upTo" };
+      const count = `${paths.length} ended session${paths.length === 1 ? "" : "s"}`;
+      removal = { ...removal, paths, title: `Remove temporary files of ${count} in ${basename(row.target.path)}`,
+        effects: `Removes only the ${paths.length} listed session folder${paths.length === 1 ? "" : "s"}, of ${offered.length} the scan offered. Sessions that ended after the scan are not included. ${removal.effects}` };
+    }
     const warning = force ? block!.force! : removal.warning;
     return { ok: true, operation: {
       id: operationId(item.id, actionId), itemId: item.id, source: "agent-temp", actionId,
       title: force ? removal.title.replace(/^Remove/, "Force remove") : removal.title, effects: removal.effects,
       steps: [{ type: "remove", root: removal.root, paths: removal.paths, unlock: true }],
-      measurePaths: removal.paths, extraConfirm: warning, gain: item.gain, fingerprint: removal.fingerprint,
+      measurePaths: removal.paths, extraConfirm: warning, gain, fingerprint: removal.fingerprint,
     } };
   },
 };

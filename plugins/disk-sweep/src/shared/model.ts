@@ -96,6 +96,8 @@ export const itemSchema = z.object({
   paths: z.array(z.string()),
   /** Size of each of `paths`, largest first, for rows that group many folders. */
   parts: z.array(z.object({ path: z.string(), bytes }).strict()).optional(),
+  /** Names directly inside the one path that this row offers together, when it offers only some. A dry run never goes beyond the scan's. */
+  members: z.array(z.string()).optional(),
   /** Allocated bytes of `paths` (dust, one filesystem). Null when not measured or unreadable. */
   allocatedBytes: bytes.nullable(),
   gain: estimateSchema,

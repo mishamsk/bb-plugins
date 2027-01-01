@@ -229,6 +229,8 @@ export class HostService {
       return refuse("unavailable", `Could not read it again: ${errorText(error)}`);
     }
     if (!fresh) return refuse("changed", "It is no longer on the machine");
+    // The selection covers what its scan offered, not what became eligible since.
+    if (carry) fresh = { ...fresh, members: carry.members };
     if (sizeFresh) fresh = await this.fill(fresh, session.ctx, carry);
     if (fresh.disabledReason) return refuse("unavailable", fresh.disabledReason);
     const offer = fresh.actions.find(action => action.id === target.actionId);

@@ -4,7 +4,7 @@ Manual disk review for one bb machine (persistent machines only). Pick a machine
 
 Fold sections or individual groups to keep their counts and controls in view. Select all eligible items across the inventory, within a section, or for one tool. Select **?** for what a section or figure means, and **Details** for what a row is and where it was found. Measured empty items are hidden. Unknown sizes and items with zero estimated gain stay visible.
 
-**Upgrading to 0.5.0** — Run a fresh scan before choosing actions. Saved reports keep the older rows and reasons, without the separate caches, leftover storage folders or agent temporary files.
+**Upgrading to 0.5.1** — Run a fresh scan before choosing actions. Ended agent sessions from an older scan cannot be reviewed. Saved reports keep the older rows and reasons, without the separate caches, leftover storage folders or agent temporary files.
 
 ## What it shows
 
@@ -158,7 +158,7 @@ Agents and test runs often point a tool at their own cache folder. A tool's usua
 
 Claude Code keeps task output and scratch files in `claude-<user id>` inside the temporary folder. Conversations are stored elsewhere and stay.
 
-- **Ended sessions** share one row per project. The review lists each session folder. A session that starts again or changes before Apply is skipped.
+- **Ended sessions** share one row per project. The review lists each session folder and covers only sessions the scan offered: one that ended since needs a new scan. A session that starts again or changes before Apply is skipped.
 - **Sessions in use** have their own row. A session counts as in use when Claude Code lists it as running, a process holds one of its files or names its folder, or it changed in the last 10 minutes. Removing it needs **Force remove** with its own warning. Disk Sweep never stops a session, so its commands can fail.
 - **Scratch folders** are other folders that commands made there. Claude Code does not record whose they are, so one that changed in the last 24 hours while any session runs counts as in use. The 40 largest of at least 1 MB have a row; the rest share a report-only row.
 - A folder that holds a Git repository is never removed, not even by force. A folder that holds a tool cache waits until you clear that cache on its own row. If Disk Sweep cannot read what is running, it offers nothing here.

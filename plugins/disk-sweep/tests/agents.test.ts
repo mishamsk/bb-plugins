@@ -1,7 +1,7 @@
 // Dry runs only: these tests plan removals and never run one.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, realpath, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, realpath, rename, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HostService } from "../src/host/service.ts";
 import type { Item, Operation } from "../src/shared/model.ts";
@@ -82,7 +82,7 @@ test("agent folders: ended sessions are planned by exact path, live ones only by
   }
 });
 
-test("an ended session that wrote anything after the dry run is left out at the recheck", async t => {
+test("ended sessions stay pinned to the scan, and one that wrote anything after the dry run is left out at the recheck", async t => {
   const fixture = await fixtureRoot();
   t.after(fixture.cleanup);
   const base = await realpath(fixture.root);
@@ -100,7 +100,7 @@ test("an ended session that wrote anything after the dry run is left out at the 
   const signal = new AbortController().signal;
   const key = `ended@${project}`;
   const [item] = (await agentsSource.inventory((await host.session(machine, signal)).ctx, { keys: [key] })).items;
-  const { operations: [reviewed], refused } = await host.plan({ machine, selections: [{ item: item!, actionId: "remove-ended" }] }, signal);
+  let { operations: [reviewed], refused } = await host.plan({ machine, selections: [{ item: item!, actionId: "remove-ended" }] }, signal);
   assert.deepEqual(refused, []);
   // Only the recheck runs, which reads and decides; nothing is applied.
   const left = async () => {
@@ -109,6 +109,30 @@ test("an ended session that wrote anything after the dry run is left out at the 
     return typeof result === "string" ? result : result.steps.flatMap(step => step.type === "remove" ? step.paths : []);
   };
   assert.deepEqual(await left(), sessions);
+  assert.match(reviewed!.title, /2 ended sessions/);
+
+  // Since the scan one session ended and another became active: same count, but never the new one.
+  const newer = join(project, id("c"));
+  await mkdir(newer);
+  const plan = async (row: Item) => host.plan({ machine, selections: [{ item: row, actionId: "remove-ended" }] }, signal);
+  const pathsOf = (operation: Operation | undefined) => operation?.steps.flatMap(step => step.type === "remove" ? step.paths : []);
+  assert.deepEqual(pathsOf((await plan(item!)).operations[0]), sessions, "a session that ended after the scan is not added");
+  assert.deepEqual(await left(), sessions, "nor at the recheck before Apply");
+  await utimes(sessions[1]!, later / 1000, later / 1000);
+  const swapped = (await plan(item!)).operations[0]!;
+  assert.deepEqual(pathsOf(swapped), [sessions[0]]);
+  assert.deepEqual(swapped.measurePaths, [sessions[0]]);
+  assert.match(swapped.title, /1 ended session /);
+  assert.match(swapped.effects, /only the 1 listed session folder, of 2 the scan offered/);
+  // A row saved by 0.5.0 does not say which sessions it meant.
+  const { members: _members, ...stale } = item!;
+  const old = await plan(stale);
+  assert.deepEqual([old.operations.length, old.refused[0]?.status, /Scan again/.test(old.refused[0]!.reason)], [0, "changed", true]);
+  await utimes(sessions[1]!, 0, 0);
+  const again = await plan(item!);
+  assert.deepEqual(pathsOf(again.operations[0]), sessions);
+  reviewed = again.operations[0];
+
   await writeFile(join(sessions[0]!, "tasks/one.output"), "new");
   assert.deepEqual(await left(), [sessions[1]]);
   await writeFile(join(sessions[1]!, "tasks/two.output"), "new");
