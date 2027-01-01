@@ -5,6 +5,7 @@
  * Paths another source lists are left out, and folders inside a bb worktree or thread
  * storage get their own group, because those bytes are already counted there.
  */
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { itemId, type Item } from "../../shared/model.ts";
 import { within } from "../../shared/overlap.ts";
@@ -62,8 +63,14 @@ async function entries(ctx: HostContext): Promise<{ list: Entry[]; complete: boo
     claimed.push(...full);
     const own = full.filter(path => !listed(path));
     const shared = host.some(other => own.some(path => within(other, path)));
-    // Every store below this folder already has its own row.
-    if (shared && key === "pnpm-store") continue;
+    if (shared && key === "pnpm-store") {
+      // Stores that pnpm can read have their own rows. Any other one next to them stays listed here.
+      const stores = await Promise.all(own.map(async folder => (await readdir(folder, { withFileTypes: true }).catch(() => [])).filter(entry => entry.isDirectory()).map(entry => join(folder, entry.name))));
+      const rest = stores.flat().filter(path => !listed(path));
+      const reason = await reasonFor(ctx, key, "pnpm prunes only the store format it uses now");
+      if (rest.length) list.push({ key, group, label: "Other pnpm stores", purpose, provenance: "Known folder in your home folder", paths: rest, notes: reason ? [reason] : [] });
+      continue;
+    }
     const reason = await reasonFor(ctx, key, why);
     list.push({ key, group, label, purpose, provenance: "Known folder in your home folder", paths: own, notes: [...reason ? [reason] : [], ...shared ? ["Another section also lists part of this folder."] : []] });
   }

@@ -257,7 +257,7 @@ export const stepSchema = z.discriminatedUnion("type", [
     /** Every path must sit strictly inside `root`, on the same filesystem; symlinks are removed, not followed. */
     root: z.string(),
     paths: z.array(z.string()).min(1),
-    /** Reviewed folder identities, in path order. A missing one never authorizes removal. */
+    /** Reviewed identities in path order, of the entry itself or, as `tree:`, of everything below it. A missing one never authorizes removal. */
     identities: z.array(z.string().nullable()).optional(),
     /** Make read-only folders inside the paths writable first. Go module caches are read-only. */
     unlock: z.boolean().optional(),

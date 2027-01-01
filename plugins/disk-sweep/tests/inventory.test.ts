@@ -59,6 +59,18 @@ test("artifacts list generated folders and known caches once, with no action", a
   assert.ok(!(await artifactsSource.plan(ctx, { item: items[0]!, actionId: "remove" })).ok);
 });
 
+test("a pnpm store without its own row stays listed next to the current one", async t => {
+  const fixture = await fixtureRoot();
+  t.after(fixture.cleanup);
+  const home = await realpath(fixture.root);
+  const store = join(home, "Library/pnpm/store");
+  for (const path of ["v3/files", "v11/files"]) await mkdir(join(store, path), { recursive: true });
+  const ctx = fakeHostContext({ home, inventoried: { host: [join(store, "v11")], bb: [] },
+    async size(paths) { return new Map(paths.map(path => [path, path.startsWith(store) ? { id: path, bytes: 10, error: null } : { id: path, bytes: 0, error: null, missing: true }])); } });
+  const { items } = await artifactsSource.inventory(ctx);
+  assert.deepEqual(items.map(item => [item.key, item.paths, item.allocatedBytes, item.notes]), [["pnpm-store", [join(store, "v3")], 10, ["No action: pnpm prunes only the store format it uses now."]]]);
+});
+
 test("Docker usage keeps names, sizes and links, and drops commands, labels, mounts and build steps", async t => {
   const line = (value: object) => JSON.stringify(value);
   const summary = parseSummary([

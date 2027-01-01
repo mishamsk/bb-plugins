@@ -21,7 +21,7 @@ import { readExtraCapacity } from "./capacity.ts";
 import { readDocker } from "./docker.ts";
 import { tail } from "./exec.ts";
 import { dustChildren, dustSize, dustTree, dyskVolume } from "./measure.ts";
-import { removeInside, snapshotEntries, within } from "./remove.ts";
+import { removeInside, snapshotEntries, treeIdentity, within } from "./remove.ts";
 import { computeUncovered, listExecutables, listOpenPaths, listProcesses, sameVolume, trashItem, trashPath } from "./reports.ts";
 import { inspectFolder } from "./inspect.ts";
 import { readSnapshots } from "./snapshots.ts";
@@ -239,7 +239,7 @@ export class HostService {
     const problem = await this.validate(result.operation, fresh, target.actionId, session);
     if (problem) return refuse("unsupported", `Refused: ${problem}`);
     const trim = trimRemoval(result.operation);
-    if (carry && trim) trim.identities = await snapshotEntries(trim.paths);
+    if (carry && trim) trim.identities = result.operation.source === "agent-temp" ? await Promise.all(trim.paths.map(treeIdentity)) : await snapshotEntries(trim.paths);
     const operation = sealOperation({ ...result.operation, gain: fillGain(result.operation.gain, fresh.allocatedBytes) });
     if (offer.mode === "preview") return refuse("preview-only", `Preview only. ${operation.effects} ${describeSteps(operation.steps)}`);
     return { ok: true, operation };
@@ -312,6 +312,11 @@ export class HostService {
     // Intersect even after the cutoff rolls forward. Check identity at the point of deletion.
     const approved = new Map(trim.paths.map((path, index) => [path, trim.identities?.[index]]));
     current.paths = current.paths.filter(path => approved.has(path));
+    if (fresh.source === "agent-temp") {
+      // A session that wrote anything since the review is left out; the others still go.
+      const now = await Promise.all(current.paths.map(treeIdentity));
+      current.paths = current.paths.filter((path, index) => now[index] !== null && now[index] === approved.get(path));
+    }
     if (!current.paths.length) return "Nothing that was reviewed is still eligible.";
     current.identities = current.paths.map(path => approved.get(path) ?? null);
     if (fresh.source === "agent-temp") fresh.measurePaths = [...current.paths];

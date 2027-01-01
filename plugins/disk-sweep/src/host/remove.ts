@@ -2,6 +2,7 @@
  * The only deletion code in the plugin. Removes exact paths strictly inside a root, without
  * following symlinks or crossing into another filesystem. A symlink is removed as a link.
  */
+import { createHash } from "node:crypto";
 import { chmod, lstat, readdir, realpath, rm, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -59,6 +60,28 @@ export async function snapshotEntries(paths: readonly string[]) {
   return identities;
 }
 
+/**
+ * Identity of a folder with everything below it, so a write at any depth changes it. Links are not
+ * followed. Null when a part could not be read, which never authorizes removal.
+ */
+export async function treeIdentity(path: string): Promise<string | null> {
+  const hash = createHash("sha256");
+  const add = async (entry: string) => {
+    const info = await lstat(entry);
+    hash.update(JSON.stringify([relative(path, entry), entryIdentity(info), info.size]));
+    return info.isDirectory();
+  };
+  try {
+    if (!await add(path)) return null;
+    const pending = [path];
+    while (pending.length > 0) {
+      const current = pending.pop()!;
+      for (const name of (await readdir(current)).sort()) if (await add(join(current, name))) pending.push(join(current, name));
+    }
+  } catch { return null; }
+  return `tree:${hash.digest("hex")}`;
+}
+
 export type RemoveResult = { path: string; status: "removed" | "changed" | "missing" | "refused" | "failed"; reason: string | null };
 
 export async function removeInside(root: string, paths: readonly string[], identities?: readonly (string | null)[], unlock = false): Promise<RemoveResult[]> {
@@ -81,7 +104,8 @@ export async function removeInside(root: string, paths: readonly string[], ident
     try {
       const info = await lstat(target);
       if (info.dev !== rootDevice) { results.push({ path, status: "refused", reason: "On another filesystem" }); continue; }
-      if (identities && (target !== path || info.isSymbolicLink() || identities[index] !== entryIdentity(info))) {
+      if (identities && (target !== path || info.isSymbolicLink()
+        || identities[index] !== (identities[index]?.startsWith("tree:") ? await treeIdentity(target) : entryIdentity(info)))) {
         results.push({ path, status: "changed", reason: "Replaced or used since review" });
         continue;
       }

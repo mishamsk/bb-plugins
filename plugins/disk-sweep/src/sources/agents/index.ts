@@ -87,7 +87,7 @@ async function sessionsOf(project: string, evidence: Evidence | null, now: numbe
   return sessions;
 }
 
-/** The newest change and any Git checkout in the upper levels of a scratch folder. Bounded; links are not followed. */
+/** The newest change near the top of a folder, and any Git checkout at any depth. Incomplete when the search stops early; links are not followed. */
 async function look(path: string): Promise<{ changedAt: number; checkout: string | null; complete: boolean }> {
   let changedAt = 0, checkout: string | null = null, seen = 0;
   const queue = [{ path, depth: 0 }];
@@ -97,11 +97,10 @@ async function look(path: string): Promise<{ changedAt: number; checkout: string
     // An unreadable folder could hide a repository.
     if (!entries) return { changedAt, checkout, complete: false };
     for (const entry of entries) {
-      if (entry.name === "node_modules") continue;
-      if (++seen > 50_000) return { changedAt, checkout, complete: false };
+      if (++seen > 200_000) return { changedAt, checkout, complete: false };
       const child = join(folder.path, entry.name);
       if (entry.name === ".git" || entry.name.endsWith(".git") && entry.isDirectory()) { checkout ??= entry.name === ".git" ? folder.path : child; continue; }
-      if (entry.isDirectory()) { if (folder.depth < 5) queue.push({ path: child, depth: folder.depth + 1 }); } else if (folder.depth < 3) changedAt = Math.max(changedAt, (await lstat(child).catch(() => null))?.mtimeMs ?? 0);
+      if (entry.isDirectory()) queue.push({ path: child, depth: folder.depth + 1 }); else if (folder.depth < 3) changedAt = Math.max(changedAt, (await lstat(child).catch(() => null))?.mtimeMs ?? 0);
     }
   }
   return { changedAt, checkout, complete: true };
@@ -153,7 +152,10 @@ function endedRow(project: string, sessions: readonly Session[], evidence: Evide
   });
 }
 
-async function sessionRow(project: string, session: Session, evidence: Evidence | null): Promise<Row> {
+/** Null when the folder is gone by now. */
+async function sessionRow(project: string, session: Session, evidence: Evidence | null): Promise<Row | null> {
+  const identity = await folderIdentity(session.path).catch(() => null);
+  if (!identity) return null;
   const { use, keep } = session;
   const gap = use ? null : projectBlock(evidence, basename(project));
   const block: Block | null = keep ? { status: "unavailable", reason: use ? `${use.reason}. ${keep}` : keep, force: null } : use ? { status: "busy", reason: use.reason, force: warnings.live } : gap ? { status: "unavailable", reason: gap, force: null } : null;
@@ -162,15 +164,17 @@ async function sessionRow(project: string, session: Session, evidence: Evidence 
   }, {
     title: `Remove temporary files of session ${session.id.slice(0, 8)}`, warning: warnings.session, root: project, paths: [session.path],
     effects: `Removes only ${session.path}. The conversation and every other session stay. The session is not stopped.`,
-    fingerprint: JSON.stringify({ path: session.path, identity: await folderIdentity(session.path), use: use?.kind ?? null }),
+    fingerprint: JSON.stringify({ path: session.path, identity, use: use?.kind ?? null }),
   });
 }
 
-/** Null for a folder that is itself a tool cache: its row under Tool caches runs the tool's own command. */
+/** Null for a folder that is gone by now, or is itself a tool cache: its row under Tool caches runs the tool's own command. */
 async function scratchRow(ctx: HostContext, path: string, evidence: Evidence | null, fresh: boolean): Promise<Row | null> {
   const cache = await toolCache(ctx, path, fresh);
   if (cache === path) return null;
   const found = await look(path);
+  const identity = await folderIdentity(path).catch(() => null);
+  if (!identity) return null;
   const { changedAt } = found;
   const keep = keepReason(found);
   const holder = evidence && holderOf(evidence, path);
@@ -189,7 +193,7 @@ async function scratchRow(ctx: HostContext, path: string, evidence: Evidence | n
   }, {
     title: `Remove scratch folder ${basename(path)}`, warning: warnings.scratch, root: dirname(path), paths: [path],
     effects: `Removes only ${path} and everything in it. Other folders next to it stay.`,
-    fingerprint: JSON.stringify({ path, identity: await folderIdentity(path), changedAt, use: block?.force ? "used" : null }),
+    fingerprint: JSON.stringify({ path, identity, changedAt, use: block?.force ? "used" : null }),
   });
 }
 
@@ -229,10 +233,11 @@ async function scan(ctx: HostContext): Promise<{ items: Item[]; problem: string 
       const allocated = await bytesOf(ctx, project);
       let used: number | null = 0;
       for (const session of sessions.filter(entry => entry.use || entry.keep)) {
-        const { item } = await sessionRow(project, session, evidence);
+        const row = await sessionRow(project, session, evidence);
+        if (!row) continue;
         const bytes = await bytesOf(ctx, session.path);
         used = used === null || bytes === null ? null : used + bytes;
-        items.push({ ...item, allocatedBytes: bytes });
+        items.push({ ...row.item, allocatedBytes: bytes });
       }
       if (sessions.every(entry => entry.use || entry.keep)) continue;
       const { item } = endedRow(project, sessions, evidence);

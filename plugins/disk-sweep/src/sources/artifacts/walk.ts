@@ -41,7 +41,7 @@ export async function classify(path: string, name: string, names: ReadonlySet<st
   if (names.has("00") && names.has("ff") && names.has("README") && await startsWith(join(path, "README"), goTrim.readme)) return "go-build";
   if (names.has("cache") && await isFolder(join(path, "cache/download")) && (await lstat(join(path, "cache/lock")).catch(() => null))?.isFile()) return "go-mod";
   if (name === "_cacache" && names.has("index-v5") && names.has("content-v2")) return "npm-cache";
-  if (/^v\d+$/.test(name) && names.has("files") && (names.has("index") || names.has("index.db"))) return "pnpm-store";
+  if (/^v\d+$/.test(name) && names.has("files") && (names.has("index") || names.has("index.db") || await isFolder(join(path, "files/00")))) return "pnpm-store";
   if (!names.has("CACHEDIR.TAG") || !await startsWith(join(path, "CACHEDIR.TAG"), tagSignature)) return null;
   return [...names].some(entry => uvBucket.test(entry)) ? "uv-cache" : name === "target" ? "rust-target" : "tagged";
 }
