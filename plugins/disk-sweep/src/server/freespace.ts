@@ -28,13 +28,21 @@ export const isLow = (volume: Volume | null, lowSpaceBytes: number | null) =>
 export class FreeSpace {
   private readonly readings = new Map<string, Reading>();
   private running: Promise<void> | null = null;
+  private queued: Promise<void> | null = null;
   private refreshed = false;
   private readonly deps: FreeSpaceDeps;
   private readonly signal: AbortSignal;
   constructor(deps: FreeSpaceDeps, signal: AbortSignal) { this.deps = deps; this.signal = signal; }
 
-  /** Read every online machine once. A call while a refresh runs joins it. */
-  refresh(): Promise<void> {
+  /**
+   * Read every online machine once. A call while a refresh runs joins it, unless `fresh` (settings
+   * changed): then one more read follows the running one, so it uses the new settings.
+   */
+  refresh(fresh = false): Promise<void> {
+    if (fresh && this.running) {
+      this.queued ??= this.running.catch(() => {}).then(() => { this.queued = null; return this.refresh(); });
+      return this.queued;
+    }
     this.running ??= this.readAll().finally(() => { this.running = null; });
     return this.running;
   }

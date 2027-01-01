@@ -268,8 +268,15 @@ test("free space comes from dysk without a scan, and the badge counts machines b
   // Only the read-only dysk call ran: no scan, cleanup or prune.
   assert.deepEqual([...new Set(methods)], ["volume"]);
 
+  // A changed Machines setting updates the badge at once and reads every machine again.
+  const read = methods.length;
+  const reread = new Promise<void>(resolve => {
+    const stop = fake.harness.experimental_onRpcInvalidation(() => { if (methods.length === read + 3) { stop(); resolve(); } });
+  });
   await fake.harness.setSettings({ machines: thresholds(100) });
   assert.deepEqual(await fake.harness.callRpc("badge", null), { count: 2 });
+  await reread;
+  assert.deepEqual([...new Set(methods)], ["volume"]);
   service.controller.abort();
   await service.done;
 });

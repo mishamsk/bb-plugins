@@ -53,11 +53,11 @@ export default function plugin(bb: BbPluginApi) {
   // Keep free space and the badge current while the page is closed. bb's schedules are cron (a
   // minute at best), so a service with a timer runs until unload. A refresh due while one runs joins it.
   let timer: { seconds: number; handle: NodeJS.Timeout } | null = null;
-  const refresh = () => void freeSpace.refresh().catch(error => bb.log.warn(`Free space refresh failed: ${error instanceof Error ? error.message : String(error)}`));
+  const refresh = (fresh = false) => void freeSpace.refresh(fresh).catch(error => bb.log.warn(`Free space refresh failed: ${error instanceof Error ? error.message : String(error)}`));
   const every = (seconds: number) => {
     if (timer?.seconds === seconds) return;
     clearInterval(timer?.handle);
-    timer = { seconds, handle: setInterval(refresh, seconds * 1000) };
+    timer = { seconds, handle: setInterval(() => refresh(), seconds * 1000) };
   };
   bb.background.service("free-space", {
     async start(signal) {
@@ -70,10 +70,11 @@ export default function plugin(bb: BbPluginApi) {
       timer = null;
     },
   });
-  // A new cadence applies at once; new thresholds change the badge without reading again.
+  // A new cadence applies at once. New machine settings (thresholds, dysk launcher, shell) update
+  // the badge at once and read free space again with them, without waiting for the interval.
   settings.onChange((next, previous) => {
     if (timer && next.refreshSeconds !== previous.refreshSeconds) every(next.refreshSeconds);
-    if (next.machines !== previous.machines) invalidate();
+    if (next.machines !== previous.machines) { invalidate(); refresh(true); }
   });
 
   bb.rpc.register(uiContract, {
