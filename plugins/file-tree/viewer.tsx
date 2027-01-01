@@ -22,7 +22,12 @@ async function locate(sdk: PluginBrowserBbSdk, path: string, source: PluginFileO
   throw new Error("File location unavailable");
 }
 
-export function FileViewer({ path, source, experimental_lineRange: range = null, Original }: PluginFileOpenerProps) {
+// bb can show another file in an open viewer. Each file starts in its own view.
+export function FileViewer(props: PluginFileOpenerProps) {
+  return <Viewer key={JSON.stringify([props.source, props.path])} {...props} />;
+}
+
+function Viewer({ path, source, experimental_lineRange: range = null, Original }: PluginFileOpenerProps) {
   const canRender = rendered.test(path);
   const [view, setView] = useState({ range, preview: canRender && !range });
   // Lines are in the source, so a request for them leaves the preview.
@@ -41,7 +46,7 @@ export function FileViewer({ path, source, experimental_lineRange: range = null,
     {image.test(path) ? original : view.preview ? <>
       <div className="flex justify-end border-b border-border px-3 py-2">{mode}</div>
       {original}
-    </> : <TextFile key={JSON.stringify([source, path])} path={path} source={source} generation={generation}
+    </> : <TextFile path={path} source={source} generation={generation}
       reload={() => refresh(n => n + 1)} highlightedLines={lines} lineNumbers={lineNumbers} fallback={<>
         {mode && <div className="flex justify-end border-b border-border px-3 py-2">{mode}</div>}
         {original}

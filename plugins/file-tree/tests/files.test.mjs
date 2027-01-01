@@ -234,11 +234,13 @@ test("The viewer toggles line numbers and exports a saved note", async t => {
   assert.deepEqual(viewer.extensions, []);
   const metadata = {};
   const scope = { kind: "thread", threadId: "thread-one", environmentId: "env-one", projectId: "project-one" };
-  const openViewer = (path, kind, range = null) => {
-    const slot = renderSlot(viewer, {
-      path, source: { kind, threadId: "thread-one", environmentId: "env-one", projectId: null },
-      experimental_lineRange: range, Original: () => "bb preview",
-    }, { composer: { scope }, sdk: {
+  const Original = () => "bb preview";
+  const props = (path, kind, range = null) => ({
+    path, source: { kind, threadId: "thread-one", environmentId: "env-one", projectId: null },
+    experimental_lineRange: range, Original,
+  });
+  const openViewer = (...file) => {
+    const slot = renderSlot(viewer, props(...file), { composer: { scope }, sdk: {
       environments: { get: async () => ({ projectId: "project-one", hostId: "machine-two" }) },
       files: { read: async () => ({ content: "one\ntwo\n", contentEncoding: "utf8" }) },
       projects: { fileContent: async () => ({ content: "# Guide\n", contentEncoding: "utf8" }) },
@@ -274,5 +276,13 @@ test("The viewer toggles line numbers and exports a saved note", async t => {
   assert.ok(guide.getByText("bb preview"));
   fireEvent.click(guide.getByText("Source"));
   await guide.findByText("Comment on file");
+  assert.equal(guide.queryByText("bb preview"), null);
+
+  // bb can reuse an open viewer for another file, which starts in its own view.
+  const show = path => guide.lifecycle.rerender(React.createElement(viewer.component, props(path, "workspace")));
+  show("docs/other.md");
+  assert.ok(guide.getByText("bb preview"));
+  show("src/main.ts");
+  await guide.findByLabelText("Line numbers");
   assert.equal(guide.queryByText("bb preview"), null);
 });
